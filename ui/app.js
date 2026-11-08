@@ -1,0 +1,4707 @@
+/* ── PANEL STATE (hoisted to the top — 2026-11-04 TDZ lesson ×2: bindPanel()
+ *  runs from the boot path long before the panel block below evaluates, and
+ *  const/let there are temporal-dead-zone kills. Functions hoist; state does
+ *  not. Every panel-section state lives HERE. ── */
+const PTABS_KEY = "ca-panel-tabs";
+// i18n-aware (2026-11-05): tab titles follow the interface language
+function ptabTitle(t) {
+  const I = I18N[S.lang] || I18N.ar;
+  return I["ptab" + t.charAt(0).toUpperCase() + t.slice(1)] || t;
+}
+let treeData = null;
+const treeExpanded = new Set([""]);
+const termSessions = []; // {id, cwd, dead, engine}
+let termActiveId = null;
+let termEs = null;
+let termBase = "";   // committed output (inline terminal)
+let termCaretPos = 0;
+/* REAL PTY sessions (2026-11-05): id → {term, fit, lastSeq, ro}. Lives at
+ * top scope because init() runs EARLY (applyTheme → syncXtermTheme reads it
+ * before the terminal section's own top-level code executes). */
+const xtermSessions = new Map();
+/* ═══════════════════════════════════════════════════════════
+   CanAgent desktop app logic — vanilla JS, zero dependencies
+   ═══════════════════════════════════════════════════════════ */
+"use strict";
+
+/* ─── error trap (MUST be first — show every fatal error visibly) ── */
+window.addEventListener("error", (e) => {
+  try {
+    const b = document.createElement("div");
+    b.style.cssText =
+      "position:fixed;bottom:8px;inset-inline-start:8px;z-index:999;max-width:60%;" +
+      "background:#5f1f1f;color:#ffd7d7;border:1px solid #f87171;border-radius:10px;" +
+      "padding:10px 14px;font-size:12px;font-family:monospace;direction:ltr";
+    b.textContent = "JS error: " + (e.message || e.error);
+    document.body.appendChild(b);
+  } catch { /* noop */ }
+  console.error(e.error || e.message);
+});
+window.addEventListener("unhandledrejection", (e) => console.error("promise:", e.reason));
+
+/* ─── safe storage (sandbox/permission-proof) ─────────────── */
+const store = {
+  get(k) { try { return localStorage.getItem(k); } catch { return null; } },
+  set(k, v) { try { localStorage.setItem(k, String(v)); } catch { /* noop */ } },
+};
+
+/* ─── i18n ─────────────────────────────────────────────────── */
+const I18N = {
+  ar: {
+    subtitle: "وكيل الأكواد المحلي", newSession: "محادثة جديدة", sessions: "الجلسات",
+    modelSection: "الموديل",
+    workspaceNone: "اختر مجلدًا للعمل…", needWorkspace: "📁 أول حاجة اختار مجلد العمل اللي شغال فيه",
+    fProvider: "مزود الخدمة",
+    checking: "جارٍ الاتصال…", connected: "متصل", disconnected: "غير متصل",
+    workspace: "مجلد العمل", workspaceLabel: "مساحة العمل", chooseFolder: "تغيير مساحة العمل", undoBtn: "تراجع عن آخر دفعة", settings: "الإعدادات",
+    running: "يعمل الآن", stop: "إيقاف", send: "➤",
+    welcomeTitle: "جاهز ننفذ أول مهمة؟",
+    welcomeSub: "اكتب مهمة برمجية وسأنفذها داخل مجلد العمل — قراءة، تعديل، تشغيل أوامر — خطوة بخطوة أمامك.",
+    sugTour: "فهم بنية المشروع", sugTests: "اكتب اختبارات", sugRefactor: "حسّن كودًا", sugBug: "أصلح خطأً",
+    needsApproval: "طلب إذن", approve: "✓ موافقة", deny: "✗ رفض",
+    workflows: "تشغيلات سير العمل", workflowsTitle: "مركز تشغيلات سير العمل",
+    wfcenterTitle: "▦ تشغيلات الـworkflow", wfcEmpty: "لا توجد تشغيلات workflow بعد.", wfcStop: "إيقاف التشغيل",
+    inputPlaceholder: "اكتب متابعة — هتدخل الطابور…",
+    planPlaceholder: "وضع التخطيط — قراءة وتحليل فقط… (Enter للإرسال)",
+    modeBuild: "وصول كامل",
+    modePlan: "تخطيط (قراءة فقط)",
+    modeBuildShort: "بناء",
+    modePlanShort: "تخطيط",
+    showFullCmd: "اعرض الأمر كاملًا ⌄",
+    settingsTitle: "الإعدادات", cancel: "إلغاء", save: "💾 حفظ",
+    saved: "تم الحفظ ✓", savedNoRestart: "الإعدادات طبّقت فورًا بدون إعادة تشغيل",
+    secAppearance: "المظهر واللغة", fLang: "🌐 اللغة", fTheme: "🎨 الإضاءة والمظهر",
+    themeDark: "🌙 ليلي", themeLight: "☀️ نهاري", renameSession: "تسمية الجلسة",
+    secConnection: "الاتصال", secGen: "التوليد والسياق", secPermissions: "الصلاحيات", secWorkspace: "مجلد العمل",
+    fBaseURL: "عنوان الـ API (مع /v1)", fApiKey: "مفتاح API (للسحابة فقط)", fModel: "اسم الموديل",
+    fContext: "حجم السياق (أحرف)", fMaxTokens: "أقصى توليد (0 = بلا حد)",
+    fIterations: "أقصى خطوات الأدوات", fTimeout: "مهلة الطلب (ثانية)",
+    permBash: "⚙️ أوامر الشل (bash)", permWrite: "✍️ إنشاء ملفات (write)", permEdit: "✏️ تعديل ملفات (edit)",
+    pAllow: "تلقائي", pAsk: "أسألني", pDeny: "ممنوع",
+    chooseFolder2: "📂 اختر مجلدًا",
+    wsHint: "كل قراءة/كتابة/تنفيذ مقيّد داخل هذا المجلد حصريًا.",
+    emptySessions: "لا جلسات محفوظة بعد",
+    confirmDelete: "حذف هذه الجلسة؟",
+    noModel: "جرب الاتصال من ⚙️ الإعدادات",
+    agentStopped: "⏹ تم الإيقاف",
+    agentDone: "اكتملت المهمة",
+    outEmpty: "⚠ الجولة وقفت: الموديل رجّع رد فاضي — المهمة مش مكملة. اضغط تشغيل عشان يكمّل.",
+    outProtocol: "⚠ الجولة وقفت: الموديل كسر صيغة البروتوكول مرارًا — المهمة مش مكملة.",
+    outUnverified: "⚠ الجولة انتهت والتحقق ما اتشغلش — الكود المكتوب غير مُتحقق منه.",
+    filesTab: "الملفات", activityTab: "النشاط",
+    browserTab: "المتصفح",
+    ptabTree: "📁 الملفات", ptabActivity: "≡ النشاط", ptabBrowser: "🌐 المتصفح", ptabTerminal: "⌨ التيرمنال",
+    newtabTitle: "تبويب جديد",
+    ntTree: "الملفات", ntTreeHint: "شجرة مجلد مساحة العمل",
+    ntActivity: "النشاط", ntActivityHint: "سجل أعمال الوكيل الحية",
+    ntBrowser: "المتصفح", ntBrowserHint: "تصفح مواقع وتطبيقات بنفسك",
+    ntTerminal: "التيرمنال", ntTerminalHint: "أوامر حية بمسارات متعددة",
+    treeSearch: "بحث في الملفات…", treeNoResults: "لا نتائج مطابقة",
+    secGeneral: "عام", secBrowser: "المتصفح", fFallbackShort: "إنقاذ سحابي",
+    saveBtn: "حفظ", exitBtn: "خروج",
+    browserHint: "المحرك الافتراضي: Chromium من Playwright بوضع التخفي (بدون راية الأتمتة) — وضع CDP يتصل بمتصفحك المفتوح بجلوسك ولا يغلق متصفحك أبدًا. للتشغيل: chrome.exe --remote-debugging-port=9222",
+    browserEngine: "المحرك",
+    browserEngineStealth: "Chromium مخفي التخفي (Playwright) — الافتراضي",
+    browserEngineCdp: "Chrome الحقيقي عبر CDP (:9222) — لجلسات الدخول",
+    browserCdpLabel: "عنوان CDP (لوضع cdp)", browserCdpPh: "http://localhost:9222",
+    browserHeadless: "تشغيل بلا نافذة (Headless)",
+    ctxOpen: "فتح", ctxEdit: "تعديل", ctxCopy: "نسخ", ctxPaste: "لصق", ctxDelete: "حذف", ctxSelectAll: "تحديد الكل",
+    termPlaceholder: "اكتب أمرًا واضغط Enter…",
+    browserStarting: "… جارٍ تشغيل المتصفح",
+    termNewPath: "＋ مسار جديد", termNewPathTitle: "افتَح تيرمنال جديد (مسار مساحة العمل)",
+    browserZoom2x: "تكبير ×2 (مرّر بالماوس)", browserZoomFit: "ملاءمة الصفحة",
+    pickerFilter: "فلترة النماذج…",
+    serverRow: "السيرفر",
+    taglineA: "أنت تحلم و", taglineB: "يبنى. معاً",
+    browserGo: "اذهب",
+    browserClosedHint: "المتصفح المدمج يبدأ تلقائياً — انقر واكتب داخله مباشرة، أو اكتب عنواناً في الشريط أعلاه",
+    filesPanel: "📁 الملفات", activityPanel: "⚡ النشاط",
+    pendingTag: "في الانتظار", attachMax: "أقصى عدد مرفقات: 10",
+    pendingEdit: "تعديل الرسالة", pendingSendNow: "إرسال فورًا (يوقف المهمة الحالية)", pendingDelete: "حذف من الطابور",
+    pendingSave: "حفظ التعديل", pendingCancelEdit: "إلغاء",
+    attachTitle: "إرفاق ملف (أو اسحبه فوق الشات)",
+    thinking: "يفكّر", thought: "تفكير", terminal: "تيرمنال", explore: "استكشاف", workedFor: "اشتغل لمدة",
+    completed: "مكتمل", working: "الوكيل شغّال…", testsPassed: "الاختبارات عدّت",
+    filesEmpty: "لا ملفات بعد — هتظهر لحظة إنشائها",
+    activityEmpty: "سجل النشاط فاضي — التنبيهات والتوجيهات بتظهر هنا بدل الشات",
+    approvalLog: "🔒 طلب إذن", fatalLog: "⛔ خطأ قاتل",
+    replayTitle: "▶ إعادة تشغيل الجلسة", replayEmpty: "لا جولات مسجلة بعد — كل مهمة بتتسجل تلقائيًا هنا",
+    replayLoading: "… جاري التحميل", replayTurnList: "اختار جولة لتشغيلها",
+    fFallback: "إنقاذ سحابي للجولات الميتة (اختياري)",
+    fFallbackOn: "مفعّل — عندما توشك الجولة المحلية على الموت، يُسأل الموديل السحابي عن توجيه واحد ويكمل المحلي التنفيذ",
+    fFallbackURL: "عنوان الـ API السحابي (مع /v1)", fFallbackKey: "مفتاح الـ API السحابي", fFallbackModel: "اسم الموديل السحابي",
+    fFallbackHint: "الخصوصية: يُرسل فقط نص المهمة + حالة المهمة + آخر رسالتَي خطأ (قد تحويان مقتطفات قصيرة) — لا يُرسل محتوى ملفات كامل. إنقاذ واحد كحد أقصى لكل جولة، وواضح المصدر في سجل النشاط.",
+    retry: "إعادة المحاولة", sessionDeleted: "اتمسحت الجلسة", connBanner: "انقطع الاتصال بالسيرفر — شغّل السيرفر ثم أعد المحاولة",
+    sendFailed: "فشل إرسال المهمة", streamBroken: "انقطع بث الجولة في نص الطريق — الوكيل غالبًا لسه شغال في الخلفية (الجلسات بتتحفظ تلقائيًا)",
+    attachTooBig: "ملف كبير (>300KB)", attachTooBigExtract: "ملف كبير (>12MB)", attachUnsupported: "صيغة غير مدعومة", attachEmpty: "نص فاضي",
+    copy: "نسخ", copied: "✓ اتنسخ", failed: "فشل", confirmYes: "تأكيد", undoTitle: "تراجع عن آخر دفعة للوكيل (snapshot)",
+    secPlugins: "الإضافات (Plugins)",
+    secReasoning: "مستوى التفكير (Reasoning)",
+    reasoningName: "جهد الاستدلال — off يطفئ التفكير للنماذج الداعمة",
+    reasoningHint: "off = أسرع تنفيذ وأقل حيرة للنماذج الداعمة (Qwen عبر /no_think، vLLM مباشرة) — يُطبَّق فوراً على كل النماذج.",
+    pluginsHint: "لكل إضافة مفتاح مستقل — أزل التحديد لإيقاف أدواتها (يُطبَّق فورًا على المحادثة التالية بدون إعادة تشغيل). استخدمها لتخفيف الحمولة عن النماذج ذات السياق الصغير.",
+    pluginsLoading: "جارٍ تحميل قائمة الإضافات…", pluginsLoadFail: "تعذر تحميل قائمة الإضافات",
+    plTools: "أداة", plSkills: "مهارة", plNative: "مدمجة", plUnavailable: "غير متاحة", plApplyNote: "سيتم تطبيق التغييرات عند بدء المحادثة التالية",
+  },
+  en: {
+    subtitle: "your local code agent", newSession: "New chat", sessions: "Sessions",
+    modelSection: "Model",
+    workspaceNone: "Pick a workspace folder…", needWorkspace: "📁 First, pick the workspace folder you're working in",
+    fProvider: "API provider",
+    checking: "Connecting…", connected: "Connected", disconnected: "Offline",
+    workspace: "Workspace", workspaceLabel: "Workspace", chooseFolder: "Change workspace", undoBtn: "Undo last batch", settings: "Settings",
+    running: "Running", stop: "Stop", send: "➤",
+    welcomeTitle: "Ready for your first task?",
+    welcomeSub: "Describe a coding task and I'll execute it inside the workspace — read, edit, run commands — step by step, live.",
+    sugTour: "Understand the codebase", sugTests: "Write tests", sugRefactor: "Refactor code", sugBug: "Fix a bug",
+    needsApproval: "Approval requested", approve: "✓ Approve", deny: "✗ Deny",
+    workflows: "Workflow runs", workflowsTitle: "Workflow runs center",
+    wfcenterTitle: "▦ Workflow runs", wfcEmpty: "No workflow runs yet.", wfcStop: "Stop run",
+    inputPlaceholder: "Keep typing to queue follow-up changes",
+    planPlaceholder: "Plan mode — read-only: explore, analyze, ask… (Enter to send)",
+    modeBuild: "Full access",
+    modePlan: "Plan (read-only)",
+    modeBuildShort: "Build",
+    modePlanShort: "Plan",
+    showFullCmd: "Show full command ⌄",
+    settingsTitle: "Settings", cancel: "Cancel", save: "💾 Save",
+    saved: "Saved ✓", savedNoRestart: "Applied instantly — no restart needed",
+    secAppearance: "Appearance & Language", fLang: "🌐 Language", fTheme: "🎨 Theme",
+    themeDark: "🌙 Dark", themeLight: "☀️ Light", renameSession: "Rename session",
+    secConnection: "Connection", secGen: "Generation & context", secPermissions: "Permissions", secWorkspace: "Workspace",
+    fBaseURL: "API endpoint (with /v1)", fApiKey: "API key (cloud only)", fModel: "Model name",
+    fContext: "Context size (chars)", fMaxTokens: "Max generation (0 = unlimited)",
+    fIterations: "Max tool iterations", fTimeout: "Request timeout (seconds)",
+    permBash: "⚙️ Shell commands (bash)", permWrite: "✍️ Create files (write)", permEdit: "✏️ Edit files (edit)",
+    pAllow: "Auto", pAsk: "Ask me", pDeny: "Deny",
+    chooseFolder2: "📂 Choose folder",
+    wsHint: "All read/write/execution is strictly confined to this folder.",
+    emptySessions: "No saved sessions yet",
+    confirmDelete: "Delete this session?",
+    noModel: "Try connecting from ⚙️ Settings",
+    agentStopped: "⏹ Stopped",
+    agentDone: "Done",
+    outEmpty: "⚠ Turn ended: the model returned an empty response — task NOT complete. Press Run to continue.",
+    outProtocol: "⚠ Turn ended: the model broke the tool-call protocol repeatedly — task NOT complete.",
+    outUnverified: "⚠ Turn ended without running verification — written code is UNVERIFIED.",
+    filesTab: "Files", activityTab: "Activity",
+    browserTab: "Browser",
+    ptabTree: "📁 Files", ptabActivity: "≡ Activity", ptabBrowser: "🌐 Browser", ptabTerminal: "⌨ Terminal",
+    newtabTitle: "New tab",
+    ntTree: "Files", ntTreeHint: "workspace folder tree",
+    ntActivity: "Activity", ntActivityHint: "live agent work log",
+    ntBrowser: "Browser", ntBrowserHint: "browse websites and apps yourself",
+    ntTerminal: "Terminal", ntTerminalHint: "live commands, multiple paths",
+    treeSearch: "Search files…", treeNoResults: "no matches",
+    secGeneral: "General", secBrowser: "Browser", fFallbackShort: "Cloud rescue",
+    saveBtn: "Save", exitBtn: "Exit",
+    browserHint: "Default engine: Playwright Chromium in stealth mode (no automation flag) — CDP mode attaches to YOUR running Chrome with your logins and never closes it. To enable: chrome.exe --remote-debugging-port=9222",
+    browserEngine: "Engine",
+    browserEngineStealth: "Stealth Chromium (Playwright) — default",
+    browserEngineCdp: "Your real Chrome via CDP (:9222) — login sessions",
+    browserCdpLabel: "CDP endpoint (cdp mode)", browserCdpPh: "http://localhost:9222",
+    browserHeadless: "Run headless (no window)",
+    ctxOpen: "Open", ctxEdit: "Edit", ctxCopy: "Copy", ctxPaste: "Paste", ctxDelete: "Delete", ctxSelectAll: "Select All",
+    termPlaceholder: "Type a command and press Enter…",
+    browserStarting: "… starting the browser",
+    termNewPath: "＋ New path", termNewPathTitle: "Open a new terminal (workspace path)",
+    browserZoom2x: "Zoom ×2 (pan with the mouse)", browserZoomFit: "Fit page",
+    pickerFilter: "filter models…",
+    serverRow: "Server",
+    taglineA: "You dream it.", taglineB: "builds it. Together",
+    browserGo: "Go",
+    browserClosedHint: "The embedded browser starts automatically — click and type right inside it, or enter a URL above.",
+    filesPanel: "📁 Files", activityPanel: "⚡ Activity",
+    pendingTag: "Pending", attachMax: "Max 10 attachments",
+    pendingEdit: "Edit message", pendingSendNow: "Send now (stops the current task)", pendingDelete: "Remove from queue",
+    pendingSave: "Save edit", pendingCancelEdit: "Cancel",
+    attachTitle: "Attach a file (or drop it over the chat)",
+    thinking: "Thinking", thought: "Thought", terminal: "Terminal", explore: "Explore", workedFor: "Worked for",
+    completed: "Completed", working: "Agent working…", testsPassed: "Tests passed",
+    filesEmpty: "No files yet — they appear the moment they're created",
+    activityEmpty: "Activity log is empty — warnings & redirects land here instead of the chat",
+    approvalLog: "🔒 Approval requested", fatalLog: "⛔ Fatal error",
+    replayTitle: "▶ Session Replay", replayEmpty: "No recorded turns yet — every task is recorded here automatically",
+    replayLoading: "… loading", replayTurnList: "Pick a turn to replay",
+    fFallback: "Cloud rescue for dead rounds (optional)",
+    fFallbackOn: "Enabled — when the local turn is about to die, the cloud model is asked for ONE directive and the local agent keeps executing",
+    fFallbackURL: "Cloud API endpoint (with /v1)", fFallbackKey: "Cloud API key", fFallbackModel: "Cloud model name",
+    fFallbackHint: "Privacy: only the task text + task state + the last two error lines are sent (short snippets possible) — never full file contents. Max one rescue per turn, clearly attributed in the activity log.",
+    retry: "Retry", sessionDeleted: "Session deleted", connBanner: "Server connection lost — start the server and retry",
+    sendFailed: "Failed to send the task", streamBroken: "The turn stream broke mid-way — the agent is likely still running in the background (sessions auto-save)",
+    attachTooBig: "File too large (>300KB)", attachTooBigExtract: "File too large (>12MB)", attachUnsupported: "Unsupported format", attachEmpty: "Empty text",
+    copy: "Copy", copied: "✓ Copied", failed: "Failed", confirmYes: "Confirm", undoTitle: "Undo the agent last batch (shadow snapshot)",
+    secPlugins: "Plugins",
+    secReasoning: "Reasoning",
+    reasoningName: "Reasoning effort — off disables thinking on supporting models",
+    reasoningHint: "off = faster execution, less confusion on supporting models (Qwen via /no_think, vLLM native) — applies to every model instantly.",
+    pluginsHint: "Every plugin has its OWN independent switch — uncheck one to disable its tools (applies to the next conversation, no restart). Use it to lighten the load for small-context models.",
+    pluginsLoading: "Loading plugin list…", pluginsLoadFail: "Could not load the plugin list",
+    plTools: "tools", plSkills: "skills", plNative: "built-in", plUnavailable: "unavailable", plApplyNote: "Changes apply when the next conversation starts",
+  },
+};
+
+/* ─── state ────────────────────────────────────────────────── */
+const baseFetch = (p, o) => fetch(p, o);   // same-origin API helper
+
+const S = {
+  lang: store.get("ca-lang") || "ar",
+  theme: store.get("ca-theme") || "dark",
+  config: null,
+  busy: false,
+  mode: "build", // ROADMAP 1.5: build | plan (reflected from /api/state)
+  activeSession: null,
+  pendingApprovalId: null,
+  attachments: [], // {name, text, loading?, error?} — chat message attachments
+  cwd: "", // workspace path (terminal group cards show it)
+};
+
+const $ = (id) => document.getElementById(id);
+const chat = $("chat");
+let assistantBuf = null;   // streaming assistant <div>
+let lastFlushedNarration = null; // A0-fix: the narration bubble flushed at tool-start this round
+let toolCounter = 0;
+
+/* ─── boot ─────────────────────────────────────────────────── */
+init();
+
+async function init() {
+  try {
+    applyLang(S.lang);
+    applyTheme(S.theme);
+    bindUI();
+    window.__initDone = true;
+    console.log("[canagent] init: UI bound");
+    clearActivity();
+    void refreshFiles(); // panel refresh must never depend on the restore chain
+    await refreshState();
+    await loadHistory();
+    void refreshFiles(); // again, in case the restored session reveals files
+    refreshSessions();
+    recheckConnection();
+  } catch (err) {
+    window.__initErr = String(err?.stack || err); // visible for diagnostics
+    console.error("[canagent] init failed: " + (err?.stack || err));
+  }
+}
+
+async function refreshState() {
+  try {
+    const r = await baseFetch("/api/state");
+    const st = await r.json();
+    S.config = st.config;
+    // REDACTION FLAGS (2026-11-05): hasApiKey/hasFallbackApiKey live at the
+    // STATE top level — S.config alone drops them, which made a SAVED key
+    // look wiped in settings ("stored" placeholder never appeared).
+    S.stateFlags = {
+      hasApiKey: st.hasApiKey === true,
+      hasFallbackApiKey: st.hasFallbackApiKey === true,
+    };
+    syncReasoningPill();
+    if (st.config?.lang === "ar" || st.config?.lang === "en") {
+      if (S.lang !== st.config.lang) applyLang(st.config.lang);
+      store.set("ca-lang", st.config.lang);
+    }
+    if (st.config?.theme === "dark" || st.config?.theme === "light") {
+      if (S.theme !== st.config.theme) applyTheme(st.config.theme);
+      store.set("ca-theme", st.config.theme);
+    }
+    S.cwdChosen = st.cwdChosen === true;
+    S.mode = st.mode === "plan" ? "plan" : "build";
+    if (typeof $ !== "undefined" && $("mode-build")) {
+      $("mode-build").classList.toggle("active", S.mode !== "plan");
+      $("mode-plan").classList.toggle("active", S.mode === "plan");
+    }
+    // VIDEO-SPEC composer chrome: mode pill + model pill follow server truth
+    if (typeof $ !== "undefined" && $("mode-pill")) syncModeChrome(S.mode);
+    syncModelPill();
+    // queue sync after a page refresh mid-turn: re-render pending cards
+    // (server truth wins — the drain may have consumed some while away)
+    document.querySelectorAll(".pending-card").forEach((el) => el.remove());
+    for (const q of Array.isArray(st.queue) ? st.queue : []) addPendingBubble(q.id, q.text);
+    prunePendingDock();
+    const shown = S.cwdChosen ? st.cwd : I18N[S.lang].workspaceNone;
+    // SIDEBAR shows the FOLDER NAME only (user spec) — the full path stays
+    // on hover (title) and in Settings/header.
+    const folder = S.cwdChosen ? (st.cwd.split(/[\\/]/).filter(Boolean).pop() || st.cwd) : shown;
+    $("workspace-path").textContent = folder;
+    $("workspace-path").title = S.cwdChosen ? st.cwd : "";
+    $("settings-cwd").textContent = shown;
+    const tc = $("top-cwd"); // removed (tagline) — null-safe
+    if (tc) tc.textContent = shown;
+    S.cwd = st.cwd || "";
+    await refreshModels();
+  } catch { /* offline */ }
+}
+
+async function loadHistory() {
+  try {
+    const r = await baseFetch("/api/history");
+    const { messages } = await r.json();
+    renderRestored(messages, S.activeSession);
+    scrollBottom();
+  } catch { /* fresh */ }
+}
+
+/* ─── UI wiring ────────────────────────────────────────────── */
+  // ROADMAP 1.5 — agent mode toggle (build | plan)
+  const setModeUi = (mode) => {
+    $("mode-build").classList.toggle("active", mode !== "plan");
+    $("mode-plan").classList.toggle("active", mode === "plan");
+    $("input").placeholder = mode === "plan"
+      ? I18N[S.lang].planPlaceholder
+      : I18N[S.lang].inputPlaceholder;
+    syncModeChrome(mode); // VIDEO-SPEC composer pill: 🛡 Full access | Plan
+  };
+  const switchMode = async (mode) => {
+    try {
+      const r = await baseFetch("/api/mode", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ mode }) });
+      const j = await r.json().catch(() => ({}));
+      if (j.ok) { setModeUi(j.mode); addActivity("info", mode === "plan" ? "📋 Plan mode — read-only exploration" : "🔨 Build mode — full access"); }
+      else addActivity("warn", "Mode switch: " + (j.error || "failed"));
+    } catch { addActivity("warn", "Mode switch failed — server unreachable"); }
+  };
+  $("mode-build").onclick = () => { if (S.mode !== "build") { S.mode = "build"; void switchMode("build"); } };
+  $("mode-plan").onclick = () => { if (S.mode !== "plan") { S.mode = "plan"; void switchMode("plan"); } };
+  // VIDEO-SPEC composer mode menu: 🛡 Full access ▾ opens a Build/Plan picker
+  {
+    const pill = $("mode-pill"), mlist = $("mode-menu-list");
+    if (pill && mlist) {
+      pill.onclick = (e) => { e.stopPropagation(); mlist.classList.toggle("hidden"); };
+      document.addEventListener("click", (e) => {
+        if (!mlist.classList.contains("hidden") && !mlist.contains(e.target) && e.target !== pill) mlist.classList.add("hidden");
+      });
+      mlist.querySelectorAll("button[data-m]").forEach((b) => {
+        b.onclick = (e) => {
+          e.stopPropagation();
+          const m = b.getAttribute("data-m");
+          mlist.classList.add("hidden");
+          if (S.mode !== m) { S.mode = m; void switchMode(m); } else setModeUi(m);
+        };
+      });
+    }
+  }
+
+function bindUI() {
+  // ROADMAP 0.7: /api/new is busy-guarded server-side — a click mid-turn
+  // stops the run first, waits for it to settle, then starts fresh.
+  $("btn-new-chat").onclick = async () => {
+    if (S.busy) {
+      addActivity("info", "Stopping the running turn before starting a new chat…");
+      await baseFetch("/api/stop", { method: "POST" }).catch(() => {});
+      for (let i = 0; i < 40 && S.busy; i++) await new Promise((r) => setTimeout(r, 250));
+    }
+    await baseFetch("/api/new", { method: "POST" });
+    chat.innerHTML = ""; S.activeSession = null; showWelcome(); refreshSessions();
+  };
+  $("btn-settings").onclick = openSettings;
+  $("btn-close-settings").onclick = closeSettings;
+  $("btn-cancel-settings").onclick = closeSettings;
+  $("btn-save-settings").onclick = saveSettings;
+  $("btn-workflows").onclick = openWorkflowCenter;
+  $("btn-close-wfcenter").onclick = closeWorkflowCenter;
+  $("btn-workspace").onclick = chooseFolder;
+  $("btn-workspace-2").onclick = chooseFolder;
+  // ROADMAP 0.1 — shadow-git undo: revert the agent's LAST mutating batch.
+  // Busy-guarded server-side (409); result is announced in the Activity panel
+  // because undo runs between turns (no live SSE to carry a warn).
+  $("btn-undo").onclick = async () => {
+    if (S.busy) { addActivity("warn", "Stop the running turn before undoing"); return; }
+    try {
+      const r = await baseFetch("/api/undo", { method: "POST" });
+      const j = await r.json().catch(() => ({}));
+      if (j.ok) {
+        addActivity("info", "↩ undone: " + (j.undone || "last batch"));
+        void refreshFiles();
+      } else {
+        addActivity("warn", "↩ undo: " + (j.error || "nothing to undo"));
+      }
+    } catch { addActivity("warn", "↩ undo failed — server unreachable"); }
+  };
+  if ($("btn-lang")) $("btn-lang").onclick = () => { const nl = S.lang === "ar" ? "en" : "ar"; applyLang(nl); store.set("ca-lang", nl); void quickSave({ lang: nl }); };
+  if ($("btn-theme")) $("btn-theme").onclick = () => { const nt = S.theme === "dark" ? "light" : "dark"; applyTheme(nt); store.set("ca-theme", nt); void quickSave({ theme: nt }); };
+  $("btn-recheck").onclick = () => recheckConnection();
+  // UNIFIED ACTION BUTTON: send (idle) ⇄ stop (running) — one button, no pill
+  $("btn-send").onclick = async () => {
+    if (S.busy) { await baseFetch("/api/stop", { method: "POST" }); return; }
+    send();
+  };
+  $("btn-attach").onclick = () => $("file-input").click();
+  $("file-input").onchange = async (e) => {
+    const files = [...(e.target?.files ?? [])];
+    for (const f of files) await addAttachmentFile(f);
+    e.target.value = ""; // allow re-picking the same file later
+  };
+  bindDragDrop();
+  $("btn-approve").onclick = () => answerApproval(true);
+  $("btn-deny").onclick = () => answerApproval(false);
+  $("btn-clear-activity").onclick = clearActivity;
+  bindPanel(); // tabs + collapse + drag-resize
+  bindReasoningPill(); // REASONING CONTROLLER — dropdown next to the model pill
+  // MODEL SELECT removed from the sidebar (5.4 UX): the composer pill's
+  // picker is the single model surface — guard every legacy reference.
+  const msEl = $("model-select");
+  if (msEl) msEl.onchange = () => quickSave({ model: msEl.value });
+  // MODEL PICKER wirings: the composer pill opens the FULL synced list
+  // (was: a dead chevron that only opened Settings), and the Settings
+  // Model-name field gets a ▾ browse button with the same list — both feed
+  // the same onPick → quickSave → syncModelPill path, so all surfaces stay
+  // in lockstep.
+  $("model-pill").onclick = () => openModelPicker($("model-pill"), (m) => void quickSave({ model: m }));
+  const cfgBrowse = $("cfg-model-browse");
+  if (cfgBrowse) cfgBrowse.onclick = () => openModelPicker(cfgBrowse, (m) => {
+    $("cfg-model").value = m;
+    // AUTOSAVE (user spec: pick = save): a programmatic value set fires no
+    // events — dispatch `change` so the live-save listener persists it.
+    $("cfg-model").dispatchEvent(new Event("change", { bubbles: true }));
+  });
+
+  const input = $("input");
+  input.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(); }
+  });
+  input.addEventListener("input", () => {
+    input.style.height = "auto";
+    input.style.height = Math.min(input.scrollHeight, 180) + "px";
+  });
+  document.addEventListener("keydown", (e) => {
+    // Y key approval (like the TUI) — Escape moved to the unified handler (UX 1.0)
+    if ((e.key === "y" || e.key === "Y" || e.key === "ن") && !document.activeElement.matches("input,textarea,select") && S.pendingApprovalId) answerApproval(true);
+  });
+  // NATIVE CONTEXT MENU (2026-11-05 user request, SCOPED): the Cut/Copy/
+  // Paste/Select-all OS menu belongs ONLY to the two conversation surfaces —
+  // the #chat message flow and the composer box. Right-clicks in the
+  // sidebars / right panel / header do NOTHING (user spec: the menu must
+  // not appear there).
+  const inChatArea = (el) =>
+    !!(el && (el.closest?.("#chat") || el.closest?.("footer.composer")));
+  document.addEventListener("contextmenu", (e) => {
+    const t = e.target;
+    if (!inChatArea(t)) return; // outside chat + composer: no menu at all
+    const editable = !!(t && (t.matches?.("input,textarea,[contenteditable='true'],[contenteditable='']") || t.isContentEditable));
+    const sel = window.getSelection();
+    const selection = !!(sel && String(sel).length > 0) || (editable && typeof t.selectionStart === "number" && t.selectionEnd > t.selectionStart);
+    e.preventDefault();
+    if (window.canagent?.ctxMenu) {
+      window.canagent.ctxMenu({ editable, selection, selectAllLabel: I18N[S.lang].ctxSelectAll });
+    }
+  });
+  // SELECT ALL = THE CONVERSATION ONLY (2026-11-05 user spec): Ctrl+A with
+  // no field focused (and the menu's chat "Select All" item) selects the
+  // #chat contents — NOT the whole page (old behavior highlighted the
+  // sidebars, header and buttons too). Inside inputs the native per-field
+  // select-all stays untouched.
+  const selectAllChat = () => {
+    const chatEl = $("chat");
+    if (!chatEl) return;
+    const sel = window.getSelection();
+    const range = document.createRange();
+    range.selectNodeContents(chatEl);
+    sel.removeAllRanges();
+    sel.addRange(range);
+  };
+  document.addEventListener("keydown", (e) => {
+    if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "a") {
+      const a = document.activeElement;
+      if (a && a.matches?.("input,textarea,[contenteditable='true'],[contenteditable=''],select")) return;
+      e.preventDefault(); // beat Chromium's whole-page selectAll
+      selectAllChat();
+    }
+  }, true);
+  // menu item (main process) → chat-scoped select all
+  if (window.canagent?.onSelectAllChat) window.canagent.onSelectAllChat(selectAllChat);
+  // PASTE IMAGES / COPIED FILES straight into the composer (2026-11-05):
+  // Ctrl+V with a screenshot or Explorer-copied files attaches them through
+  // the SAME pipeline as the 📎 button; plain text paste stays native.
+  const composerInput = $("input");
+  composerInput.addEventListener("paste", async (e) => {
+    const items = [...(e.clipboardData?.items ?? [])];
+    const files = items.filter((i) => i.kind === "file").map((i) => i.getAsFile()).filter(Boolean);
+    if (!files.length) return; // normal text paste — untouched
+    e.preventDefault();
+    for (const f of files) await addAttachmentFile(f);
+  });
+}
+
+function applyLang(lang) {
+  S.lang = lang;
+  if (typeof syncPanelI18n === "function") syncPanelI18n(); // panel follows instantly
+  const dict = I18N[lang];
+  document.documentElement.lang = lang;
+  document.documentElement.dataset.lang = lang;
+  document.documentElement.dir = "ltr"; // layout pinned; text bidi via CSS
+  // LAYOUT PINNED LTR: the sidebar stays LEFT and the panel stays RIGHT in
+  // both languages — only the TEXT direction inside content changes (via
+  // unicode-bidi: plaintext in CSS). The old dir-flip mirrored the whole
+  // app, which read as broken (user report 29/10).
+  document.querySelectorAll("[data-i18n]").forEach((el) => {
+    const k = el.getAttribute("data-i18n");
+    if (dict[k]) el.textContent = dict[k];
+  });
+  document.querySelectorAll("[data-i18n-ph]").forEach((el) => {
+    const k = el.getAttribute("data-i18n-ph");
+    if (dict[k]) el.setAttribute("placeholder", dict[k]);
+  });
+  document.querySelectorAll("select[data-i18n-options] option[data-i18n]").forEach((o) => {
+    const k = o.getAttribute("data-i18n");
+    if (dict[k]) o.textContent = dict[k];
+  });
+  const ph = document.querySelector("[data-i18n-placeholder]");
+  if (ph && dict.inputPlaceholder) ph.placeholder = dict.inputPlaceholder;
+  // VIDEO-SPEC composer chrome re-localizes (mode pill label + per-mode placeholder)
+  if (typeof $ !== "undefined" && $("mode-pill") && typeof S !== "undefined") syncModeChrome(S.mode);
+  // UX 1.0 — localized tooltips (aria-label mirrors the title so the pending
+  // dock's icon-only buttons stay accessible in BOTH languages)
+  document.querySelectorAll("[data-i18n-title]").forEach((el) => {
+    const k = el.getAttribute("data-i18n-title");
+    if (dict[k]) {
+      el.title = dict[k];
+      if (el.getAttribute("aria-label")) el.setAttribute("aria-label", dict[k]);
+    }
+  });
+  if ($("btn-lang")) $("btn-lang").textContent = lang === "ar" ? "EN" : "ع";
+  document.querySelectorAll("#cfg-lang button").forEach((b) => {
+    b.className = b.getAttribute("data-v") === lang ? "active" : "";
+  });
+  // live telemetry text follows the display language, and the send button
+  // keeps its BUSY SHAPE (applyLang must not revert ⏹ → ➤ mid-run)
+  document.querySelectorAll(".think-card .think-label").forEach((el) => { el.textContent = dict.thinking; });
+  const sp = document.querySelector(".live-spinner span:last-child");
+  if (sp) sp.textContent = dict.working;
+  const bs = $("btn-send");
+  if (bs && S.busy) bs.innerHTML = '<span class="stop-square"></span>';
+  // WELCOME re-render (user spec): the welcome center must follow the
+  // display language — rebuild it if it is still on screen (no messages yet)
+  const w = $("welcome");
+  if (w && !document.querySelector("#chat .msg")) {
+    w.remove();
+    showWelcome();
+  }
+  if (typeof refreshSessions === "function") refreshSessions();
+  // TERMINAL strip follows the language too (the "+ New path" chip) —
+  // same re-render the tab switch does, only when the pane is visible
+  const termPane = document.querySelector("#pane-terminal");
+  if (termPane && !termPane.classList.contains("hidden") && typeof initTerminal === "function") void initTerminal();
+}
+
+function applyTheme(theme) {
+  S.theme = theme;
+  document.documentElement.setAttribute("data-theme", theme);
+  if ($("btn-theme")) $("btn-theme").textContent = theme === "dark" ? "☀️" : "🌙";
+  document.querySelectorAll("#cfg-theme button").forEach((b) => {
+    b.className = b.getAttribute("data-v") === theme ? "active" : "";
+  });
+  // real-console terminals follow the theme too (light → white console)
+  syncXtermTheme();
+}
+/** Paint every live xterm session with the CURRENT theme tokens (--term-bg /
+ *  --term-fg from styles.css). Called on apply + on session creation. */
+function syncXtermTheme() {
+  if (!termXtermAvailable()) return;
+  const cs = getComputedStyle(document.documentElement);
+  const bg = (cs.getPropertyValue("--term-bg") || "#0d0d0d").trim();
+  const fg = (cs.getPropertyValue("--term-fg") || "#d4d4d4").trim();
+  for (const { term } of xtermSessions.values()) {
+    term.options.theme = { background: bg, foreground: fg, cursor: fg };
+  }
+}
+
+/* ─── chat flow (SSE) ──────────────────────────────────────── */
+async function send(preset) {
+  const input = $("input");
+  // reject non-string presets (click events etc.) — fall back to the textarea
+  const text = (typeof preset === "string" ? preset : input.value).trim();
+  if (!text) return;
+  // BUSY → STEERING QUEUE: the composer stays open during a run; the note is
+  // queued server-side and injected as a real turn after the current one ends
+  if (S.busy) { await queueSteer(text); input.value = ""; input.style.height = "auto"; return; }
+  // first run, no workspace yet → prompt + open the native picker
+  if (!S.cwdChosen && window.canagent?.pickFolder) {
+    addDim(I18N[S.lang].needWorkspace);
+    chooseFolder();
+    return;
+  }
+  input.value = ""; input.style.height = "auto";
+  hideWelcome();
+  addUser(text);
+  setBusy(true);
+  // the server auto-creates the session file ~2s into the first turn — pick
+  // it up right after so a brand-new conversation lands in the list immediately
+  setTimeout(() => void refreshSessions(), 3000);
+  const attachments = S.attachments; // consumed by runChat, cleared after
+  S.attachments = [];
+  renderAttachments();
+  try {
+    await runChat(text, attachments);
+  } catch (err) {
+    console.error("send failed: " + (err?.stack || err));
+    // stream broke mid-turn (network/proxy kill). The agent server may STILL
+    // be running the task in the background — tell the user what happened
+    // and refresh the real busy state instead of a cryptic "network error".
+    toast("⚠ " + I18N[S.lang].streamBroken, "error", 8000);
+    showConnBanner(true, I18N[S.lang].connBanner);
+    void refreshState();
+  } finally {
+    setBusy(false);
+  }
+}
+
+/* ─── steering queue (pending notes while the agent works) ── */
+async function queueSteer(text) {
+  try {
+    const r = await baseFetch("/api/queue", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ message: text }),
+    });
+    const j = await r.json();
+    if (j.ok) addPendingBubble(j.id, text);
+    else addDim("⚠ " + (j.error || "queue failed"));
+  } catch { addDim("⚠ queue failed"); }
+}
+
+/* PENDING DOCK (UX redesign): queued notes no longer float as bubbles inside
+ * the conversation — they live in a compact stack docked to the TOP CENTER of
+ * the composer, each card mirroring the composer-card look, with icon-only
+ * actions: edit · send-now · delete. */
+const PC_ICONS = {
+  hourglass: '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 22h14"/><path d="M5 2h14"/><path d="M17 22v-4.172a2 2 0 0 0-.586-1.414L12 12l-4.414 4.414A2 2 0 0 0 7 17.828V22"/><path d="M7 2v4.172a2 2 0 0 0 .586 1.414L12 12l4.414-4.414A2 2 0 0 0 17 6.172V2"/></svg>',
+  pencil: '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/><path d="m15 5 4 4"/></svg>',
+  send: '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/></svg>',
+  trash: '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/><line x1="10" x2="10" y1="11" y2="17"/><line x1="14" x2="14" y1="11" y2="17"/></svg>',
+  check: '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>',
+  x: '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>',
+};
+
+function pendingDock() {
+  let dock = document.getElementById("pending-dock");
+  if (!dock) {
+    dock = document.createElement("div");
+    dock.id = "pending-dock";
+    const col = chat.closest(".chat-col") || chat.parentElement;
+    // flow layout, inserted right BEFORE the composer footer → the stack sits
+    // attached to the top-center of the chat box at any composer height
+    const composer = col.querySelector(".composer");
+    if (composer) col.insertBefore(dock, composer);
+    else col.appendChild(dock);
+  }
+  return dock;
+}
+
+function pcButton(cls, icon, i18nKey, onclick) {
+  const b = document.createElement("button");
+  b.className = "pc-btn " + cls;
+  // i18n LIVE: pass the I18N dict KEY (not resolved text) — the initial title
+  // resolves from the current language, and data-i18n-title lets applyLang
+  // re-localize every docked card the moment the language flips.
+  b.setAttribute("data-i18n-title", i18nKey);
+  const title = (I18N[S.lang] && I18N[S.lang][i18nKey]) || i18nKey;
+  b.title = title;
+  b.setAttribute("aria-label", title);
+  b.innerHTML = icon;
+  b.onclick = onclick;
+  return b;
+}
+
+async function queueRemove(id) {
+  try { await baseFetch("/api/queue/remove", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id }) }); } catch { /* ignore */ }
+}
+
+function addPendingBubble(id, text) {
+  const dock = pendingDock();
+  const card = document.createElement("div");
+  card.className = "pending-card";
+  card.dataset.qid = id;
+
+  // head row: status chip (hourglass + label) + icon actions
+  const head = document.createElement("div");
+  head.className = "pc-head";
+  const tag = document.createElement("span");
+  tag.className = "pc-chip";
+  // i18n LIVE: the label rides data-i18n so applyLang re-localizes existing
+  // cards when the user flips the interface language (never baked at creation)
+  const tagLabel = document.createElement("span");
+  tagLabel.setAttribute("data-i18n", "pendingTag");
+  tagLabel.textContent = I18N[S.lang].pendingTag || "في الانتظار";
+  tag.innerHTML = PC_ICONS.hourglass;
+  tag.append(tagLabel);
+  head.append(tag);
+
+  const body = document.createElement("div");
+  body.className = "pc-text";
+  body.textContent = text;
+
+  const sendNow = () => sendPendingNow(id, text, card);
+  const actions = document.createElement("div");
+  actions.className = "pc-actions";
+  actions.append(
+    pcButton("pc-edit", PC_ICONS.pencil, "pendingEdit", () => startPendingEdit(card, id, text)),
+    pcButton("pc-send", PC_ICONS.send, "pendingSendNow", sendNow),
+    pcButton("pc-del", PC_ICONS.trash, "pendingDelete", async () => { await queueRemove(id); card.remove(); prunePendingDock(); }),
+  );
+  head.append(actions);
+  card.append(head, body);
+  dock.append(card);
+}
+
+/** inline edit mode: text becomes a textarea + save/cancel icons */
+function startPendingEdit(card, id, oldText) {
+  if (card.querySelector(".pc-editing")) return;
+  const body = card.querySelector(".pc-text");
+  const actions = card.querySelector(".pc-actions");
+  body.style.display = "none";
+  actions.style.display = "none";
+  const wrap = document.createElement("div");
+  wrap.className = "pc-editing";
+  const ta = document.createElement("textarea");
+  ta.value = oldText;
+  ta.rows = Math.min(4, oldText.split("\n").length + 1);
+  const btns = document.createElement("div");
+  btns.className = "pc-edit-btns";
+  const apply = async () => {
+    const next = ta.value.trim();
+    if (!next || next === oldText) { cancelEdit(); return; }
+    await queueRemove(id);
+    try {
+      const r = await baseFetch("/api/queue", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ message: next }) });
+      const j = await r.json();
+      card.remove(); prunePendingDock();
+      if (j.ok) addPendingBubble(j.id, next);
+    } catch { card.remove(); prunePendingDock(); }
+  };
+  const cancelEdit = () => { wrap.remove(); body.style.display = ""; actions.style.display = ""; };
+  btns.append(
+    pcButton("pc-save", PC_ICONS.check, "pendingSave", apply),
+    pcButton("pc-cancel", PC_ICONS.x, "pendingCancelEdit", cancelEdit),
+  );
+  wrap.append(ta, btns);
+  card.append(wrap);
+  ta.focus();
+  ta.setSelectionRange(ta.value.length, ta.value.length);
+  ta.onkeydown = (e) => {
+    if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); apply(); }
+    if (e.key === "Escape") cancelEdit();
+  };
+}
+
+/** SEND NOW: pull the note out of the queue, stop the running turn (if any),
+ *  wait for the stream to settle, then fire it as a REAL message immediately. */
+async function sendPendingNow(id, text, card) {
+  await queueRemove(id);
+  card.remove(); prunePendingDock();
+  if (S.busy) {
+    await baseFetch("/api/stop", { method: "POST" }).catch(() => {});
+    for (let i = 0; i < 50 && S.busy; i++) await new Promise((r) => setTimeout(r, 100));
+  }
+  $("input").value = text;
+  await send();
+}
+
+function prunePendingDock() {
+  const dock = document.getElementById("pending-dock");
+  if (dock && !dock.children.length) dock.remove();
+}
+
+/** A queued note just got injected as a real turn — promote its card. */
+function promotePendingBubble(id, text) {
+  const el = document.querySelector(`.pending-card[data-qid="${CSS.escape(id)}"]`);
+  if (el) { el.remove(); prunePendingDock(); }
+  addUser(text);
+}
+
+/* ─── attachments (📎 / drag & drop) ───────────────────────── */
+const TEXT_EXTS = /\.(txt|md|py|js|mjs|ts|tsx|jsx|json|html|htm|css|scss|c|h|cpp|hpp|cs|go|rs|java|kt|rb|php|sh|bat|cmd|ps1|yml|yaml|xml|csv|tsv|ini|cfg|conf|env|sql|toml|log|vue|svelte|swift|gradle|properties)$/i;
+const DOC_EXTS = /\.(pdf|docx)$/i;
+const IMAGE_EXTS = /\.(png|jpe?g|webp|gif|bmp)$/i;
+const MAX_FILE_BYTES = 300 * 1024;   // direct text read cap
+const MAX_ATTACHMENTS = 10;
+
+/** VISION ATTACHMENTS — decode + downscale to ≤1600px and re-encode so the
+ *  base64 riding the vision wire stays sane (screenshots from modern
+ *  displays arrive 4–8MB; the model needs a fraction of that). */
+function downscaleImage(file, maxDim) {
+  return new Promise((res, rej) => {
+    const r = new FileReader();
+    r.onerror = () => rej(new Error("read failed"));
+    r.onload = () => {
+      const img = new Image();
+      img.onerror = () => rej(new Error("image decode failed"));
+      img.onload = () => {
+        const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
+        // small enough already → pass the original data URL untouched
+        if (scale >= 1 && file.size < 1_200_000) { res(String(r.result)); return; }
+        const c = document.createElement("canvas");
+        c.width = Math.max(1, Math.round(img.width * scale));
+        c.height = Math.max(1, Math.round(img.height * scale));
+        c.getContext("2d").drawImage(img, 0, 0, c.width, c.height);
+        res(c.toDataURL(file.type === "image/png" ? "image/png" : "image/jpeg", 0.85));
+      };
+      img.src = String(r.result);
+    };
+    r.readAsDataURL(file);
+  });
+}
+
+function renderAttachments() {
+  const row = $("attachments-row");
+  if (!row) return;
+  row.innerHTML = "";
+  row.classList.toggle("hidden", !S.attachments.length);
+  // VIDEO-SPEC: the composer bar shows the live context count "◱ N"
+  const cc = $("ctx-chip");
+  if (cc) cc.textContent = "◱ " + S.attachments.length;
+  for (const a of S.attachments) {
+    const chip = document.createElement("div");
+    chip.className = "attach-chip" + (a.error ? " bad" : "") + (a.loading ? " loading" : "");
+    const ext = (a.name.split(".").pop() || "?").toLowerCase().slice(0, 4);
+    const thumb = a.kind === "image" && a.dataUrl
+      ? `<span class="a-thumb" style="background-image:url('${a.dataUrl}')"></span>`
+      : `<span class="t-ext" style="background:${EXT_COLORS[ext] || "#64748b"}">${esc(ext)}</span>`;
+    const sizeTxt = a.error ? esc(short(a.error, 40))
+      : a.loading ? "…"
+      : a.kind === "image" ? Math.ceil((a.dataUrl || "").length / 1024) + "K"
+      : Math.ceil((a.text || "").length / 1024) + "K";
+    chip.innerHTML =
+      thumb +
+      `<span class="a-name" title="${escAttr(a.name)}">${esc(short(a.name, 26))}</span>` +
+      `<span class="a-size mono">${sizeTxt}</span>`;
+    const del = document.createElement("button");
+    del.className = "a-del";
+    del.textContent = "✕";
+    del.onclick = () => { S.attachments = S.attachments.filter((x) => x !== a); renderAttachments(); };
+    chip.appendChild(del);
+    row.appendChild(chip);
+  }
+}
+
+async function addAttachmentFile(file) {
+  if (S.attachments.length >= MAX_ATTACHMENTS) { addDim("⚠ " + (I18N[S.lang].attachMax || "أقصى عدد مرفقات: 10")); return; }
+  const a = { name: file.name, text: "", loading: true };
+  S.attachments.push(a);
+  renderAttachments();
+  try {
+    if (IMAGE_EXTS.test(file.name)) {
+      // VISION attachment — decoded, downscaled ≤1600px, sent as a data URL
+      if (file.size > 12 * 1024 * 1024) throw new Error(I18N[S.lang].attachTooBigExtract);
+      a.kind = "image";
+      a.dataUrl = await downscaleImage(file, 1600);
+    } else if (TEXT_EXTS.test(file.name)) {
+      if (file.size > MAX_FILE_BYTES) throw new Error(I18N[S.lang].attachTooBig);
+      a.text = await file.text();
+    } else if (DOC_EXTS.test(file.name)) {
+      if (file.size > 12 * 1024 * 1024) throw new Error(I18N[S.lang].attachTooBigExtract);
+      const b64 = await new Promise((res, rej) => {
+        const r = new FileReader();
+        r.onload = () => res(String(r.result).split(",")[1] || "");
+        r.onerror = () => rej(new Error("read failed"));
+        r.readAsDataURL(file);
+      });
+      const r = await baseFetch("/api/extract", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name: file.name, dataB64: b64 }),
+      });
+      const j = await r.json();
+      if (!j.ok) throw new Error(j.error || "extract failed");
+      a.text = j.text;
+    } else {
+      throw new Error(I18N[S.lang].attachUnsupported);
+    }
+    a.loading = false;
+    if (a.kind !== "image" && !a.text.trim()) a.error = I18N[S.lang].attachEmpty;
+  } catch (e) {
+    a.loading = false;
+    a.error = String(e?.message || e);
+    toast(a.error, "error");
+  }
+  renderAttachments();
+}
+
+function bindDragDrop() {
+  const chatEl = $("chat");
+  let dragDepth = 0;
+  chatEl.addEventListener("dragenter", (e) => { e.preventDefault(); dragDepth++; chatEl.classList.add("drag-over"); });
+  chatEl.addEventListener("dragleave", () => { if (--dragDepth <= 0) { dragDepth = 0; chatEl.classList.remove("drag-over"); } });
+  chatEl.addEventListener("dragover", (e) => e.preventDefault());  chatEl.addEventListener("drop", async (e) => {
+    e.preventDefault();
+    dragDepth = 0; chatEl.classList.remove("drag-over");
+    const files = [...(e.dataTransfer?.files ?? [])];
+    for (const f of files) await addAttachmentFile(f);
+  });
+}
+
+async function runChat(message, attachments) {
+  assistantBuf = null;
+  try {
+    const resp = await baseFetch("/api/chat", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        message,
+        ...(attachments && attachments.length
+          ? {
+              attachments: attachments
+                .filter((a) => a.text || a.dataUrl)
+                .map((a) => (a.dataUrl ? { name: a.name, dataUrl: a.dataUrl } : { name: a.name, text: a.text })),
+            }
+          : {}),
+      }),
+    });
+    if (!resp.ok) {
+      const err = await resp.json().catch(() => ({ error: "connection failed" }));
+      addDim(err.error || "error");
+      return;
+    }
+
+    const reader = resp.body.getReader();
+    const dec = new TextDecoder();
+    let buf = "";
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buf += dec.decode(value, { stream: true });
+      const lines = buf.split("\n");
+      buf = lines.pop() ?? "";
+      for (const line of lines) {
+        if (!line.startsWith("data:")) continue;
+        const payload = line.slice(5).trim();
+        if (!payload || payload === "[DONE]") continue;
+        let ev;
+        try { ev = JSON.parse(payload); } catch { continue; }
+        try {
+          handleEvent(ev);
+        } catch (err) {
+          console.error("[canagent] event handler failed (" + ev?.type + "): " + (err?.stack || err));
+        }
+      }
+    }
+  } catch (e) {
+    toast(I18N[S.lang].sendFailed + (e?.message ? ` — ${e.message}` : ""), "error");
+    showConnBanner(true, I18N[S.lang].connBanner);
+  } finally {
+    assistantBuf = null;
+    $("approval").classList.add("hidden");
+    S.pendingApprovalId = null;
+    setBusy(false); // never leave the composer locked, whatever happens
+  }
+}
+
+function ensureAssistantStream() {
+    if (!assistantBuf) {
+      assistantBuf = document.createElement("div");
+      assistantBuf.className = "msg assistant";
+      assistantBuf.innerHTML = "<span class='cursor'></span>";
+      // UX 2.0: the streaming text stays at ROOT; the work group holds
+      // tools/thinking. Narration is moved INTO the group at flush time.
+      collapsePastWork(); // agent moved on → close code views
+      chat.appendChild(assistantBuf);
+      scrollBottom();
+    }
+    return assistantBuf;
+  }
+
+/* ─── OpenCode-style tool groups ───────────────────────────── */
+let toolGroup = null;
+const toolChips = new Map(); // tool id → row element
+
+/* ROADMAP UX 1.0 — one consistent 16px line-icon set (inline SVG, currentColor)
+ * replaces the emoji salad in tool rows. Zero assets, theme-aware. */
+const TOOL_ICON_PATHS = {
+  read: '<path d="M2.5 3h4.5v10H2.5zM9 3h4.5v10H9z"/><path d="M4 5.5h1.5M4 7.5h1.5M10.5 5.5H12M10.5 7.5H12"/>',
+  grep: '<circle cx="7" cy="7" r="4"/><path d="M10 10l3.5 3.5"/>',
+  list: '<path d="M5.5 4h8M5.5 8h8M5.5 12h8"/><circle cx="2.8" cy="4" r="0.9"/><circle cx="2.8" cy="8" r="0.9"/><circle cx="2.8" cy="12" r="0.9"/>',
+  glob: '<path d="M3 4.5h6M3 8h10M3 11.5h6"/><path d="M6 2.5v9"/>',
+  walk: '<path d="M8 14V8M8 8L4.5 4.5M8 8l3.5-3.5"/><circle cx="4" cy="4" r="1.6"/><circle cx="12" cy="4" r="1.6"/>',
+  bash: '<rect x="2" y="3" width="12" height="10" rx="1.5"/><path d="M4.5 6l2.5 2-2.5 2M8.5 10.5h3"/>',
+  write: '<path d="M3 13l1-3.5L11.5 2l2.5 2.5L6.5 12z"/><path d="M10 3.5l2.5 2.5"/>',
+  edit: '<path d="M3 13l1-3.5L11.5 2l2.5 2.5L6.5 12z"/>',
+  plan: '<rect x="2.5" y="2.5" width="11" height="11" rx="1.5"/><path d="M5 5.5h6M5 8h6M5 10.5h3.5"/>',
+  explore: '<circle cx="8" cy="8" r="5.5"/><path d="M10.5 5.5l-1.5 4-4 1.5 1.5-4z"/>',
+  pyrun: '<path d="M6 3.5h4a2 2 0 012 2V8a2 2 0 01-2 2H6a2 2 0 01-2-2V5.5a2 2 0 012-2z"/><path d="M10 12.5H6"/>',
+};
+function toolIcon(name) {
+  const p = TOOL_ICON_PATHS[name] || TOOL_ICON_PATHS.bash;
+  return `<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" style="display:block;margin:auto 0">${p}</svg>`;
+}
+
+const GROUP_LABELS = { write: "Edit", edit: "Edit", bash: "Shell", read: "Read", grep: "Grep", glob: "Glob", list: "List", walk: "Walk", explore: "Explore" };
+const EXT_COLORS = { js: "#eab308", mjs: "#eab308", ts: "#3b82f6", tsx: "#38bdf8", jsx: "#eab308", py: "#3b82f6", json: "#94a3b8", md: "#60a5fa", css: "#a78bfa", html: "#fb923c", c: "#65a30d", cpp: "#65a30d", h: "#65a30d", cs: "#22c55e", go: "#22d3ee", rs: "#f97316", java: "#f87171", sh: "#84cc16", cmd: "#84cc16", bat: "#84cc16" };
+
+/** When the agent moves on, close code views (OpenCode behaviour keeps
+ *  only the current step expanded) — chip stays clickable to reopen. */
+function collapsePastWork() {
+  document.querySelectorAll(".tl-row.open").forEach((el) => {
+    delete el.dataset.autoOpen;
+    el.classList.remove("open");
+  });
+}
+
+let workTimer = null, workStart = 0;
+function ensureToolGroup() {
+  if (toolGroup && document.body.contains(toolGroup)) return toolGroup;
+  collapsePastWork();
+  const g = document.createElement("div");
+  g.className = "tool-group";
+  // UX 2.0 — Z.ai-style work summary header (live duration, collapsible)
+  g.innerHTML =
+    `<div class="tg-head">` +
+    `<span class="tg-ico"><svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="2" y="3" width="12" height="10" rx="1.5"/><path d="M4.5 6l2.5 2-2.5 2M8.5 10.5h3"/></svg></span>` +
+    `<span class="tg-label">${esc(I18N[S.lang].workedFor)}</span>` +
+    `<span class="tg-time mono">0s</span>` +
+    `<span class="tg-counts"></span>` +
+    `<span class="tg-chevron">⌄</span></div>` +
+    `<div class="tg-body"></div>`;
+  g.querySelector(".tg-head").addEventListener("click", () => g.classList.toggle("collapsed"));
+  chat.appendChild(g);
+  toolGroup = g;
+  workStart = Date.now();
+  const timeEl = g.querySelector(".tg-time");
+  if (workTimer) clearInterval(workTimer);
+  workTimer = setInterval(() => {
+    if (!timeEl.isConnected) { clearInterval(workTimer); workTimer = null; return; }
+    timeEl.textContent = Math.round((Date.now() - workStart) / 1000) + "s";
+  }, 500);
+  return g;
+}
+/** UX 2.0 — freeze the work summary timer (turn end / new turn); rows stay visible. */
+function closeWorkGroup() {
+  if (workTimer) { clearInterval(workTimer); workTimer = null; }
+  if (toolGroup && document.body.contains(toolGroup)) {
+    const timeEl = toolGroup.querySelector(".tg-time");
+    if (timeEl) timeEl.textContent = Math.round((Date.now() - workStart) / 1000) + "s";
+  }
+  toolGroup = null;
+}
+
+function updateGroupCounts(g) {
+  const counts = {};
+  g.querySelectorAll(".tg-body [data-label]").forEach((el) => {
+    const l = el.dataset.label;
+    counts[l] = (counts[l] || 0) + 1;
+  });
+  g.querySelector(".tg-counts").textContent =
+    Object.entries(counts).map(([k, v]) => `${v} ${k}`).join(", ");
+}
+
+function countLines(v) { const s = String(v ?? ""); return s === "" ? 0 : s.split("\n").length; }
+
+const LANG_TOKEN_RE = /("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|`(?:[^`\\]|\\.)*`)|(\/\/[^\n]*|#[^\n]*|\/\*[\s\S]*?\*\/)|\b(0x[0-9a-fA-F]+|\d+(?:\.\d+)?)\b|\b(const|let|var|function|return|if|else|elif|for|while|import|from|export|default|class|def|try|catch|except|finally|throw|new|delete|await|async|yield|this|self|null|undefined|true|false|None|True|False|and|or|not|in|is|of|typeof|instanceof|switch|case|break|continue)\b/g;
+
+/** ODOM-safe syntax coloring for one code line (VSCode-dark palette). */
+function highlightCodeLine(txt, container) {
+  if (txt.length > 240) { container.textContent = txt; return; }
+  const re = new RegExp(LANG_TOKEN_RE.source, "g");
+  let last = 0, m;
+  while ((m = re.exec(txt)) !== null) {
+    if (m.index > last) container.appendChild(document.createTextNode(txt.slice(last, m.index)));
+    const span = document.createElement("span");
+    span.className = m[2] ? "tok-com" : m[1] ? "tok-str" : m[3] ? "tok-num" : "tok-kw";
+    span.textContent = m[0];
+    container.appendChild(span);
+    last = m.index + m[0].length;
+  }
+  if (last < txt.length) container.appendChild(document.createTextNode(txt.slice(last)));
+}
+
+/* ─── GitHub-style Copy Code buttons ───────────────────────────────── */
+const copyStore = new WeakMap(); // button → () => text
+
+/** Small GitHub-styled button; getText is read lazily on click. */
+function makeCopyBtn(getText, label) {
+  const b = document.createElement("button");
+  b.type = "button";
+  b.className = "copy-btn";
+  b.textContent = label || I18N[S.lang].copy;
+  copyStore.set(b, getText);
+  return b;
+}
+
+function copyTextToClipboard(text) {
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    return navigator.clipboard.writeText(text).catch(() => copyViaTextarea(text));
+  }
+  return Promise.resolve(copyViaTextarea(text));
+}
+
+/** Fallback for renderers where the async clipboard API is unavailable. */
+function copyViaTextarea(text) {
+  const ta = document.createElement("textarea");
+  ta.value = text;
+  ta.style.position = "fixed"; ta.style.opacity = "0";
+  document.body.appendChild(ta);
+  ta.select();
+  try { document.execCommand("copy"); } catch { /* best effort */ }
+  ta.remove();
+}
+
+// capture phase + stopPropagation: the Copy click must NOT toggle the chip
+document.addEventListener("click", (e) => {
+  const b = e.target.closest(".copy-btn");
+  if (!b) return;
+  e.preventDefault();
+  e.stopPropagation();
+  const get = copyStore.get(b);
+  if (!get) return;
+  copyTextToClipboard(get()).then(() => {
+    b.classList.add("ok");
+    b.textContent = I18N[S.lang].copied;
+    setTimeout(() => { b.classList.remove("ok"); b.textContent = I18N[S.lang].copy; }, 1200);
+  });
+}, true);
+
+/** Wrap every bare <pre> inside a .cb shell with a floating Copy button. */
+function enhanceCodeBlocks(root) {
+  root.querySelectorAll("pre").forEach((pre) => {
+    if (pre.parentElement && pre.parentElement.classList.contains("cb")) return;
+    const wrap = document.createElement("div");
+    wrap.className = "cb";
+    pre.replaceWith(wrap);
+    wrap.appendChild(pre);
+    wrap.appendChild(makeCopyBtn(() => pre.textContent));
+  });
+}
+
+/* ─── word-level diff highlighting (GitHub look) ───────────────────── */
+const WORD_TOKEN_RE = /\s+|[A-Za-z0-9_$]+|[^\sA-Za-z0-9_$]/g;
+function wordTokens(s) { return String(s ?? "").match(new RegExp(WORD_TOKEN_RE.source, "g")) || []; }
+
+/** Token-level LCS between an aligned del/add line pair → per-token
+ *  "changed" flags. Bounded: very long lines skip highlighting. */
+function wordHlPair(delT, addT) {
+  const a = wordTokens(delT), b = wordTokens(addT);
+  const aHl = new Array(a.length).fill(true);
+  const bHl = new Array(b.length).fill(true);
+  const cap = 160;
+  if (!a.length || !b.length || a.length > cap || b.length > cap) return { aHl, bHl };
+  const w = b.length + 1;
+  const dp = new Uint32Array((a.length + 1) * w);
+  for (let i = a.length - 1; i >= 0; i--) {
+    for (let j = b.length - 1; j >= 0; j--) {
+      dp[i * w + j] = a[i] === b[j]
+        ? dp[(i + 1) * w + j + 1] + 1
+        : Math.max(dp[(i + 1) * w + j], dp[i * w + j + 1]);
+    }
+  }
+  let i = 0, j = 0;
+  while (i < a.length && j < b.length) {
+    if (a[i] === b[j]) { aHl[i] = false; bHl[j] = false; i++; j++; }
+    else if (dp[(i + 1) * w + j] >= dp[i * w + j + 1]) i++;
+    else j++;
+  }
+  return { aHl, bHl };
+}
+
+/** Pair each del-run with the add-run that follows it (unified diff order). */
+function attachWordHl(rows) {
+  let i = 0;
+  while (i < rows.length) {
+    if (rows[i].k !== "del") { i++; continue; }
+    let dEnd = i; while (dEnd < rows.length && rows[dEnd].k === "del") dEnd++;
+    let aEnd = dEnd; while (aEnd < rows.length && rows[aEnd].k === "add") aEnd++;
+    const delRun = rows.slice(i, dEnd), addRun = rows.slice(dEnd, aEnd);
+    const m = Math.min(delRun.length, addRun.length);
+    for (let x = 0; x < m; x++) {
+      const { aHl, bHl } = wordHlPair(delRun[x].t, addRun[x].t);
+      delRun[x].hl = aHl;
+      addRun[x].hl = bHl;
+    }
+    i = aEnd;
+  }
+}
+
+function fillDiffTxt(txtEl, tokens, hl, hlClass) {
+  let k = 0;
+  while (k < tokens.length) {
+    let j = k;
+    while (j < tokens.length && hl[j] === hl[k]) j++;
+    const seg = tokens.slice(k, j).join("");
+    if (hl[k]) {
+      const s = document.createElement("span");
+      s.className = hlClass;
+      s.textContent = seg;
+      txtEl.appendChild(s);
+    } else {
+      txtEl.appendChild(document.createTextNode(seg));
+    }
+    k = j;
+  }
+}
+
+const DIFF_TRUNC = (s) => (s ?? "").length > 240 ? s.slice(0, 240) + " …" : (s || " ");
+
+function emitDiffRow(wrap, r) {
+  const d = document.createElement("div");
+  d.className = "dl " + r.k;
+  if (r.k === "sep") { d.textContent = "⋯ " + r.t; wrap.appendChild(d); return; }
+  // SINGLE line-number gutter (Z.ai-style): new-file line for ctx/add rows,
+  // old-file line for del rows
+  const ln = document.createElement("span");
+  ln.className = "ln";
+  ln.textContent = r.n ?? r.o ?? "";
+  const t = document.createElement("span"); t.className = "txt";
+  const text = DIFF_TRUNC(r.t);
+  if (r.k === "ctx") {
+    highlightCodeLine(text, t);
+  } else if (r.hl) {
+    fillDiffTxt(t, wordTokens(text), r.hl, r.k === "add" ? "w-add" : "w-del");
+  } else {
+    // VIDEO-SPEC: code is COLORED like the modern style — plain add blocks
+    // (a whole new file) get the same syntax palette as context lines
+    if (r.k === "add") highlightCodeLine(text, t);
+    else t.textContent = text;
+  }
+  d.append(ln, t);
+  wrap.appendChild(d);
+}
+
+function buildDiffDetail(name, args, meta, pathHint) {
+  const wrap = document.createElement("div");
+  wrap.className = "t-detail";
+
+  // collect rows (+ counts) from either the server diff or naive fallback
+  let rows = [], addN = 0, delN = 0, created = false;
+  if (meta && Array.isArray(meta.diff) && meta.diff.length) {
+    rows = meta.diff.map((r) => {
+      const raw = String(r.t ?? "");
+      return { k: r.k, o: r.o, n: r.n, t: raw, raw };
+    });
+    addN = meta.add ?? rows.filter((r) => r.k === "add").length;
+    delN = meta.del ?? rows.filter((r) => r.k === "del").length;
+    created = !!meta.created;
+  } else if (name === "edit") {
+    const o = String(args.oldString ?? ""), nn = String(args.newString ?? "");
+    const delLines = o.split("\n").slice(-400);
+    rows = delLines.map((t) => ({ k: "del", o: "−", t, raw: t }))
+      .concat(nn.split("\n").slice(0, 400).map((t, i) => ({ k: "add", n: delLines.length + i, t, raw: t })));
+    addN = countLines(nn); delN = countLines(o);
+  } else if (name === "write") {
+    const c = String(args.content ?? "");
+    const lines = c.split("\n");
+    rows = lines.slice(0, 400).map((t, i) => ({ k: "add", n: i + 1, t, raw: t }));
+    if (lines.length > 400) rows.push({ k: "sep", t: `… ${lines.length - 400} more lines`, raw: "" });
+    addN = countLines(c); delN = 0; created = true;
+  }
+
+  // GitHub file-header: [new] path | +adds −dels | Copy
+  const head = document.createElement("div");
+  head.className = "td-head";
+  if (created) {
+    const tag = document.createElement("span");
+    tag.className = "td-new";
+    tag.textContent = "new";
+    head.appendChild(tag);
+  }
+  const pth = document.createElement("span");
+  pth.className = "td-path";
+  pth.dir = "ltr";
+  pth.textContent = pathHint || (args && typeof args.path === "string" && args.path) || "";
+  pth.title = pth.textContent;
+  const cnt = document.createElement("span");
+  cnt.className = "td-counts";
+  cnt.innerHTML = `<span class="t-add">+${addN}</span><span class="t-rem"> −${delN}</span>`;
+  head.append(pth, cnt, makeCopyBtn(() => rows.filter((r) => r.k !== "sep").map((r) => r.raw).join("\n")));
+  wrap.appendChild(head);
+
+  attachWordHl(rows);
+  for (const r of rows) emitDiffRow(wrap, r);
+  return wrap;
+}
+
+/* UX 2.1 — Z.ai-style action rows: every call is ONE flat row
+ * [icon] VERB · target [+X −Y] ⌄ — no merging, terminal rows expand into
+ * their REAL output (meta.outputPreview from the agent). */
+const VERB = { write: "Write", edit: "Edit", read: "Read", grep: "Grep", glob: "Glob", list: "List", walk: "Walk", bash: "Terminal", plan: "Plan", explore: "Explore", pyrun: "Run" };
+
+function addToolChip(id, name, args) {
+  collapsePastWork(); // previous step's code view closes as the next one starts
+  const g = ensureToolGroup();
+  const body = g.querySelector(".tg-body");
+
+  const row = document.createElement("div");
+  row.dataset.label = VERB[name] || name;
+
+  if ((name === "write" || name === "edit") && typeof args.path === "string" && args.path) {
+    // edit row: ✏ [ext] name dir/ +X −Y — click = inline diff
+    const ext = (args.path.split(".").pop() || "").toLowerCase();
+    const norm = args.path.replace(/\\/g, "/");
+    const base = norm.split("/").pop();
+    const dir = norm.includes("/") ? norm.slice(0, norm.lastIndexOf("/")) + "/" : "";
+    const added = name === "write" ? countLines(args.content) : countLines(args.newString);
+    const removed = name === "edit" ? countLines(args.oldString) : 0;
+    row.className = "tl-row tl-edit" + (S.busy ? " open" : "");
+    if (S.busy) row.dataset.autoOpen = "1";
+    row.dataset.path = args.path;
+    row.innerHTML =
+      `<span class="tl-act">${toolIcon(name)}</span>` +
+      `<span class="tl-verb">${esc(VERB[name])}</span>` +
+      `<span class="t-ext" style="background:${EXT_COLORS[ext] || "#64748b"}">${esc(ext.slice(0, 4) || "file")}</span>` +
+      `<span class="tl-name" title="${escAttr(args.path)}">${esc(base || args.path)}</span>` +
+      (dir ? `<span class="tl-dir" dir="ltr">${esc(dir)}</span>` : "") +
+      `<span class="t-diff" dir="ltr"><span class="t-add">+${added}</span><span class="t-rem"> −${removed}</span></span>` +
+      `<span class="tl-chev">⌄</span>`;
+    const detail = buildDiffDetail(name, args, null);
+    detail.classList.add("tl-diff-view");
+    row.appendChild(detail);
+    row.addEventListener("click", (e) => {
+      if (e.target.closest(".t-detail")) return;
+      delete row.dataset.autoOpen;
+      row.classList.toggle("open");
+      if (row.classList.contains("open")) scrollBottom();
+    });
+  } else if (name === "bash") {
+    // terminal row: command inline, expands into the REAL output box
+    const cmd = String(args.command ?? "");
+    row.className = "tl-row tl-term";
+    row.innerHTML =
+      `<span class="tl-act">${toolIcon(name)}</span>` +
+      `<span class="tl-verb">Terminal</span>` +
+      `<span class="tl-target mono" dir="ltr" title="${escAttr(cmd)}">${esc(short(cmd, 130))}</span>` +
+      `<span class="t-mark">⋯</span>` +
+      `<span class="tl-chev">⌄</span>` +
+      `<div class="t-detail t-out"></div>`;
+    row.addEventListener("click", (e) => {
+      if (e.target.closest(".t-detail")) return;
+      delete row.dataset.autoOpen;
+      row.classList.toggle("open");
+      if (row.classList.contains("open")) scrollBottom();
+    });
+  } else {
+    // generic read-only action row
+    const target = String(args.path ?? args.pattern ?? (name === "explore" ? args.task : args.depth ?? ""));
+    row.className = "tl-row";
+    row.innerHTML =
+      `<span class="tl-act">${toolIcon(name)}</span>` +
+      `<span class="tl-verb">${esc(VERB[name] || name)}</span>` +
+      `<span class="tl-target mono" dir="ltr" title="${escAttr(target)}">${esc(short(target, 130))}</span>` +
+      `<span class="t-mark">⋯</span>`;
+  }
+  body.appendChild(row);
+  toolChips.set(id, row);
+  updateGroupCounts(g);
+  scrollBottom();
+}
+
+/* ─── Right panel: tabs + collapse + drag-resize ─────────────── */
+// var, NOT let (startup crash fix 2026-11-04): bindPanel() runs from the
+// boot path (line ~352) BEFORE this line evaluates, and a saved Browser tab
+// immediately calls startBrowserStream() — a `let` here threw a TDZ
+// ReferenceError ("Cannot access 'browserStreamEs' before initialization")
+// on every boot with that tab saved. `var` hoists+initializes safely.
+var browserStreamEs = null;
+/** HINT LIFECYCLE (5.4 polish): the hint now carries a spinner —
+ *  `starting: true` shows it while Chromium launches, so the 10-20s boot
+ *  reads ALIVE instead of a frozen line. Text goes to the inner span
+ *  (data-i18n lives there now, so applyLang keeps it localized). */
+function setBrowserHint(text, starting) {
+  const hint = $("browser-hint");
+  if (!hint) return;
+  const t = $("browser-hint-text");
+  if (t) t.textContent = text; else hint.textContent = text;
+  hint.classList.toggle("starting", starting === true);
+}
+function startBrowserStream() {
+  if (browserStreamEs) return;
+  const img = $("browser-frame");
+  const hint = $("browser-hint");
+  const meta = $("browser-meta");
+  const urlIn = $("browser-url");
+  const es = new EventSource("/api/browser/stream");
+  browserStreamEs = es;
+  // STALL WATCHDOG (live 07/11: "ساعات بتسود" — the paint-driven screencast
+  // emits nothing when a click causes no repaint, and a dead stream never
+  // recovers on its own). If no frame for 9s while the tab is open, silently
+  // reconnect once per stall instead of leaving a frozen picture.
+  startBrowserStream.lastFrame = Date.now();
+  const stall = setInterval(() => {
+    if (browserStreamEs !== es) { clearInterval(stall); return; }
+    if (Date.now() - (startBrowserStream.lastFrame || 0) > 9000) {
+      startBrowserStream.lastFrame = Date.now();
+      es.close();
+      browserStreamEs = null;
+      setTimeout(startBrowserStream, 400);
+    }
+  }, 3000);
+  es.onmessage = (ev) => {
+    let d = null;
+    try { d = JSON.parse(ev.data); } catch { return; }
+    if (!d) return;
+    if (d.type === "frame" && d.data) {
+      startBrowserStream.lastFrame = Date.now();
+      img.src = "data:image/jpeg;base64," + d.data;
+      hint.classList.add("hidden");
+      hint.classList.remove("starting");
+      startBrowserStream._retried = false;
+    } else if (d.type === "meta") {
+      meta.textContent = (d.title || "(untitled)") + " — " + d.url;
+      if (document.activeElement !== urlIn && d.url) urlIn.value = d.url;
+      // REAL viewport for click mapping (2026-11-05 fix) — the frame may be
+      // scaled; the page underneath is not.
+      if (d.vw && d.vh) S.browserVp = { w: d.vw, h: d.vh };
+    } else if (d.type === "closed") {
+      es.close();
+      browserStreamEs = null;
+      if (/not running/i.test(d.error || "") && !startBrowserStream._retried) {
+        // the user OPENED the tab expecting the browser — start it for them
+        startBrowserStream._retried = true;
+        setBrowserHint(I18N[S.lang].browserStarting, true);
+        hint.classList.remove("hidden");
+        fetch("/api/browser/open", { method: "POST" })
+          .then(() => setTimeout(startBrowserStream, 900))
+          .catch(() => setBrowserHint(I18N[S.lang].browserClosedHint, false));
+      } else {
+        setBrowserHint(I18N[S.lang].browserClosedHint + (d.error ? " — " + d.error : ""), false);
+        hint.classList.remove("hidden");
+      }
+    }
+  };
+  es.onerror = () => { /* server closed the stream — auto-reconnect on next tab switch */ };
+}
+/* the embedded browser is INTERACTIVE: panel clicks/wheel/keys are
+ * forwarded as real page events over CDP (coordinates scaled from the
+ * live frame image) — the panel is a true browser, not a screenshot */
+function panelInput(payload) {
+  return fetch("/api/browser/input", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+}
+function bindBrowserPanel() {
+  const wrap = document.querySelector("#pane-browser .browser-frame-wrap");
+  const img = $("browser-frame");
+  const urlIn = $("browser-url");
+  if (!wrap || wrap.dataset.bound) return;
+  wrap.dataset.bound = "1";
+  wrap.addEventListener("click", (e) => {
+    if (!img.naturalWidth || !img.clientWidth) return;
+    const r = img.getBoundingClientRect();
+    // CONTAIN-EXACT MAPPING (2026-11-05): object-fit:contain letterboxes the
+    // frame inside the container — mapping must use the VISIBLE image rect
+    // (the old container-fraction mapping broke completely when expanded).
+    const scale = Math.min(r.width / img.naturalWidth, r.height / img.naturalHeight);
+    const dispW = img.naturalWidth * scale;
+    const dispH = img.naturalHeight * scale;
+    const offX = (r.width - dispW) / 2;
+    const offY = (r.height - dispH) / 2;
+    const px = e.clientX - r.left - offX;
+    const py = e.clientY - r.top - offY;
+    if (px < 0 || py < 0 || px > dispW || py > dispH) return; // clicked the letterbox
+    void panelInput({ action: "click", args: { fx: px / dispW, fy: py / dispH } });
+    wrap.focus();
+  });
+  wrap.addEventListener("wheel", (e) => {
+    if (!img.naturalWidth) return;
+    e.preventDefault();
+    void panelInput({
+      action: "scroll",
+      args: { direction: e.deltaY > 0 ? "down" : "up", amount: Math.max(1, Math.round(Math.abs(e.deltaY) / 120) || 1) },
+    });
+  }, { passive: false });
+  wrap.addEventListener("keydown", (e) => {
+    if (!img.naturalWidth) return;
+    if (e.key.length === 1 && !e.ctrl && !e.alt && !e.meta) {
+      e.preventDefault();
+      void panelInput({ action: "type", args: { text: e.key } });
+    } else if (["Enter", "Backspace", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Escape", "Tab"].includes(e.key)) {
+      e.preventDefault();
+      void panelInput({ action: "key", args: { key: e.key } });
+    } else if (e.ctrl && !e.alt && !e.shift && /^[a-z]$/i.test(e.key)) {
+      e.preventDefault();
+      void panelInput({ action: "key", args: { key: "ctrl+" + e.key.toLowerCase() } });
+    }
+  });
+  // SMART SEARCH ROUTING (live 07/11: google walls automation browsers out
+  // of results — DDG renders fully). Typing words that are not a URL
+  // (spaces / no dot / no scheme) routes to DuckDuckGo; anything that looks
+  // like a URL navigates directly.
+  $("btn-browser-go").onclick = () => {
+    const u = urlIn.value.trim();
+    if (!u) return;
+    const looksLikeUrl = /^[a-z][a-z0-9+.-]*:\/\//i.test(u) || (/^[^\s]+\.[a-z]{2,}(:\d+)?(\/|$)/i.test(u) && !/\s/.test(u));
+    const target = looksLikeUrl ? u : "https://duckduckgo.com/?q=" + encodeURIComponent(u);
+    void fetch("/api/browser/navigate", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ url: target }),
+    });
+    wrap.focus();
+  };
+  urlIn.addEventListener("keydown", (e) => { if (e.key === "Enter") $("btn-browser-go").click(); });
+  $("btn-browser-back").onclick = () => void panelInput({ action: "back", args: {} });
+}
+/* ── PANEL TAB SYSTEM v2 (2026-11-04) ─────────────────────────────────── */
+function openPtabs() {
+  try {
+    const a = JSON.parse(store.get(PTABS_KEY) || "null");
+    if (Array.isArray(a)) return a.filter((t) => !!ptabTitle(t));
+  } catch { /* fall through */ }
+  return ["activity"];
+}
+function setOpenPtabs(a) { store.set(PTABS_KEY, JSON.stringify(a)); }
+/** PANEL LANGUAGE SYNC (2026-11-05): every dynamic panel string follows the
+ *  interface language — called from applyLang() AND on panel activation, so
+ *  chips/cards/placeholders can never lag behind a language switch. */
+function syncPanelI18n() {
+  const I = I18N[S.lang] || I18N.ar;
+  document.querySelectorAll("#panel-rail .rail-btn").forEach((b) => {
+    const k = b.dataset.open || "";
+    b.title = I["ptab" + k.charAt(0).toUpperCase() + k.slice(1)] || b.title;
+    b.classList.toggle("on", S.panelTab === k && openPtabs().includes(k));
+  });
+  const ntTitle = document.querySelector("#pane-newtab .nt-title");
+  if (ntTitle) ntTitle.textContent = I.newtabTitle;
+  document.querySelectorAll("#pane-newtab .nt-card").forEach((c) => {
+    const k = c.dataset.open || "";
+    const b = c.querySelector("b"), sm = c.querySelector("small");
+    if (b) b.textContent = I["nt" + k.charAt(0).toUpperCase() + k.slice(1)] || b.textContent;
+    if (sm) sm.textContent = I["nt" + k.charAt(0).toUpperCase() + k.slice(1) + "Hint"] || sm.textContent;
+  });
+  const ts = $("tree-search");
+  if (ts) ts.placeholder = I.treeSearch;
+  const ti = $("term-hidden");
+  if (ti) ti.placeholder = I.termPlaceholder;
+  if (typeof renderPtabs === "function") renderPtabs();
+}
+function renderPtabs() {
+  const wrap = $("ptabs");
+  if (!wrap) return;
+  wrap.innerHTML = "";
+  for (const t of openPtabs()) {
+    const chip = document.createElement("div");
+    chip.className = "ptab-chip" + (S.panelTab === t ? " active" : "");
+    chip.innerHTML = "<span>" + ptabTitle(t) + '</span><span class="ptab-x" title="✕">✕</span>';
+    chip.onclick = (e) => {
+      if (e.target.classList.contains("ptab-x")) closePtab(t);
+      else activatePtab(t);
+    };
+    wrap.appendChild(chip);
+  }
+}
+function activatePtab(tab) {
+  S.panelTab = tab;
+  store.set("ca-panel-tab", tab);
+  for (const pane of document.querySelectorAll(".panel-body")) pane.classList.add("hidden");
+  const pane = $("pane-" + tab);
+  if (pane) pane.classList.remove("hidden");
+  syncPanelI18n();
+  // the Browser tab is a LIVE mirror — stream only while visible
+  if (tab === "browser") startBrowserStream();
+  else stopBrowserStream();
+  if (tab === "terminal") void initTerminal();
+  if (tab === "tree") void refreshTree();
+  renderPtabs();
+}
+function openPtab(tab) {
+  const t = openPtabs();
+  if (!t.includes(tab)) { t.push(tab); setOpenPtabs(t); }
+  activatePtab(tab);
+}
+function closePtab(tab) {
+  const t = openPtabs().filter((x) => x !== tab);
+  setOpenPtabs(t);
+  if (S.panelTab === tab) activatePtab(t.length ? t[t.length - 1] : "newtab");
+  else renderPtabs();
+}
+
+/* ── FILE TREE (workspace with its real hierarchy) ────────────────────── */
+async function refreshTree() {
+  try {
+    const r = await baseFetch("/api/fs/tree");
+    const j = await r.json();
+    if (j.ok) { treeData = j.tree; renderTree(); }
+  } catch { /* offline — keep the current tree */ }
+}
+function treeFilter(node, q) {
+  // keep dirs with matching descendants; keep matching files (rel or name)
+  if (!node.dir) return !q || node.rel.toLowerCase().includes(q);
+  const kids = (node.children || []).map((c) => treeFilter(c, q)).filter(Boolean);
+  if (!kids.length) return null;
+  return Object.assign({}, node, { children: kids });
+}
+function renderTree(q) {
+  const el = $("file-tree");
+  if (!el || !treeData) return;
+  const query = (q || "").trim().toLowerCase();
+  const src = query ? treeFilter(treeData, query) : treeData;
+  el.innerHTML = "";
+  if (!src) { el.innerHTML = '<div class="hint" style="padding:10px">' + esc((I18N[S.lang] || I18N.ar).treeNoResults) + '</div>'; return; }
+  el.appendChild(treeNodeEl(src));
+}
+function treeNodeEl(node) {
+  const wrap = document.createElement("div");
+  const hasKids = node.dir && node.children && node.children.length;
+  const open = node.dir && (treeExpanded.has(node.rel) || node.rel === "");
+  const row = document.createElement("div");
+  row.className = "tree-row" + (node.dir ? " folder" : "");
+  row.dataset.rel = node.rel || node.name;
+  row.innerHTML =
+    '<span class="tw">' + (node.dir ? (node.truncated ? "…" : hasKids ? (open ? "▾" : "▸") : "·") : "") + "</span>" +
+    '<span class="t-ico">' + (node.dir ? "📁" : "📄") + "</span>" +
+    '<span class="t-name">' + esc(node.name) + "</span>";
+  wrap.appendChild(row);
+  const kids = document.createElement("div");
+  kids.className = "tree-children";
+  kids.style.display = open ? "" : "none";
+  if (open && node.children) for (const c of node.children) kids.appendChild(treeNodeEl(c));
+  wrap.appendChild(kids);
+  row.onclick = () => {
+    if (!node.dir) return;
+    if (treeExpanded.has(node.rel)) treeExpanded.delete(node.rel);
+    else treeExpanded.add(node.rel);
+    renderTree($("tree-search") ? $("tree-search").value : "");
+  };
+  return wrap;
+}
+function bindTreePane() {
+  const search = $("tree-search");
+  if (!search || search.dataset.bound) return;
+  search.dataset.bound = "1";
+  let deb = null;
+  search.addEventListener("input", () => {
+    clearTimeout(deb);
+    deb = setTimeout(() => renderTree(search.value), 220);
+  });
+  $("btn-tree-refresh").onclick = () => void refreshTree();
+}
+
+/* ── LIVE TERMINAL (multi-path sessions) ──────────────────────────────── */
+/* REAL PTY TERMINAL (2026-11-05 user request: "a full real terminal"):
+ * sessions with engine:"pty" run on a REAL Windows console (ConPTY) and are
+ * rendered by xterm.js — colors, ↑/↓ command history, Tab completion and
+ * interactive programs (python REPL, del Y/N) all work. engine:"pipe"
+ * sessions (pty module unavailable) keep the original line-based DOM view.
+ * (Declared in the TOP globals block: init() runs early and applyTheme →
+ * syncXtermTheme touches this map — a mid-file const hit its TDZ and
+ * crashed the whole boot once.) */
+
+function termXtermAvailable() { return typeof window !== "undefined" && !!window.Terminal; }
+
+function xtermMake(id) {
+  const term = new window.Terminal({
+    cursorBlink: true,
+    fontSize: 12.5,
+    fontFamily: '"Cascadia Code","JetBrains Mono",Consolas,"Courier New",monospace',
+    scrollback: 5000,
+    convertEol: false,
+  });
+  const fit = new window.FitAddon.FitAddon();
+  term.loadAddon(fit);
+  // theme tokens right away (applyTheme keeps them in sync later)
+  {
+    const cs = getComputedStyle(document.documentElement);
+    term.options.theme = {
+      background: (cs.getPropertyValue("--term-bg") || "#0d0d0d").trim(),
+      foreground: (cs.getPropertyValue("--term-fg") || "#d4d4d4").trim(),
+    };
+  }
+  // RAW KEYSTROKES: on a real console the shell does its own echo/history —
+  // forward exactly what xterm captures (Enter arrives as "\r")
+  term.onData((d) => {
+    void baseFetch("/api/term/input", { method: "POST", body: JSON.stringify({ id, text: d }) });
+  });
+  return { term, fit, lastSeq: -1 };
+}
+
+function resizeTermSession(id, entry) {
+  if (!entry) return;
+  try { entry.fit.fit(); } catch { /* zero-size host */ }
+  void baseFetch("/api/term/resize", {
+    method: "POST",
+    body: JSON.stringify({ id, cols: entry.term.cols, rows: entry.term.rows }),
+  });
+}
+
+function activateXtermSession(id) {
+  const host = $("term-xterm");
+  if (!host) return;
+  if (termEs) { termEs.close(); termEs = null; }
+  let entry = xtermSessions.get(id);
+  if (!entry) {
+    entry = xtermMake(id);
+    xtermSessions.set(id, entry);
+    entry.term.open(host);
+    // REFIT when the panel/pane resizes (resizer drag, expand toggle)
+    entry.ro = new ResizeObserver(() => resizeTermSession(id, entry));
+    entry.ro.observe(host);
+  } else {
+    host.innerHTML = "";
+    host.appendChild(entry.term.element);
+    entry.term.refresh(0, entry.term.rows - 1);
+  }
+  // live stream — resume from the last chunk this terminal already rendered
+  const es = new EventSource("/api/term/stream?id=" + encodeURIComponent(id) + "&from=" + entry.lastSeq);
+  es.onmessage = (ev) => {
+    let d = null;
+    try { d = JSON.parse(ev.data); } catch { return; }
+    if (!d) return;
+    if (d.type === "out") {
+      entry.lastSeq = Math.max(entry.lastSeq, d.seq ?? entry.lastSeq);
+      entry.term.write(d.text);
+    } else if (d.type === "gone") {
+      const t = termSessions.find((x) => x.id === id);
+      if (t) t.dead = true;
+      renderTermChips();
+    }
+  };
+  termEs = es;
+  requestAnimationFrame(() => {
+    resizeTermSession(id, entry);
+    entry.term.focus();
+  });
+}
+
+function renderTermChips() {
+  const strip = $("term-strip");
+  if (!strip) return;
+  strip.innerHTML = "";
+  for (const t of termSessions) {
+    const chip = document.createElement("div");
+    chip.className = "term-chip" + (t.id === termActiveId ? " active" : "") + (t.dead ? " dead" : "");
+    chip.innerHTML = "<span>" + esc(t.cwd.split(/[\\/]/).pop() || t.cwd) + "</span><span class='term-x' title='إنهاء'>✕</span>";
+    chip.onclick = (e) => {
+      if (e.target.classList.contains("term-x")) { void killTermSession(t.id); return; }
+      activateTermSession(t.id);
+    };
+    strip.appendChild(chip);
+  }
+  const add = document.createElement("div");
+  add.className = "term-chip";
+  // i18n LIVE (user report 07/11): was hardcoded Arabic — the chip + title
+  // now follow the display language via the dict.
+  add.innerHTML = "<span>" + esc(I18N[S.lang].termNewPath || "＋ New path") + "</span>";
+  add.title = I18N[S.lang].termNewPathTitle || "Open a new terminal";
+  add.onclick = () => void newTermSession();
+  strip.appendChild(add);
+}
+async function initTerminal() {
+  if (!termSessions.length) {
+    try {
+      const r = await baseFetch("/api/term/list");
+      const j = await r.json();
+      for (const t of j.sessions || []) termSessions.push({ id: t.id, cwd: t.cwd, dead: t.dead, engine: t.engine });
+    } catch { /* offline */ }
+  }
+  const alive = termSessions.filter((t) => !t.dead);
+  if (!alive.length) { await newTermSession(); return; }
+  renderTermChips();
+  activateTermSession((alive.find((t) => t.id === termActiveId) || alive[0]).id);
+}
+async function newTermSession(cwd) {
+  try {
+    const r = await baseFetch("/api/term/new", { method: "POST", body: JSON.stringify({ cwd }) });
+    const j = await r.json();
+    if (!j.ok) return;
+    termSessions.push({ id: j.id, cwd: j.cwd, dead: false, engine: j.engine });
+    activateTermSession(j.id);
+  } catch { /* offline */ }
+}
+function activateTermSession(id) {
+  termActiveId = id;
+  renderTermChips();
+  const t = termSessions.find((x) => x.id === id);
+  const label = $("term-cwd-label");
+  if (label && t) label.textContent = t.cwd + ">";
+  termTyped = "";
+  termCaretPos = 0;
+  // ENGINE SPLIT: a real-console session renders in xterm.js (raw keystrokes);
+  // a piped fallback session keeps the original DOM view + hidden input.
+  const useXterm = !!(termXtermAvailable() && t && t.engine === "pty");
+  const out = $("term-out");
+  const xw = $("term-xterm");
+  if (out) out.classList.toggle("hidden", useXterm);
+  if (xw) xw.classList.toggle("hidden", !useXterm);
+  if (useXterm) {
+    activateXtermSession(id);
+    return;
+  }
+  openTermStream(id);
+  const inp = $("term-input");
+  if (inp) inp.focus();
+}
+function openTermStream(id) {
+  if (termEs) termEs.close();
+  termEs = null;
+  const out = $("term-out");
+  if (!out) return;
+  termBase = "";
+  out.textContent = "";
+  const es = new EventSource("/api/term/stream?id=" + encodeURIComponent(id) + "&from=-1");
+  termEs = es;
+  es.onmessage = (ev) => {
+    let d = null;
+    try { d = JSON.parse(ev.data); } catch { return; }
+    if (!d) return;
+    if (d.type === "out") { termBase += d.text; termRenderInline(); }
+    else if (d.type === "gone") {
+      const t = termSessions.find((x) => x.id === id);
+      if (t) t.dead = true;
+      renderTermChips();
+    }
+  };
+}
+function appendTermOut(text) {
+  const out = $("term-out");
+  if (!out) return;
+  const stick = out.scrollHeight - out.scrollTop - out.clientHeight < 60;
+  out.textContent += text;
+  if (out.textContent.length > 400000) out.textContent = out.textContent.slice(-300000);
+  if (stick) out.scrollTop = out.scrollHeight;
+}
+async function killTermSession(id) {
+  try { await baseFetch("/api/term/kill", { method: "POST", body: JSON.stringify({ id }) }); } catch { /* offline */ }
+  const i = termSessions.findIndex((x) => x.id === id);
+  if (i !== -1) termSessions.splice(i, 1);
+  const xe = xtermSessions.get(id); // dispose its real-console renderer
+  if (xe) {
+    try { xe.ro && xe.ro.disconnect(); } catch { /* ignore */ }
+    try { xe.term.dispose(); } catch { /* ignore */ }
+    xtermSessions.delete(id);
+  }
+  if (termActiveId === id) {
+    const next = termSessions.find((x) => !x.dead);
+    if (next) activateTermSession(next.id);
+    else {
+      termActiveId = null;
+      renderTermChips();
+      const out = $("term-out");
+      if (out) out.textContent = "";
+      if (termEs) { termEs.close(); termEs = null; }
+    }
+  } else renderTermChips();
+}
+
+/* ── BROWSER TOOLBAR v2 (full user controls) ──────────────────────────── */
+
+/* ── TERMINAL v2 (2026-11-05): type DIRECTLY inside the terminal — an
+ * invisible input captures keystrokes and mirrors them as an inline caret
+ * line at the end of the output. No chat box. ── */
+let termTyped = "";
+/** Render the terminal line. cmd.exe ALREADY prints its own prompt into the
+ *  stream ($P$G) — the UI used to synthesize a SECOND `cwd> ` prompt, which
+ *  doubled every line ("C:\…>C:\…> dir") and kept showing a STALE cwd after
+ *  `cd`. The UI now echoes ONLY the typed text; the real prompt flows in
+ *  from the live shell right before it. */
+function termRenderInline() {
+  const out = $("term-out");
+  if (!out) return;
+  const caret = "▊";
+  out.textContent = termBase + termTyped.slice(0, termCaretPos) + caret + termTyped.slice(termCaretPos);
+  out.scrollTop = out.scrollHeight;
+}
+function bindTerminalPane() {
+  const body = $("pane-terminal");
+  if (!body || body.dataset.bound) return;
+  body.dataset.bound = "1";
+  const inp = document.createElement("input");
+  inp.id = "term-hidden";
+  inp.className = "term-hidden-input";
+  inp.autocomplete = "off";
+  inp.spellcheck = false;
+  body.appendChild(inp);
+  inp.addEventListener("input", () => {
+    termTyped = inp.value;
+    termCaretPos = inp.selectionStart ?? termTyped.length;
+    termRenderInline();
+  });
+  /** CLS/CLEAR (user report 2026-11-05): the real cmd.exe `cls` writes
+   *  console clear-screen control codes that a piped, DOM-backed terminal
+   *  can never render — so the screen never wiped. Intercept it in the UI:
+   *  wipe the view buffer and ask the shell for a fresh prompt (the shell's
+   *  own `cls` prints nothing on a pipe; its next prompt re-anchors the
+   *  view). `clear` (bash habit) maps to the same, and Ctrl+L too. */
+  const clearTermView = () => {
+    termBase = "";
+    termTyped = "";
+    inp.value = "";
+    termCaretPos = 0;
+    termRenderInline();
+    if (termActiveId) {
+      void baseFetch("/api/term/input", { method: "POST", body: JSON.stringify({ id: termActiveId, text: "cls" }) });
+    }
+  };
+  inp.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      const text = inp.value;
+      const cmd = text.trim().toLowerCase();
+      if (termActiveId && (cmd === "cls" || cmd === "clear")) {
+        clearTermView();
+        e.preventDefault();
+        return;
+      }
+      inp.value = "";
+      termCaretPos = 0;
+      // COMMIT the echo of what was typed (cmd runs with /Q = echo OFF, so
+      // the shell never repeats the command itself). NO prompt prefix here —
+      // the real prompt is already sitting at the end of the stream output;
+      // adding a synthetic one doubled it (user report 2026-11-05).
+      termBase += text + "\n";
+      termTyped = "";
+      termRenderInline();
+      if (termActiveId && text.trim()) {
+        void baseFetch("/api/term/input", { method: "POST", body: JSON.stringify({ id: termActiveId, text }) });
+      }
+      e.preventDefault();
+    } else if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
+      setTimeout(() => { termCaretPos = inp.selectionStart ?? 0; termRenderInline(); }, 0);
+    } else if (e.key === "c" && e.ctrlKey) {
+      void baseFetch("/api/term/input", { method: "POST", body: JSON.stringify({ id: termActiveId, text: "\u0003" }) });
+      inp.value = "";
+      termTyped = "";
+      termRenderInline();
+      e.preventDefault();
+    } else if (e.key === "l" && e.ctrlKey) {
+      // Ctrl+L — the classic clear-screen shortcut, same UI-side wipe as cls
+      clearTermView();
+      e.preventDefault();
+    }
+  });
+  const out = $("term-out");
+  out.addEventListener("click", () => {
+    // PTY sessions render in xterm.js — clicks belong to IT, not the mirror
+    const act = termSessions.find((x) => x.id === termActiveId);
+    if (act && act.engine === "pty") {
+      const xe = xtermSessions.get(act.id);
+      if (xe) xe.term.focus();
+      return;
+    }
+    inp.focus();
+  });
+  inp.addEventListener("blur", () => setTimeout(() => {
+    // focus-steal guard: never fight the real-console xterm for focus
+    const act = termSessions.find((x) => x.id === termActiveId);
+    if (act && act.engine === "pty") return;
+    if ($("pane-terminal") && !$("pane-terminal").classList.contains("hidden")) inp.focus();
+  }, 200));
+}
+
+/* ── FILE TREE CONTEXT MENU (2026-11-05: open/edit/copy/paste/delete —
+ *  Windows-style, language-aware) ── */
+function bindTreePane() {
+  const search = $("tree-search");
+  if (!search || search.dataset.bound) return;
+  search.dataset.bound = "1";
+  let deb = null;
+  search.addEventListener("input", () => {
+    clearTimeout(deb);
+    deb = setTimeout(() => renderTree(search.value), 220);
+  });
+  $("btn-tree-refresh").onclick = () => void refreshTree();
+  const tree = $("file-tree");
+  const menu = $("tree-ctx");
+  tree.addEventListener("contextmenu", (e) => {
+    const row = e.target.closest(".tree-row");
+    if (!row || !menu) return;
+    e.preventDefault();
+    menu.dataset.rel = row.dataset.rel || "";
+    menu.dataset.dir = row.classList.contains("folder") ? "1" : "";
+    const I = I18N[S.lang] || I18N.ar;
+    menu.querySelector('[data-act="open"]').textContent = "📄 " + I.ctxOpen;
+    menu.querySelector('[data-act="edit"]').textContent = "✏️ " + I.ctxEdit;
+    menu.querySelector('[data-act="copy"]').textContent = "📋 " + I.ctxCopy;
+    menu.querySelector('[data-act="paste"]').textContent = "📥 " + I.ctxPaste;
+    menu.querySelector('[data-act="trash"]').textContent = "🗑️ " + I.ctxDelete;
+    menu.classList.remove("hidden");
+    const panel = $("activity-panel").getBoundingClientRect();
+    menu.style.left = Math.min(e.clientX - panel.left, panel.width - 200) + "px";
+    menu.style.top = Math.min(e.clientY - panel.top, panel.height - 180) + "px";
+  });
+  document.addEventListener("click", (e) => {
+    if (menu && !menu.classList.contains("hidden") && !menu.contains(e.target)) menu.classList.add("hidden");
+  });
+  menu.querySelectorAll("button").forEach((b) => {
+    b.onclick = async () => {
+      menu.classList.add("hidden");
+      const rel = menu.dataset.rel;
+      if (!rel) return;
+      try {
+        const r = await baseFetch("/api/fs/act", { method: "POST", body: JSON.stringify({ act: b.dataset.act, rel }) });
+        const j = await r.json();
+        if (!j.ok) addActivity("err", j.error || "fs action failed");
+        if (b.dataset.act === "trash" || b.dataset.act === "paste") void refreshTree();
+      } catch { /* offline */ }
+    };
+  });
+}
+
+/* ── BROWSER TOOLBAR v2 (full user controls) ──────────────────────────── */
+function bindBrowserToolbar() {
+  const fwd = $("btn-browser-forward");
+  if (!fwd || fwd.dataset.bound) return;
+  fwd.dataset.bound = "1";
+  const act = (payload) => panelInput(payload).then((r) => r.json()).then((j) => {
+    if (j && j.ok === false) {
+      const meta = $("browser-meta");
+      if (meta) meta.textContent = j.error || "browser action failed";
+    }
+    return j;
+  }).catch(() => { /* offline */ });
+  fwd.onclick = () => void act({ action: "forward", args: {} });
+  $("btn-browser-reload").onclick = () => void act({ action: "reload", args: {} });
+  $("btn-browser-pointer").onclick = () => {
+    const wrap = document.querySelector("#pane-browser .browser-frame-wrap");
+    const on = wrap.classList.toggle("crosshair");
+    $("btn-browser-pointer").classList.toggle("on", on);
+  };
+  // ZOOM ×2 TOGGLE (5.4 polish): in the narrow panel the contained
+  // 1440×900 stream is tiny — ×2 renders it double-size with pan-scroll.
+  $("btn-browser-zoom").onclick = () => {
+    const wrap = document.querySelector("#pane-browser .browser-frame-wrap");
+    if (!wrap) return;
+    const on = wrap.classList.toggle("zoom2x");
+    const btn = $("btn-browser-zoom");
+    btn.classList.toggle("on", on);
+    btn.title = on ? (I18N[S.lang].browserZoomFit || "Fit page") : (I18N[S.lang].browserZoom2x || "Zoom ×2");
+  };
+  const menu = $("browser-menu");
+  $("btn-browser-menu").onclick = (e) => {
+    e.stopPropagation();
+    menu.classList.toggle("hidden");
+  };
+  document.addEventListener("click", (e) => {
+    if (!menu.classList.contains("hidden") && !menu.contains(e.target)) menu.classList.add("hidden");
+  });
+  menu.querySelectorAll("button").forEach((b) => {
+    b.onclick = () => {
+      menu.classList.add("hidden");
+      const a = b.dataset.act;
+      if (a === "newtab") void act({ action: "newtab", args: {} });
+      else if (a === "top") void act({ action: "scroll", args: { direction: "up", amount: 50 } });
+      else if (a === "bottom") void act({ action: "scroll", args: { direction: "down", amount: 50 } });
+    };
+  });
+}
+
+function stopBrowserStream() {
+  if (browserStreamEs) {
+    browserStreamEs.close();
+    browserStreamEs = null;
+  }
+}
+/* REASONING CONTROLLER — composer dropdown pill (next to the model pill):
+ * select a level → instant quickSave → the pill text mirrors the level. */
+function syncReasoningPill() {
+  const lvl = (S.config && S.config.reasoning && S.config.reasoning.level) || "medium";
+  const el = $("reasoning-pill-level");
+  if (el) el.textContent = lvl;
+  document.querySelectorAll("#reasoning-menu button").forEach((b) => {
+    b.classList.toggle("active", b.getAttribute("data-v") === lvl);
+  });
+}
+function bindReasoningPill() {
+  const wrap = $("reasoning-pill-wrap");
+  const menu = $("reasoning-menu");
+  if (!wrap || wrap.dataset.bound) return;
+  wrap.dataset.bound = "1";
+  $("reasoning-pill").onclick = (e) => {
+    e.stopPropagation();
+    syncReasoningPill();
+    menu.classList.toggle("hidden");
+  };
+  document.querySelectorAll("#reasoning-menu button").forEach((b) => {
+    b.onclick = async (e) => {
+      e.stopPropagation();
+      await quickSave({ reasoning: { level: b.getAttribute("data-v") } });
+      syncReasoningPill();
+      menu.classList.add("hidden");
+    };
+  });
+  document.addEventListener("click", (e) => {
+    if (!wrap.contains(e.target)) menu.classList.add("hidden");
+  });
+}
+function bindPanel() {
+  const panel = $("activity-panel");
+  bindBrowserPanel();
+  // TAB SYSTEM v2 (2026-11-04 rebuild): open/close chips + New-tab screen +
+  // full-width expand. Sections: tree | activity | browser | terminal.
+  // BOOT DEFAULT (2026-11-05, refined): tabs start ALL CLOSED — the icon
+  // rail on the panel edge is the permanent launcher (natural state), the
+  // New-tab chooser screen shows until a section is opened. Closing is
+  // session-only; chips appear as tabs are opened.
+  setOpenPtabs([]);
+  renderPtabs();
+  activatePtab("newtab");
+  document.querySelectorAll("#panel-rail .rail-btn").forEach((b) => {
+    b.onclick = () => openPtab(b.dataset.open);
+  });
+  $("btn-new-tab").onclick = () => activatePtab("newtab");
+  document.querySelectorAll("#pane-newtab .nt-card").forEach((c) => {
+    c.onclick = () => openPtab(c.dataset.open);
+  });
+  $("btn-panel-expand2").onclick = () => {
+    const p = $("activity-panel");
+    const on = p.classList.toggle("expanded");
+    $("btn-panel-expand2").textContent = on ? "⤡" : "⤢";
+    $("btn-panel-expand2").title = on ? "استعادة الحجم" : "توسيع بملء العرض";
+  };
+  bindTreePane();
+  bindTerminalPane();
+  bindBrowserToolbar();
+
+  // COLLAPSE: hide the panel entirely; a floating chip reopens it
+  const setCollapsed = (c) => {
+    panel.classList.toggle("collapsed", c);
+    $("btn-panel-expand").classList.toggle("hidden", !c);
+    store.set("ca-panel-collapsed", c ? "1" : "");
+  };
+  $("btn-panel-collapse").onclick = () => setCollapsed(true);
+  $("btn-panel-expand").onclick = () => setCollapsed(false);
+  if (store.get("ca-panel-collapsed")) setCollapsed(true);
+
+  // RESIZE: drag the panel's inner edge → width (persisted)
+  const savedW = Number(store.get("ca-panel-w") || 0);
+  if (savedW >= 200 && savedW <= 520) panel.style.width = savedW + "px";
+  const rz = $("panel-resizer");
+  let dragging = false;
+  rz.addEventListener("pointerdown", (e) => {
+    dragging = true;
+    rz.setPointerCapture(e.pointerId);
+    document.body.classList.add("panel-resizing");
+  });
+  rz.addEventListener("pointermove", (e) => {
+    if (!dragging) return;
+    // panel sits on the RIGHT edge — dragging LEFT widens it
+    const w = Math.min(520, Math.max(200, window.innerWidth - e.clientX));
+    panel.style.width = w + "px";
+  });
+  rz.addEventListener("pointerup", (e) => {
+    if (!dragging) return;
+    dragging = false;
+    rz.releasePointerCapture(e.pointerId);
+    document.body.classList.remove("panel-resizing");
+    const w = Math.round(parseFloat(panel.style.width) || 292);
+    store.set("ca-panel-w", String(w));
+  });
+}
+
+/* ─── Live telemetry: thinking timer · checklist · working spinner ── */
+
+// THINKING — SINGLE-ELEMENT LAW: one persistent line per thinking run that
+// updates its number IN PLACE (never appends a new line per tick). When the
+// model goes through back-to-back thinking rounds with nothing in between,
+// the SAME frozen card is reused and the total accumulates — the log stays
+// clean. On completion the line freezes and becomes collapsible.
+let thinkEl = null, thinkTimer = null, thinkStart = 0, thinkTotal = 0, thinkClickFn = null;
+let lastThinkCard = null; // the frozen card eligible for back-to-back reuse
+
+function thinkRingSvg() {
+  // modern animated loading spinner (Cursor/Claude-style), CSS-driven
+  return `<span class="think-ring"></span>`;
+}
+
+function startThinking() {
+  if (!S.busy) return;
+  // reuse path: the frozen thinking card is still the LAST content element
+  // (only the flow spinner may sit after it) → back-to-back thinking rounds
+  // merge into this same line instead of stacking new ones
+  const grpBody = toolGroup && document.body.contains(toolGroup) ? toolGroup.querySelector(".tg-body") : null;
+  const lastInGroup = grpBody ? grpBody.lastElementChild : null;
+  const last = chat.lastElementChild;
+  const prevIsMine = lastInGroup === lastThinkCard || last === lastThinkCard ||
+    (last === spinnerEl && last && last.previousElementSibling === lastThinkCard);
+  if (prevIsMine && lastThinkCard && document.body.contains(lastThinkCard) && lastThinkCard.querySelector(".th-body")) {
+    thinkEl = lastThinkCard;
+    thinkTotal = Number(thinkEl.dataset.total || 0);
+    if (thinkClickFn) { thinkEl.removeEventListener("click", thinkClickFn); thinkClickFn = null; }
+    thinkEl.classList.remove("collapsed", "open", "no-body", "has-body");
+    thinkEl.classList.add("live");
+    thinkEl.querySelector(".th-preview")?.remove();
+    const lbl = thinkEl.querySelector(".think-label");
+    if (lbl) lbl.textContent = I18N[S.lang].thinking;
+    if (!thinkEl.querySelector(".think-ring")) {
+      thinkEl.querySelector(".think-icon")?.remove();
+      thinkEl.querySelector(".think-label")?.insertAdjacentHTML("beforebegin", thinkRingSvg());
+    }
+    thinkStart = Date.now();
+    armThinkInterval();
+    bumpSpinner();
+    scrollBottom();
+    return;
+  }
+  stopThinking(); // freeze any live card that is no longer last
+  thinkTotal = 0;
+  thinkStart = Date.now();
+  const el = document.createElement("div");
+  el.className = "think-card live";
+  el.innerHTML =
+    thinkRingSvg() +
+    `<span class="think-label">${esc(I18N[S.lang].thinking)}</span>` +
+    `<span class="think-time mono">0s</span>` +
+    `<div class="th-body hidden"></div>`;
+  // UX 2.0: thinking is part of the work timeline → live inside the group
+  ensureToolGroup().querySelector(".tg-body").appendChild(el);
+  thinkEl = el;
+  lastThinkCard = el;
+  bumpSpinner();
+  scrollBottom();
+  armThinkInterval();
+}
+
+function armThinkInterval() {
+  if (thinkTimer) clearInterval(thinkTimer);
+  const el = thinkEl;
+  thinkTimer = setInterval(() => {
+    const timeEl = el?.querySelector(".think-time");
+    // IN-PLACE mutation only — the number changes inside the same element
+    if (timeEl) timeEl.textContent = (thinkTotal + Math.round((Date.now() - thinkStart) / 1000)) + "s";
+  }, 500);
+}
+
+function stopThinking(thinkingText) {
+  if (thinkTimer) { clearInterval(thinkTimer); thinkTimer = null; }
+  const el = thinkEl || (thinkingText && lastThinkCard && document.body.contains(lastThinkCard) && lastThinkCard.classList.contains("no-body") ? lastThinkCard : null);
+  if (el && document.body.contains(el)) {
+    const isLive = el === thinkEl;
+    const total = isLive
+      ? thinkTotal + Math.round((Date.now() - thinkStart) / 1000)
+      : Number(el.dataset.total || 1);
+    el.dataset.total = String(total);
+    el.querySelector(".think-time").textContent = total + "s";
+    el.classList.remove("live");
+    // VIDEO-SPEC fix: a card frozen mid-stream must drop .streaming — otherwise
+    // the streaming body stays visible IN ADDITION to the new inline preview
+    el.classList.remove("streaming");
+    el.querySelector(".think-ring")?.remove();
+    // CRASH-PROOF (live 31/10 00:07-00:11: a reused card whose .th-body was
+    // already removed nulled every later handler — tool cards stopped
+    // rendering and the `done` handler died BEFORE hiding the spinner, so the
+    // stop button looked dead while the server had actually stopped).
+    const body = el.querySelector(".th-body");
+    if (!thinkingText && body) {
+      const streamed = (body.querySelector(".th-slide")?.textContent || body.textContent || "").trim();
+      if (streamed) thinkingText = streamed;
+    }
+    // VIDEO-SPEC: every frozen thought row carries "· N seconds" (min 1 — a
+    // sub-second round still reads as one beat, like the video's rows)
+    const tEl = el.querySelector(".think-time");
+    if (tEl) tEl.textContent = "· " + Math.max(1, total) + (S.lang === "ar" ? " ثانية" : " seconds");
+    if (thinkingText) {
+      el.classList.remove("no-body");
+      if (body) {
+        body.textContent = thinkingText;
+        body.classList.add("hidden");
+        el.classList.add("has-body");
+      }
+      // VIDEO-SPEC: a dim inline EXCERPT between the time and the chevron —
+      // "Thought · 24 seconds We need to continue tasks: we have many files in…"
+      let prev = el.querySelector(".th-preview");
+      if (!prev) {
+        prev = document.createElement("span");
+        prev.className = "th-preview";
+        el.querySelector(".think-time")?.after(prev);
+      }
+      prev.textContent = short(thinkingText.replace(/\s+/g, " ").trim(), 115);
+      // UX 2.1 — frozen format: flat "Thought · Xs" row with a line icon
+      if (!el.querySelector(".think-icon"))
+        el.querySelector(".think-label")?.insertAdjacentHTML("beforebegin", `<span class="think-icon"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"><path d="M8 2l1.3 3.7L13 7l-3.7 1.3L8 12l-1.3-3.7L3 7l3.7-1.3z"/></svg></span>`);
+      const lbl = el.querySelector(".think-label");
+      if (lbl) lbl.textContent = I18N[S.lang].thought;
+      el.classList.add("collapsed");
+      thinkClickFn = () => {
+        el.classList.toggle("open");
+        body?.classList.toggle("hidden");
+        scrollBottom();
+      };
+      el.addEventListener("click", thinkClickFn);
+    } else {
+      // NEVER remove .th-body from the DOM — a later back-to-back round reuses
+      // this card (startThinking) and would crash on the missing node. Empty
+      // + hide it instead; the no-body look comes from the class alone.
+      if (body) { body.textContent = ""; body.classList.add("hidden"); }
+      if (!el.querySelector(".think-icon"))
+        el.querySelector(".think-label")?.insertAdjacentHTML("beforebegin", `<span class="think-icon"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"><path d="M8 2l1.3 3.7L13 7l-3.7 1.3L8 12l-1.3-3.7L3 7l3.7-1.3z"/></svg></span>`);
+      const lbl = el.querySelector(".think-label");
+      if (lbl) lbl.textContent = I18N[S.lang].thought;
+      el.classList.add("collapsed", "no-body");
+    }
+  }
+  thinkEl = null;
+}
+
+/* ── working spinner: stays at the very bottom of the flow while busy ── */
+let spinnerEl = null;
+function showSpinner() {
+  if (spinnerEl && document.body.contains(spinnerEl)) return;
+  spinnerEl = document.createElement("div");
+  spinnerEl.className = "live-spinner";
+  // UX 2.1 — Z.ai-style live status row: grid icon + Working + mm:ss counter
+  spinnerEl.innerHTML =
+    `<span class="ls-ico"><svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="2" y="2" width="5" height="5" rx="1"/><rect x="9" y="2" width="5" height="5" rx="1"/><rect x="2" y="9" width="5" height="5" rx="1"/><rect x="9" y="9" width="5" height="5" rx="1"/></svg></span>` +
+    `<span class="ls-label">Working</span><span class="ls-time mono">0m 0s</span>`;
+  chat.appendChild(spinnerEl);
+  if (!window.__workTimer) {
+    window.__workStart = Date.now();
+    window.__workTimer = setInterval(() => {
+      const el = document.querySelector(".live-spinner .ls-time");
+      if (!el) { clearInterval(window.__workTimer); window.__workTimer = null; return; }
+      // VIDEO-SPEC: "16m 59.5s" — minutes, seconds + a live tenth
+      const ms = Date.now() - window.__workStart;
+      const s = Math.floor(ms / 1000);
+      el.textContent = Math.floor(s / 60) + "m " + (s % 60) + "." + Math.floor((ms % 1000) / 100) + "s";
+    }, 100);
+  }
+  scrollBottom();
+}
+function hideSpinner() {
+  if (spinnerEl && document.body.contains(spinnerEl)) spinnerEl.remove();
+  spinnerEl = null;
+}
+/** keep the spinner pinned at the end of the live flow */
+function bumpSpinner() {
+  if (spinnerEl && document.body.contains(spinnerEl)) chat.appendChild(spinnerEl);
+}
+
+const toolMeta = new Map(); // tool id → {name, args} (checklist + grouped cards)
+
+/** VIDEO-SPEC composer chrome sync — hoisted (callable from applyLang/init
+ *  before the wiring block evaluates). Pill label/color + menu active states. */
+function syncModeChrome(mode) {
+  const pill = $("mode-pill");
+  if (pill) pill.setAttribute("data-mode", mode);
+  const pillLabel = $("mode-pill-label");
+  if (pillLabel) pillLabel.textContent = mode === "plan" ? I18N[S.lang].modePlan : I18N[S.lang].modeBuild;
+  document.querySelectorAll("#mode-menu-list button[data-m]").forEach((b) => {
+    b.classList.toggle("active", b.getAttribute("data-m") === mode);
+  });
+}
+
+/** VIDEO-SPEC: the composer's right-side model pill mirrors the live model —
+ *  SHORT name (a KoboldCpp id can be a full gguf path; video shows "GLM-5.3-Flash").
+ *  2026-11-05: also mirrors the header model name — one function keeps BOTH
+ *  the pill and #top-model in sync with S.config.model everywhere. */
+function syncModelPill() {
+  const raw = String((S.config && S.config.model) || "CanAgent");
+  const short = raw.split(/[\\/]/).pop().replace(/\.gguf$/i, "") || raw;
+  const mp = $("model-pill-name");
+  if (mp) {
+    mp.textContent = short;
+    mp.title = raw;
+  }
+  const tm = $("top-model"); // removed (tagline) — null-safe
+  if (tm) tm.textContent = raw;
+  // FULL SYNC (5.4 UX): the sidebar select follows too — a model picked in
+  // the pill or Settings must not leave the sidebar on a stale value.
+  const sel = $("model-select");
+  if (sel && Array.from(sel.options).some((o) => o.value === raw)) sel.value = raw;
+}
+
+/* ─── DYNAMIC WORKFLOWS — live run cards (2026-11-05) ───
+ * One card per run in the chat flow: phase chips, a live log tail, the
+ * artifacts as real cards (markdown / file / table / metrics / board /
+ * chart), the hole prompt and the final result in place. Events arrive over
+ * the same SSE stream as the agent events (type "wf"). */
+const wfCards = new Map(); // runId → card state
+
+function wfCard(runId, name) {
+  let c = wfCards.get(runId);
+  if (c) return c;
+  const el = document.createElement("div");
+  el.className = "wf-card";
+  el.innerHTML =
+    '<div class="wf-head"><span class="wf-ico">▦</span>' +
+    '<span class="wf-name"></span><span class="wf-status">running</span></div>' +
+    '<div class="wf-phases"></div>' +
+    '<pre class="wf-logs" dir="auto"></pre>' +
+    '<div class="wf-artifacts"></div>' +
+    '<div class="wf-result" dir="auto"></div>';
+  el.querySelector(".wf-name").textContent = name || runId;
+  c = {
+    el,
+    status: el.querySelector(".wf-status"),
+    phases: el.querySelector(".wf-phases"),
+    logs: el.querySelector(".wf-logs"),
+    arts: el.querySelector(".wf-artifacts"),
+    result: el.querySelector(".wf-result"),
+    logText: "",
+  };
+  wfCards.set(runId, c);
+  chat.appendChild(el);
+  scrollBottom();
+  return c;
+}
+
+function wfSetStatus(c, status, extra) {
+  c.status.textContent = status + (extra ? " — " + extra : "");
+  c.status.className = "wf-status " + (status === "completed" ? "ok" : status === "errored" ? "bad" : status === "waiting-hole" || status === "waiting-question" ? "wait" : "");
+}
+
+function wfArtifactEl(a) {
+  const box = document.createElement("div");
+  box.className = "wf-art";
+  const head = document.createElement("div");
+  head.className = "wf-art-head";
+  head.innerHTML = (a.primary ? '<span class="wf-star">★</span> ' : "") +
+    '<span class="wf-art-title"></span> <span class="wf-art-kind"></span>';
+  head.querySelector(".wf-art-title").textContent = a.title || a.id;
+  head.querySelector(".wf-art-kind").textContent = a.kind + (a.version ? " · v" + a.version : "");
+  box.appendChild(head);
+  const body = document.createElement("div");
+  body.className = "wf-art-body";
+  if (a.kind === "markdown" && a.content) {
+    body.innerHTML = mdRender(a.content);
+  } else if (a.kind === "file" && a.sourcePath) {
+    const p = document.createElement("div");
+    p.className = "wf-file mono";
+    p.textContent = a.sourcePath;
+    body.appendChild(p);
+  } else if (a.kind === "metrics" && Array.isArray(a.data) && a.data.length) {
+    const tiles = document.createElement("div");
+    tiles.className = "wf-metrics";
+    for (const m of (a.spec?.metrics ?? [])) {
+      const last = [...a.data].reverse().find((d) => d && typeof d === "object" && m.field in d);
+      const tile = document.createElement("div");
+      tile.className = "wf-metric";
+      const v = last ? String(last[m.field]) : "—";
+      tile.innerHTML = '<span class="wf-metric-v"></span><span class="wf-metric-l"></span>';
+      tile.querySelector(".wf-metric-v").textContent = v + (m.unit ? " " + m.unit : "");
+      tile.querySelector(".wf-metric-l").textContent = m.label || m.field;
+      tiles.appendChild(tile);
+    }
+    body.appendChild(tiles);
+  } else if ((a.kind === "table") && Array.isArray(a.data)) {
+    const cols = a.spec?.columns ?? [];
+    const tbl = document.createElement("table");
+    tbl.className = "wf-table";
+    const thead = document.createElement("thead");
+    thead.innerHTML = "<tr>" + cols.map((c) => `<th>${esc(c.label || c.field)}</th>`).join("") + "</tr>";
+    const tbody = document.createElement("tbody");
+    for (const row of a.data.slice(-50)) {
+      const tr = document.createElement("tr");
+      tr.innerHTML = cols.map((c) => `<td>${esc(String(row?.[c.field] ?? ""))}</td>`).join("");
+      tbody.appendChild(tr);
+    }
+    tbl.append(thead, tbody);
+    body.appendChild(tbl);
+  } else if (a.kind === "board" && Array.isArray(a.data)) {
+    const cols = a.spec?.columns ?? [];
+    const board = document.createElement("div");
+    board.className = "wf-board";
+    const statusField = a.spec?.status || "status";
+    const titleField = a.spec?.cardTitle || a.spec?.key;
+    for (const col of cols) {
+      const colEl = document.createElement("div");
+      colEl.className = "wf-board-col";
+      const h = document.createElement("div");
+      h.className = "wf-board-h";
+      h.textContent = col;
+      colEl.appendChild(h);
+      for (const item of a.data.filter((d) => d?.[statusField] === col).slice(-20)) {
+        const card = document.createElement("div");
+        card.className = "wf-board-card";
+        card.textContent = String(item[titleField] ?? item[statusField] ?? "");
+        colEl.appendChild(card);
+      }
+      board.appendChild(colEl);
+    }
+    body.appendChild(board);
+  } else if (a.kind === "chart" && Array.isArray(a.data) && a.data.length > 1) {
+    // minimal SVG line over the y field
+    const yField = Array.isArray(a.spec?.y) ? a.spec.y[0].field : a.spec?.y?.field;
+    const xField = a.spec?.x?.field;
+    const pts = a.data.map((d) => ({ x: Number(d?.[xField] ?? 0), y: Number(d?.[yField] ?? 0) }));
+    const xs = pts.map((p) => p.x), ys = pts.map((p) => p.y);
+    const xMin = Math.min(...xs), xMax = Math.max(...xs) || 1;
+    const yMin = Math.min(...ys), yMax = Math.max(...ys) || 1;
+    const W = 260, H = 80;
+    const xy = (p) => `${((p.x - xMin) / (xMax - xMin || 1)) * (W - 8) + 4},${H - 6 - ((p.y - yMin) / (yMax - yMin || 1)) * (H - 12)}`;
+    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
+    svg.setAttribute("class", "wf-chart");
+    const poly = document.createElementNS("http://www.w3.org/2000/svg", "polyline");
+    poly.setAttribute("points", pts.map(xy).join(" "));
+    svg.appendChild(poly);
+    body.appendChild(svg);
+  }
+  box.appendChild(body);
+  return box;
+}
+
+function handleWorkflowEvent(ev) {
+  const c = wfCard(ev.wfId, ev.wfName);
+  switch (ev.wfEvent) {
+    case "started": {
+      wfSetStatus(c, "running", ev.resumedFrom ? `amends ${ev.resumedFrom}` : "");
+      addActivity("info", `▦ workflow started — ${ev.wfName}`);
+      break;
+    }
+    case "phase": {
+      c.phases.innerHTML = "";
+      for (const p of ev.phases ?? []) {
+        const chip = document.createElement("span");
+        chip.className = "wf-phase" + (p === ev.name ? " on" : "");
+        chip.textContent = p;
+        c.phases.appendChild(chip);
+      }
+      break;
+    }
+    case "log": {
+      c.logText += String(ev.line) + "\n";
+      c.logs.textContent = c.logText.split("\n").slice(-12).join("\n");
+      c.logs.scrollTop = c.logs.scrollHeight;
+      break;
+    }
+    case "report": {
+      addActivity("info", `▦ ${ev.wfName}: reported ${ev.item && typeof ev.item === "object" ? Object.keys(ev.item).slice(0, 3).join("/") : String(ev.item).slice(0, 40)}`);
+      break;
+    }
+    case "artifact": {
+      const old = c.arts.querySelector(`[data-wf-art="${ev.artifact.id}"]`);
+      const el = wfArtifactEl(ev.artifact);
+      el.dataset.wfArt = ev.artifact.id;
+      if (old) c.arts.replaceChild(el, old); else c.arts.appendChild(el);
+      break;
+    }
+    case "hole": {
+      wfSetStatus(c, "waiting-hole");
+      const note = document.createElement("div");
+      note.className = "wf-hole";
+      note.innerHTML = `<b>⏸ hole: <span class="wf-hole-name"></span></b> — the agent writes the body, then the run replays from its journal`;
+      note.querySelector(".wf-hole-name").textContent = ev.hole?.name ?? "";
+      c.result.innerHTML = "";
+      c.result.appendChild(note);
+      scrollBottom();
+      break;
+    }
+    case "question": {
+      wfSetStatus(c, "waiting-question");
+      const note = document.createElement("div");
+      note.className = "wf-hole";
+      note.innerHTML = `<b>❓ question: <span class="wf-hole-name"></span></b> — a subagent escalated a decision to you; answer via answer_workflow_question and the run replays`;
+      note.querySelector(".wf-hole-name").textContent = ev.question?.question ?? "";
+      c.result.innerHTML = "";
+      c.result.appendChild(note);
+      scrollBottom();
+      break;
+    }
+    case "answered": {
+      wfSetStatus(c, "running", "answer recorded — replaying");
+      c.result.innerHTML = "";
+      break;
+    }
+    case "filled": {
+      wfSetStatus(c, "running", "hole filled — replaying");
+      c.result.innerHTML = "";
+      break;
+    }
+    case "done": {
+      if (ev.errored) {
+        wfSetStatus(c, "errored");
+        c.result.innerHTML = '<div class="wf-err mono"></div>';
+        c.result.querySelector(".wf-err").textContent = ev.error || "run failed";
+      } else if (ev.stopped) {
+        wfSetStatus(c, "stopped");
+      } else {
+        wfSetStatus(c, "completed");
+        if (ev.result !== undefined && ev.result !== null) {
+          c.result.innerHTML = '<pre class="wf-res mono" dir="auto"></pre>';
+          c.result.querySelector(".wf-res").textContent =
+            typeof ev.result === "string" ? ev.result : JSON.stringify(ev.result, null, 1).slice(0, 3000);
+        }
+      }
+      addActivity(ev.errored ? "err" : "info", `▦ workflow ${ev.wfName}: ${ev.errored ? "errored" : ev.stopped ? "stopped" : "completed"}`);
+      scrollBottom();
+      break;
+    }
+  }
+}
+
+function handleEvent(ev) {
+  switch (ev.type) {
+    case "round-start": {
+      startThinking();
+      break;
+    }
+    case "thinking-delta": {
+      // LIVE thought streaming: the reasoning text flows into the open
+      // 🧠 card as the model produces it — no more silent minutes
+      if (!thinkEl) startThinking();
+      if (thinkEl) {
+        const body = thinkEl.querySelector(".th-body");
+        if (body) {
+          thinkEl.classList.remove("collapsed");
+          body.classList.remove("hidden");
+          thinkEl.classList.add("streaming");
+          // VIDEO-SPEC: the live text SLIDES BACK-AND-FORTH inside the row
+          // (the video's effect) — an inner span carries the text so its
+          // overflow can be measured and CSS can oscillate between both ends.
+          let slide = body.querySelector(".th-slide");
+          if (!slide) {
+            body.textContent = "";
+            slide = document.createElement("span");
+            slide.className = "th-slide";
+            body.appendChild(slide);
+          }
+          slide.textContent = ((slide.textContent || "") + ev.text).slice(-4000);
+          const over = slide.scrollWidth - body.clientWidth;
+          if (over > 12) {
+            slide.classList.add("osc");
+            slide.style.setProperty("--slide", "-" + over + "px");
+            slide.style.setProperty("--osc-dur", Math.max(4, Math.min(12, over / 30)).toFixed(1) + "s");
+          } else {
+            slide.classList.remove("osc");
+          }
+        }
+        const timeEl = thinkEl.querySelector(".think-time");
+        if (timeEl) timeEl.textContent = Math.round((Date.now() - thinkStart) / 1000) + "s";
+      }
+      break;
+    }
+    case "assistant-delta": {
+      if (thinkEl) stopThinking(); // first narration token = thinking over
+      const el = ensureAssistantStream();
+      el.dataset.raw = (el.dataset.raw || "") + ev.text;
+      const raw = sanitizeAssistant(el.dataset.raw);
+      // live re-render, throttled (~6-7 fps) to keep long answers smooth
+      const now = performance.now();
+      if (!window.__lastMdRender || now - window.__lastMdRender > 150) {
+        window.__lastMdRender = now;
+        el.innerHTML = mdRender(raw) + "<span class='cursor'></span>";
+        scrollBottom();
+      }
+      break;
+    }
+    case "tool-start": {
+      if (thinkEl) stopThinking(); // a tool fired = thinking over
+      flushAssistant(true); // streamed text so far = progress narration
+      toolMeta.set(ev.id, { name: ev.name, args: ev.args || {} });
+      addToolChip(ev.id, ev.name, ev.args || {});
+      // live activity trail: every executed step lands in the panel (the
+      // "what is it doing right now" feed), newest on top
+      {
+        const target =
+          typeof ev.args?.path === "string" ? ev.args.path :
+          typeof ev.args?.command === "string" ? ev.args.command :
+          typeof ev.args?.pattern === "string" ? ev.args.pattern : "";
+        addActivity("info", "▶ " + ev.name + (target ? " — " + String(target).split("\n")[0].slice(0, 90) : ""));
+      }
+      // live files panel: the file appears the MOMENT its write/edit starts
+      if ((ev.name === "write" || ev.name === "edit") && typeof ev.args?.path === "string")
+        touchLiveFile(ev.args.path, ev.name === "write");
+      break;
+    }
+    case "tool-status": {
+      const row = toolChips.get(ev.id);
+      if (row && document.body.contains(row)) {
+        const target = row.querySelector(".t-inline-target");
+        if (target && !target.textContent) target.textContent = ev.msg;
+      }
+      break;
+    }
+    case "tool-done": {
+      const row = toolChips.get(ev.id);
+      if (row && document.body.contains(row)) {
+        // UX 2.1 — every row is individual (no grouped multi-id rows anymore)
+        const mark = row.querySelector(".t-mark");
+        const bashFailed = ev.meta && typeof ev.meta.outputPreview === "string" && /exit code:\s*(?!0\b)/i.test(ev.meta.outputPreview);
+        if (mark && !mark.classList.contains("bad")) {
+          if (bashFailed) {
+            mark.textContent = "✕";
+            mark.classList.add("bad");
+          } else {
+            mark.textContent = "✓";
+            mark.classList.add("ok");
+          }
+        }
+        const tgt = row.querySelector(".tl-target");
+        if (tgt && tgt.title && !row.classList.contains("tl-term")) tgt.textContent = short(tgt.title, 105);
+        // upgrade the diff view with the server-computed unified diff
+        const meta = ev.meta;
+        const detail = row.querySelector(".t-detail:not(.g-detail)");
+        if (meta && Array.isArray(meta.diff) && detail) {
+          const pathHint = row.dataset.path || "";
+          row.replaceChild(buildDiffDetail(null, {}, meta, pathHint), detail);
+          const diffEl = row.querySelector(".t-diff");
+          if (diffEl) {
+            diffEl.innerHTML = `<span class="t-add">+${meta.add ?? 0}</span><span class="t-rem"> −${meta.del ?? 0}</span>`;
+          }
+          if (row.classList.contains("open")) scrollBottom();
+        }
+        // Auto-collapse the live code card after a brief moment so it doesn't
+        // stay open during a long subsequent thinking round
+        if (row.dataset.autoOpen === "1") {
+          setTimeout(() => {
+            if (row.dataset.autoOpen === "1") {
+              delete row.dataset.autoOpen;
+              row.classList.remove("open");
+            }
+          }, 2200);
+        }
+        // UX 2.1 — terminal rows: fill the expandable output box with the
+        // REAL command output (meta.outputPreview from the agent)
+        if (meta && typeof meta.outputPreview === "string" && row.classList.contains("tl-term")) {
+          const out = row.querySelector(".t-out");
+          if (out && !out.dataset.filled) {
+            out.dataset.filled = "1";
+            // VIDEO-SPEC: `$ full command` (wrapped, clamped if huge) with a
+            // "Show full command ⌄" toggle, REAL output below in dim mono
+            const fullCmd = row.querySelector(".tl-target")?.title || "";
+            const isLong = fullCmd.length > 200;
+            out.innerHTML =
+              `<div class="t-out-cmd mono${isLong ? " clamped" : ""}" dir="ltr">$ ${esc(fullCmd)}</div>` +
+              (isLong ? `<button class="t-out-more">${esc(I18N[S.lang].showFullCmd)}</button>` : "") +
+              `<pre class="mono" dir="ltr">${esc(meta.outputPreview)}</pre>`;
+            const more = out.querySelector(".t-out-more");
+            if (more) more.onclick = (e) => {
+              e.stopPropagation();
+              out.querySelector(".t-out-cmd")?.classList.remove("clamped");
+              more.remove();
+            };
+          }
+        }
+      }
+      toolMeta.delete(ev.id);
+      break;
+    }
+    case "tool-error": {
+      const row = toolChips.get(ev.id);
+      if (row && document.body.contains(row)) {
+        const mark = row.querySelector(".t-mark");
+        if (mark) { mark.textContent = "✕"; mark.classList.add("bad"); }
+        // FAILED pill (dotted underline, spec) — inserted before the chevron
+        if (!row.querySelector(".tl-fail")) {
+          const pill = document.createElement("span");
+          pill.className = "tl-fail";
+          pill.textContent = I18N[S.lang].failed;
+          const chev = row.querySelector(".tl-chev") || row.querySelector(".t-mark");
+          if (chev) row.insertBefore(pill, chev); else row.appendChild(pill);
+        }
+        const errLine = document.createElement("div");
+        errLine.className = "t-errline";
+        errLine.textContent = ev.error;
+        row.after(errLine);
+        scrollBottom();
+      } else {
+        flushAssistant(true);
+      }
+      addActivity("err", ev.error);
+      break;
+    }
+    case "assistant-round": {
+      // thinking over for this round — freeze the counter, attach the
+      // reasoning body behind the chevron
+      stopThinking(ev.thinking);
+      // A0-fix — if this round's pre-tool narration was already flushed to
+      // ROOT and the clean round text EXTENDS it, merge: the flushed bubble
+      // becomes the full round text and the trailing duplicate is dropped
+      {
+        const flushed = lastFlushedNarration;
+        lastFlushedNarration = null;
+        const cleanFull = sanitizeAssistant(ev.text || "").trim();
+        if (
+          flushed && flushed.el && document.body.contains(flushed.el) &&
+          assistantBuf && cleanFull
+        ) {
+          const pre = flushed.text.trim();
+          if (pre && cleanFull !== pre && cleanFull.startsWith(pre.slice(0, Math.min(60, pre.length)))) {
+            flushed.el.className = "msg assistant";
+            flushed.el.innerHTML = mdRender(cleanFull);
+            enhanceCodeBlocks(flushed.el);
+            wrapFilePills(flushed.el);
+            lastAssistantEl = flushed.el;
+            lastAssistantText = cleanFull;
+            assistantBuf.remove();
+            assistantBuf = null;
+            break;
+          }
+        }
+      }
+      // the agent's CLEAN round text (protocol noise stripped server-side) —
+      // replace the accumulated raw deltas so tel leaks never stay on screen
+      if (assistantBuf) {
+        const clean = sanitizeAssistant(ev.text || "").trim();
+        assistantBuf.dataset.raw = ev.text || "";
+        if (clean) {
+          // DEDUP: models love repeating their summary every round (live:
+          // "تم إنشاء الملف…" ×3 in separate bubbles) — identical text updates
+          // the PREVIOUS final bubble in place instead of stacking another
+          if (clean === lastAssistantText && lastAssistantEl && document.body.contains(lastAssistantEl)) {
+            assistantBuf.remove();
+          } else {
+            assistantBuf.innerHTML = mdRender(clean);
+            enhanceCodeBlocks(assistantBuf);
+            wrapFilePills(assistantBuf);
+            assistantBuf.dataset.rendered = "1";
+            lastAssistantEl = assistantBuf;
+            lastAssistantText = clean;
+          }
+        } else {
+          assistantBuf.remove();
+        }
+        assistantBuf = null;
+      }
+      break;
+    }
+    case "assistant-message": {
+      // non-stream fallback path (full text, no deltas)
+      const raw = sanitizeAssistant(ev.text || "").trim();
+      if (raw) addAssistant(mdRender(raw), raw);
+      break;
+    }
+    case "approval-request": {
+      S.pendingApprovalId = ev.id;
+      $("approval-kind").textContent = ev.kind;
+      $("approval-summary").textContent = ev.summary;
+      // workflow scripts are long — the summary scrolls in its own pane
+      $("approval-summary").classList.toggle("wf-script", ev.kind === "workflow");
+      // ROADMAP 1.6 — diff PREVIEW: show what WILL change before deciding
+      const diffEl = $("approval-diff");
+      if (ev.preview && Array.isArray(ev.preview.rows)) {
+        const lines = ev.preview.rows.map((r) => {
+          if (r.k === "sep") return "  … " + r.t;
+          const sign = r.k === "add" ? "+" : r.k === "del" ? "-" : " ";
+          return sign + " " + r.t;
+        });
+        const head = `${ev.preview.created ? "new file" : "changes"}: +${ev.preview.add} −${ev.preview.del}`;
+        diffEl.textContent = head + "\n" + lines.join("\n");
+        diffEl.classList.remove("hidden");
+      } else {
+        diffEl.textContent = "";
+        diffEl.classList.add("hidden");
+      }
+      $("approval").classList.remove("hidden");
+      addActivity("warn", "🔒 approval requested — " + (ev.summary || "").split("\n")[0].slice(0, 120));
+      scrollBottom();
+      break;
+    }
+    case "warn": {
+      // system plumbing (nudges/locks/redirects) → the ACTIVITY LOG, never a
+      // chat bubble: the conversation stays pure content
+      addActivity("warn", ev.msg);
+      break;
+    }
+    case "fatal": {
+      flushAssistant();
+      addActivity("err", "⛔ fatal — " + ev.error);
+      const isArabic = S.lang === "ar";
+      const title = isArabic ? "خطأ في الاتصال بمزود الخدمة" : "Provider API Error";
+      const errBox = `<div style="background:rgba(239,68,68,0.12);border:1px solid rgba(239,68,68,0.35);border-radius:10px;padding:12px 16px;color:#fca5a5;font-size:13px;line-height:1.6;margin:8px 0;">
+        <div style="font-weight:600;display:flex;align-items:center;gap:6px;margin-bottom:6px;color:#ef4444;">
+          <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"><circle cx="8" cy="8" r="7"/><line x1="8" y1="4" x2="8" y2="9"/><circle cx="8" cy="12" r="0.8" fill="currentColor"/></svg>
+          <span>${esc(title)}</span>
+        </div>
+        <div class="mono" dir="ltr" style="font-size:12px;opacity:0.95;white-space:pre-wrap;word-break:break-word;">${esc(String(ev.error || ""))}</div>
+      </div>`;
+      addAssistant(errBox);
+      break;
+    }
+    case "steer": {
+      // a queued note was injected as the next real turn — promote its bubble
+      promotePendingBubble(ev.id, ev.text || "");
+      break;
+    }
+    case "usage": {
+      // ROADMAP 0.3: session-cumulative token telemetry (resets on New chat)
+      const fmt = (n) => (n >= 1000 ? (n / 1000).toFixed(1) + "k" : String(n));
+      addActivity("info", `⛁ tokens: ↑${fmt(ev.tokensIn)} ↓${fmt(ev.tokensOut)} — ${ev.requests} req, ${ev.retries} retries`);
+      break;
+    }
+    case "wf": {
+      // DYNAMIC WORKFLOWS (2026-11-05): live run cards — one card per run,
+      // phases as chips, logs as a tail, artifacts as real cards (markdown /
+      // table / metrics / board / chart), the hole and the result in place.
+      handleWorkflowEvent(ev);
+      break;
+    }
+    case "done": {
+      stopThinking(); // freeze any live counter
+      hideSpinner();
+      flushAssistant();
+      collapsePastWork();
+      closeWorkGroup(); // UX 2.0: freeze + collapse the work summary
+      $("approval").classList.add("hidden");
+      if ($("approval-diff")) $("approval-diff").classList.add("hidden");
+      // Honest turn-end (live 18:45: the model died on an empty response
+      // mid-edit and the screen still said ✔ completed — a lie).
+      // SYSTEM FEED IS ENGLISH-ONLY (user spec): concise telemetry strings,
+      // independent of the UI display language.
+      if (ev.stopped) addDim("⏹ stopped");
+      else if (ev.outcome === "empty-response") addActivity("warn", "⚠ turn ended: empty response — task NOT complete");
+      else if (ev.outcome === "protocol-collapsed") addActivity("warn", "⚠ turn ended: tool-call protocol collapsed");
+      else if (ev.outcome === "unverified") addActivity("warn", "⚠ turn ended: final reply without verification");
+      else if (ev.outcome === "max-iterations") addActivity("warn", "⚠ turn ended: iteration budget exhausted — task NOT confirmed complete (write \"continue\" to resume)");
+      else if (ev.outcome === "fatal") addActivity("warn", "⚠ turn crashed: model round failed — task NOT complete");
+      else if (ev.outcome === "environment-stalled") addActivity("warn", "⚠ turn ended: shell environment stalled — commands hung repeatedly (system/antivirus issue), task NOT complete");
+      else addActivity("info", "✔ task completed");
+      // any leftover pending notes whose turn never came (stop/fatal): free them
+      document.querySelectorAll(".pending-card").forEach((el) => el.remove());
+      prunePendingDock();
+      void refreshFiles(); // authoritative reconcile when the turn settles
+      void refreshSessions(); // the auto-save just finalized — list & highlight now
+      break;
+    }
+  }
+}
+
+async function answerApproval(ok) {
+  if (!S.pendingApprovalId) return;
+  await baseFetch("/api/approve", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ id: S.pendingApprovalId, ok }),
+  });
+  $("approval").classList.add("hidden");
+  S.pendingApprovalId = null;
+  if (!ok) addDim("— denied —");
+}
+
+function setBusy(b) {
+  S.busy = b;
+  setFilesPolling(b); // live reconcile while the agent works
+  // streaming scroll: kill smooth-scroll while events pour in (they fight)
+  $("chat").classList.toggle("agent-streaming", b);
+  // UNIFIED ACTION BUTTON: ➤ send (idle) ⇄ ■ stop (running) — the SHAPE
+  // changes (user spec): a CSS-drawn white square while running
+  const btn = $("btn-send");
+  btn.classList.toggle("stop", b);
+  btn.innerHTML = b ? '<span class="stop-square"></span>' : (I18N[S.lang].send || "➤");
+  btn.title = b ? "Stop" : "";
+  document.body.classList.toggle("agent-busy", b);
+  if (b) showSpinner(); else hideSpinner();
+}
+
+/* ─── render helpers ───────────────────────────────────────── */
+
+/** Strip protocol noise: complete & unterminated tool blocks, tool-result
+ *  echoes, bare JSON tool-call echoes, and stray <pre> tags. */
+function sanitizeAssistant(md) {
+  let s = String(md);
+  // 1) complete <mtool>…</mtool> blocks — tolerant to tag spelling/spacing
+  s = s.replace(/<\s*mtool\b[^>]*>[\s\S]*?<\s*\/\s*mtool\s*>/gi, "");
+  // 2) unterminated block (still streaming, or the model forgot to close it)
+  s = s.replace(/<\s*mtool\b[^>]*>[\s\S]*$/i, "");
+  // 3) leftover tags of any shape (incl. self-closing <mtool/>)
+  s = s.replace(/<\s*\/?\s*mtool[^>]*>/gi, "");
+  // 4) tool-result echoes with or without tags
+  s = s.replace(/<\s*mresult\b[^>]*>[\s\S]*?<\s*\/\s*mresult\s*>/gi, "");
+  s = s.replace(/<\s*mresult\b[^>]*>[\s\S]*$/i, "");
+  s = s.replace(/<\s*\/?\s*mresult[^>]*>/gi, "");
+  // 5) bare JSON tool-call echoes like {"name":"write","args":{ … }}
+  s = stripBareToolJsonEcho(s);
+  // 6) stray literal <pre> tags (never legit markdown)
+  s = s.replace(/<\/?pre[^>]*>/gi, "");
+  // 7) orphan tool-JSON line fragments a botched call can leave behind
+  //    (e.g. `  name":"write","args":{"content":"from ...` without its braces)
+  s = s.split("\n").filter((line) => {
+    const t = line.trim();
+    if (!t) return true;
+    if (/^name\\?"\s*:/.test(t) || /^\\?"name\\?"\s*:/.test(t)) return false;
+    if (/\\?"args\\?"\s*:/.test(t)) return false;
+    return true;
+  }).join("\n");
+  // 8) harmony (gpt-oss) leaks — mirrors the agent's stripHarmony:
+  //    literal <|...|> control tokens, and Kobold's marker-LESS decoded form
+  //    ("commentaryWe need…" / "assistantcommentary to=functions.write…")
+  //    which is channel narration + an apply_patch tool dump, never a reply.
+  if (looksLikeHarmonyLeakLoose(s)) return "";
+  s = s.replace(/<\|[^|>\n]{1,40}\|>/g, "");
+  // Kobold decodes the final channel marker-less: the reply can arrive glued
+  // to the channel word ("finalتم إنشاء…") — strip that head
+  s = s.replace(/^(?:assistant)?final(?=[A-Za-z\u0600-\u06FF])/, "");
+  // standalone channel-word leftovers ("assistant" as a whole line — what
+  // remains of `<mtool>…</mtool>assistant <mtool>…</mtool>` after block strip)
+  s = s.replace(/(?:^|\n)\s*(?:assistant\s*)+(?=\n|$)/gi, "\n");
+  // harmony channel glue INSIDE the reply: "assistant" glued directly to an
+  // Arabic letter is a decoded channel boundary, never prose (live 29/10:
+  // "…tests/test_auth.pyassistantعذرًا على الإرباك…") — and English content
+  // starts ("assistant[PLAN] state:…") come from the same boundary
+  s = s.replace(/assistant(?=[\u0600-\u06FF\[])/g, "");
+  // 9) Strip internal [TASK STATE] anchor leak from assistant reply bubbles
+  s = s.replace(/\[TASK STATE\][\s\S]*$/i, "").trim();
+  // 10) degenerate repetition (sampler loop, live 29/10: a 6.4KB essay that
+  //     repeated ONE sentence ~30× rendered as a giant bubble): a line ≥25
+  //     chars repeated ≥3× is a loop, not content — keep the first occurrence
+  {
+    const lines = s.split("\n");
+    const counts = new Map();
+    for (const l of lines) {
+      const k = l.trim();
+      if (k.length >= 25) counts.set(k, (counts.get(k) || 0) + 1);
+    }
+    const looped = new Set([...counts.entries()].filter(([, n]) => n >= 3).map(([k]) => k));
+    if (looped.size) {
+      const seen = new Set();
+      let dropped = 0;
+      const out = lines.filter((l) => {
+        const k = l.trim();
+        if (k.length >= 25 && looped.has(k)) {
+          if (seen.has(k)) { dropped++; return false; }
+          seen.add(k);
+        }
+        return true;
+      });
+      s = out.join("\n").replace(/\n{3,}/g, "\n\n") + `\n\n⋯ حُذف تكرار حلقي من مولّد الموديل (${dropped} سطر مكرر)`;
+    }
+  }
+  return s;
+}
+
+function looksLikeHarmonyLeakLoose(s) {
+  if (!s) return false;
+  if (/(^|[^a-zA-Z])(analysis|commentary)\s*\(?\s*to\s*=\s*(functions|store|python|browser|container)\./.test(s)) return true;
+  if (/assistant(analysis|commentary)\b/.test(s)) return true;   // glued control-token names
+  if (/^(analysis|commentary)[A-Z*_`\n]/.test(s)) return true;   // channel name glued to message
+  return false;
+}
+
+/** Mirror of the agent's normalizeBadEscapes: drop backslashes whose follower
+ *  is not a legal JSON escape char (the "\ +space" mangle seen in session 23-25). */
+function normalizeBadEscapesLoose(s) {
+  const out = [];
+  let inStr = false, esc = false;
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i];
+    if (esc) {
+      esc = false;
+      if (ch === '"' || ch === "\\" || ch === "/" || ch === "b" || ch === "f" || ch === "n" || ch === "r" || ch === "t") out.push("\\", ch);
+      else if (ch === "u" && /^[0-9a-fA-F]{4}$/.test(s.slice(i + 1, i + 5))) { out.push("\\u", s.slice(i + 1, i + 5)); i += 4; }
+      else out.push(ch);
+      continue;
+    }
+    if (inStr) {
+      if (ch === "\\") { esc = true; continue; }
+      out.push(ch);
+      if (ch === '"') inStr = false;
+      continue;
+    }
+    out.push(ch);
+    if (ch === '"') inStr = true;
+  }
+  return out.join("");
+}
+
+/** Mirror of the agent's salvageTrailingArgs: a body that is VALID up to the
+ *  root close and then has stray keys after it ("Unexpected non-whitespace
+ *  character after JSON at position N") — parse the prefix, scrape the
+ *  recognizable pairs out of the trailing garbage, merge into args. */
+function salvageTrailingLoose(s) {
+  let pos = -1;
+  try { JSON.parse(s); return null; } catch (e) {
+    const m = /Unexpected non-whitespace character after JSON at position (\d+)/.exec(String((e && e.message) || ""));
+    if (!m) return null;
+    pos = Number(m[1]);
+  }
+  if (pos < 1) return null;
+  let cut = s.slice(0, pos).replace(/,\s*$/, "");
+  let o;
+  try { o = JSON.parse(cut); } catch { return null; }
+  const rest = s.slice(pos);
+  if (o && o.args || o && typeof o.name === "string" && o.name) {
+    o.args = o.args || {};
+    for (const k of Object.keys(o)) {
+      if (k !== "name" && k !== "args" && o.args[k] === undefined) o.args[k] = o[k]; // stray top-level keys → args (agent's finalizeCall mirror)
+    }
+    for (const m2 of rest.matchAll(/"(path|oldString|newString|content|command)"\s*:\s*"((?:\\.|[^"\\])*)"/g)) {
+      if (o.args[m2[1]] === undefined)
+        o.args[m2[1]] = m2[2].replace(/\\u([0-9a-fA-F]{4})|\\(.)/g, (_x, h, c) =>
+          h ? String.fromCharCode(parseInt(h, 16)) : c === "n" ? "\n" : c === "t" ? "\t" : c === "r" ? "\r" : c);
+    }
+  }
+  return o;
+}
+
+/** Tolerant parse of a SAVED <mtool> block body → { name, args }.
+ *  The block was already executed server-side, so a light repair suffices. */
+function parseToolBlockLoose(body) {
+  const s = String(body).trim();
+  for (const c of [
+    s,
+    s.replace(/,\s*([}\]])/g, "$1"),
+    normalizeBadEscapesLoose(s),
+    normalizeBadEscapesLoose(s).replace(/,\s*([}\]])/g, "$1"),
+  ]) {
+    try {
+      const o = JSON.parse(c);
+      if (o && typeof o.name === "string" && o.name) return { name: o.name.trim(), args: o.args || {} };
+    } catch { /* next candidate */ }
+  }
+  const salv = salvageTrailingLoose(s);
+  if (salv && typeof salv.name === "string" && salv.name)
+    return { name: salv.name.trim(), args: salv.args || {} };
+  return null;
+}
+
+/** Rebuild a restored conversation (boot restore / session switching) with the
+ *  SAME look as live work: narration lines + collapsible OpenCode tool cards,
+ *  ✓/✕ status, file chips with +X −Y, shell commands shortened, diffs clickable.
+ *  Everything is reconstructed from the saved raw messages: the k-th
+ *  <mtool> block of an assistant message pairs with the k-th following
+ *  <mresult> user message. */
+function renderRestored(messages, sessionName) {
+  chat.innerHTML = "";
+  toolGroup = null;
+  // EMPTY RESTORE → the welcome belongs back (live 07/11: a boot-time
+  // history fetch returned [] and renderRestored wiped the welcome center,
+  // leaving an empty chat with no welcome at all).
+  if (!messages.length) { showWelcome(); return; }
+  let seq = 0;
+  const pending = []; // tool cards still waiting for their tool result
+  const finishChip = (id, state) => {
+    const row = toolChips.get(id);
+    if (!row) return;
+    const mark = row.querySelector(".t-mark");
+    if (mark) {
+      if (state === "held") {
+        mark.textContent = "⏸"; mark.classList.add("held");
+        mark.title = "لم يُنفَّذ — أُجِّل بقانون الدفعات الصغيرة (حد اثنين للجولة)";
+      } else if (state === "fail") {
+        mark.textContent = "✕"; mark.classList.add("bad");
+      } else if (state === "unknown") {
+        mark.textContent = "؟"; mark.classList.add("unk");
+        mark.title = "لا توجد نتيجة محفوظة — التشغيل انقطع أثناء التنفيذ";
+      } else if (!mark.classList.contains("bad")) {
+        mark.textContent = "✓"; mark.classList.add("ok");
+      }
+    }
+    const tgt = row.querySelector(".t-inline-target");
+    if (tgt && tgt.title) tgt.textContent = short(tgt.title, 105); // shell → short like live
+  };
+  // Honest result classification (live 29/10: 21 batching-law-held calls and
+  // one interrupted write all rendered as ✓ in the restored view — the screen
+  // lied about what actually ran). Held/blocked/errored ≠ success.
+  const resultState = (content) => {
+    if (content.indexOf("[batching law]") !== -1) return "held";
+    if (/(^|\n)\s*ERROR:/.test(content) || /exit code: [1-9]/.test(content) || content.indexOf("TOOL BLOCKED") !== -1) return "fail";
+    return "ok";
+  };
+  for (let i = 0; i < messages.length; i++) {
+    const m = messages[i];
+    if (m.role === "user") {
+      if (m.content.indexOf("<mresult") === 0) {
+        const tool = (m.content.match(/tool="([^"]+)"/) || [])[1] || "";
+        if (!pending.length || tool === "protocol") continue; // protocol feedback → no card
+        const p = pending.shift();
+        finishChip(p.id, resultState(m.content));
+        continue;
+      }
+      // system-injected nudges ([action required], [verification required]…)
+      // never rendered as user bubbles — live they are history plumbing only
+      if (m.content.startsWith("[")) continue;
+      addUser(m.content);
+      continue;
+    }
+    // tool-role result (native protocol, e.g. gpt-oss sessions) → pairs with
+    // the card created from the assistant message's toolCalls, same as mresult
+    if (m.role === "tool") {
+      if (!pending.length) continue;
+      const p = pending.shift();
+      finishChip(p.id, resultState(m.content));
+      continue;
+    }
+    // assistant message → thinking card + narration + tool cards
+    // UX 1.0 fix: persisted `thinking` rebuilds the think card (collapsed) so
+    // a restored session shows the full timeline, not just Q&A.
+    if (m.thinking) {
+      // UX 2.1 — flat "Thought" action row (collapsed; click expands)
+      const card = document.createElement("div");
+      card.className = "think-card collapsed has-body";
+      card.innerHTML =
+        `<span class="think-icon"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"><path d="M8 2l1.3 3.7L13 7l-3.7 1.3L8 12l-1.3-3.7L3 7l3.7-1.3z"/></svg></span>` +
+        `<span class="think-label">${esc(I18N[S.lang].thought)}</span>` +
+        `<span class="th-preview">${esc(short(m.thinking.replace(/\s+/g, " ").trim(), 115))}</span>` +
+        `<div class="th-body hidden"></div>`;
+      const body = card.querySelector(".th-body");
+      body.textContent = m.thinking;
+      card.onclick = () => { card.classList.toggle("open"); body.classList.toggle("hidden"); };
+      ensureToolGroup().querySelector(".tg-body").appendChild(card); // UX 2.0: inside the work summary
+    }
+    let raw = m.content || "";
+    const blocks = [];
+    raw = raw.replace(/<\s*mtool\b[^>]*>([\s\S]*?)<\s*\/\s*mtool\s*>/gi, (_s, body) => {
+      blocks.push(body);
+      return "";
+    });
+    const narr = sanitizeAssistant(raw).trim();
+    let partSeen = new Map(); // per-message duplicate-body counter (anti-churn mirror)
+    if (narr) {
+      // Same look as live: narration before an upcoming tool call renders as a
+      // compact dim line; a tool-free message after the work renders as a
+      // full assistant bubble (the "final answer").
+      let j = i + 1;
+      const isResultMsg = (x) =>
+        (x.role === "user" && x.content.indexOf("<mresult") === 0) || x.role === "tool";
+      while (j < messages.length && isResultMsg(messages[j])) j++;
+      const nextHasCards =
+        (j < messages.length && messages[j].role !== "user" &&
+          /<\s*mtool\b[^>]*>[\s\S]*?<\s*\/\s*mtool\s*>/i.test(messages[j].content || "")) ||
+        Array.isArray(m.toolCalls) && m.toolCalls.length > 0;
+      if (nextHasCards) {
+        const el = document.createElement("div");
+        el.className = "msg narration";
+        el.innerHTML = mdRender(narr); // UX 2.1 — same rich prose as live
+        wrapFilePills(el);
+        // A0 — live parity: narration renders at ROOT and closes the open
+        // work summary, so the following tools open a NEW group BELOW this
+        // text (same chronology fix as flushAssistant).
+        closeWorkGroup();
+        chat.appendChild(el);
+      } else {
+        addAssistant(mdRender(narr));
+      }
+    }
+    for (const body of blocks) {
+      // Mirror the live anti-churn guard: identical calls past the 2nd were
+      // BLOCKED (never executed, no result stored) — no chip for them, and
+      // their absence keeps the block↔result pairing aligned.
+      const sig = body.replace(/\s+/g, "");
+      const seenN = partSeen.get(sig) ?? 0;
+      if (seenN >= 2) continue;
+      partSeen.set(sig, seenN + 1);
+      const call = parseToolBlockLoose(body);
+      if (!call) continue;
+      const id = `re${++seq}`;
+      addToolChip(id, call.name, call.args || {});
+      pending.push({ id });
+    }
+    // NATIVE tool calls stored on the assistant message (harmony sessions)
+    for (const tc of Array.isArray(m.toolCalls) ? m.toolCalls : []) {
+      if (!tc || !tc.name) continue;
+      const id = `re${++seq}`;
+      addToolChip(id, tc.name, tc.args || {});
+      pending.push({ id });
+    }
+  }
+  while (pending.length) finishChip(pending.shift().id, true); // trailing calls without stored results
+  collapsePastWork();
+  // UX 2.0 — freeze the restored work summary + pull the honest turn-end
+  // duration/outcome from telemetry (turn-end rows carry the session name).
+  closeWorkGroup();
+  void (async () => {
+    try {
+      if (!sessionName) return;
+      const r = await baseFetch("/api/telemetry/list");
+      const { turns } = await r.json();
+      const t = (turns || []).filter((x) => x.session === sessionName).pop();
+      if (!t) return;
+      const g = document.querySelector("#chat .tool-group:last-of-type");
+      if (g) {
+        const el = g.querySelector(".tg-time");
+        if (el && t.wallMs) el.textContent = Math.round(t.wallMs / 1000) + "s";
+      }
+      // the honest outcome line, restored 1:1 with the live view
+      if (t.stopped) addDim("⏹ stopped");
+      else if (t.outcome && t.outcome !== "completed") addActivity("warn", "⚠ turn ended: " + t.outcome + " — task NOT complete");
+      else addActivity("info", "✔ task completed");
+    } catch { /* telemetry optional */ }
+  })();
+}
+
+/** Brace-aware removal of a duplicate tool-call JSON the model echoed back. */function stripBareToolJsonEcho(text) {
+  const re = /\{\\?"name\\?"\s*:\s*\\?"(read|write|edit|bash|glob|grep|list|walk)\\?"\s*,\s*\\?"args\\?"\s*:/g;
+  let m;
+  while ((m = re.exec(text)) !== null) {
+    const start = m.index;
+    let depth = 0, i = start, inStr = false, esc = false, closed = false;
+    for (; i < text.length; i++) {
+      const ch = text[i];
+      if (esc) { esc = false; continue; }
+      if (ch === "\\") { esc = true; continue; }
+      if (ch === '"') { inStr = !inStr; continue; }
+      if (inStr) continue;
+      if (ch === "{") depth++;
+      else if (ch === "}") { depth--; if (depth === 0) { i++; closed = true; break; } }
+    }
+    if (!closed) i = text.length; // truncated echo → drop to the end
+    text = text.slice(0, start) + text.slice(i);
+    re.lastIndex = 0;
+  }
+  return text;
+}
+
+/** Smart autoscroll — only follows output while the user is near the bottom. */
+let autoScroll = true;
+function nearBottom() {
+  return chat.scrollHeight - chat.scrollTop - chat.clientHeight < 140;
+}
+chat.addEventListener("scroll", () => { autoScroll = nearBottom(); });
+
+function esc(s) { const d = document.createElement("div"); d.textContent = s ?? ""; return d.innerHTML; }
+function escAttr(s) { return esc(s).replace(/"/g, "&quot;"); }
+function short(s, n) { return s.length > n ? s.slice(0, n - 1) + "…" : s; }
+
+function mdRender(md) {
+  let out = esc(md);
+  // FENCE BALANCE (live 07/11: a maxTokens-cut message died mid ```python
+  // fence; the open fence re-binds the rest of the transcript's prose into
+  // the code block and text visually spills outside its card). An odd fence
+  // count always gets a closing fence appended BEFORE any regex runs.
+  if ((out.match(/```/g) || []).length % 2 === 1) out += "\n```";
+  out = out.replace(/```(\w*)\n([\s\S]*?)(```|$)/g, (_m, lang, code) => {
+    return `<pre><code class="lang-${lang}">${code.replace(/\n$/, "")}</code></pre>`;
+  });
+  out = out.replace(/`([^`\n]+)`/g, "<code>$1</code>");
+  out = out.replace(/\*\*([^*\n]+)\*\*/g, "<strong>$1</strong>");
+  out = out.replace(/^#{1,6}\s+(.+)$/gm, "<strong>$1</strong>");
+  out = out.replace(/^(\s*)[-*]\s+/gm, "$1• ");
+  // GFM TABLES — line-walk that TOLERATES the blank lines LLMs put between
+  // rows (live: gold-price tables arrived split by empty lines and rendered
+  // as raw |---| text). Rendered as a real <table> for the user.
+  {
+    const isRow = (l) => /^\s*\|.*\|\s*$/.test(l);
+    const lines = out.split("\n");
+    const parts = [];
+    let tbl = null;
+    for (const line of lines) {
+      if (isRow(line)) {
+        (tbl ??= { rows: [] }).rows.push(line.trim());
+      } else if (tbl && line.trim() === "") {
+        continue; // blank line inside a table candidate — keep collecting
+      } else {
+        if (tbl) { parts.push(renderMdTable(tbl.rows)); tbl = null; }
+        parts.push(line);
+      }
+    }
+    if (tbl) parts.push(renderMdTable(tbl.rows));
+    out = parts.join("\n");
+  }
+  out = out.replace(/\n/g, "<br>");
+  return out.replace(/<\/pre><br>|<br><\/pre>/g, "</pre>");
+}
+
+/** Build a real <table> from collected |row| lines. Needs a header
+ *  separator (|---|) to count as a table — otherwise the raw text passes
+ *  through untouched (chat text with literal pipes stays safe). */
+function renderMdTable(rows) {
+  const cells = (r) => r.replace(/^\|/, "").replace(/\|\s*$/, "").split("|").map((c) => c.trim());
+  const sepIdx = rows.findIndex((r) => /^\|[\s:|-]+\|?\s*$/.test(r) && r.includes("-"));
+  if (sepIdx < 1) return rows.join("\n");
+  const header = cells(rows[sepIdx - 1]);
+  if (!header.length || header.length < 2) return rows.join("\n");
+  const th = "<tr>" + header.map((c) => `<th>${c}</th>`).join("") + "</tr>";
+  const trs = rows
+    .filter((_, i) => i !== sepIdx && i !== sepIdx - 1)
+    .map((r) => {
+      const cs = cells(r);
+      return "<tr>" + header.map((_, i) => `<td>${cs[i] ?? ""}</td>`).join("") + "</tr>";
+    })
+    .join("");
+  return `<table class="md-table"><thead>${th}</thead><tbody>${trs}</tbody></table>`;
+}
+
+/** Wrap bare filename mentions (app.js, src/nn.py) in gray capsules —
+ *  commentary reads like documentation. DOM walk: text nodes only, so code
+ *  blocks and existing pills are never touched. */
+const FILENAME_TOKEN_RE = /([\w.-]+\.(?:js|mjs|ts|tsx|jsx|py|json|css|scss|html|htm|md|txt|yml|yaml|xml|csv|sql|go|rs|java|c|cpp|h|cs|php|rb|sh|bat|cmd|env|ini|toml|log))\b/g;
+
+function wrapFilePills(root) {
+  if (!root) return;
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
+    acceptNode: (n) => (n.parentElement?.closest("pre,code,.file-pill,.tl-row,.think-card") ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT),
+  });
+  const targets = [];
+  while (walker.nextNode()) {
+    if (FILENAME_TOKEN_RE.test(walker.currentNode.textContent)) targets.push(walker.currentNode);
+    FILENAME_TOKEN_RE.lastIndex = 0;
+  }
+  for (const node of targets) {
+    const frag = document.createDocumentFragment();
+    let last = 0;
+    const text = node.textContent;
+    for (const m of text.matchAll(new RegExp(FILENAME_TOKEN_RE.source, "g"))) {
+      if (m.index > last) frag.appendChild(document.createTextNode(text.slice(last, m.index)));
+      const pill = document.createElement("span");
+      pill.className = "file-pill";
+      pill.dir = "ltr";
+      pill.textContent = m[1];
+      frag.appendChild(pill);
+      last = m.index + m[0].length;
+    }
+    if (last < text.length) frag.appendChild(document.createTextNode(text.slice(last)));
+    node.replaceWith(frag);
+  }
+}
+
+/* ── final-response dedup state (see assistant-round handler) ── */
+let lastAssistantEl = null;
+let lastAssistantText = "";
+
+function addUser(text) {
+  closeWorkGroup(); // UX 2.0: a new user turn closes the previous work summary
+  stopThinking();        // no stale thinking card across turns
+  lastThinkCard = null;  // and no cross-turn card reuse
+  lastAssistantEl = null; lastAssistantText = ""; // dedup scope resets per task
+  const el = document.createElement("div");
+  el.className = "msg user";
+  el.textContent = text;
+  chat.appendChild(el);
+  scrollBottom();
+}
+function addAssistant(html, cleanText) {
+  toolGroup = null;
+  // dedup: identical final text updates the existing bubble in place
+  if (cleanText && cleanText === lastAssistantText && lastAssistantEl && document.body.contains(lastAssistantEl)) {
+    lastAssistantEl.innerHTML = html;
+    enhanceCodeBlocks(lastAssistantEl);
+    wrapFilePills(lastAssistantEl);
+    scrollBottom();
+    return lastAssistantEl;
+  }
+  const el = document.createElement("div");
+  el.className = "msg assistant";
+  el.innerHTML = html;
+  enhanceCodeBlocks(el);
+  wrapFilePills(el);
+  chat.appendChild(el);
+  scrollBottom();
+  if (cleanText) { lastAssistantEl = el; lastAssistantText = cleanText; }
+  return el;
+}
+function addDim(msg) {
+  closeWorkGroup(); // UX 2.0: dims are root-level turn markers
+  const el = document.createElement("div");
+  el.className = "msg dim";
+  el.textContent = msg;
+  chat.appendChild(el);
+  scrollBottom();
+}
+/* ─── Live panel: activity log + live files ──────────────────── */
+
+// function declarations (NOT const arrows): init() runs before this block in
+// source order and calls clearActivity() synchronously — TDZ would kill it
+function actListEl() { return $("activity-list"); }
+function fileListEl() { return $("files-list"); }
+
+function fmtClock(d) {
+  const p = (n) => String(n).padStart(2, "0");
+  return p(d.getHours()) + ":" + p(d.getMinutes()) + ":" + p(d.getSeconds());
+}
+
+/** Activity log entry (newest on top, capped). kind: "warn" | "err" | "info".
+ *  REPEAT-MERGE: a flood of identical system warnings (verification nudges,
+ *  advisory redirects during a stuck loop) collapses into ONE line with a
+ *  ×N counter instead of burying the feed. */
+let lastActEl = null, lastActCount = 0;
+function addActivity(kind, msg) {
+  const list = actListEl();
+  if (!list) return;
+  const empty = list.querySelector(".panel-empty");
+  if (empty) empty.remove();
+  // merge into the previous entry when kind+text are identical
+  if (lastActEl && document.body.contains(lastActEl) && lastActEl.dataset.kind === kind && lastActEl.dataset.msg === msg) {
+    lastActCount++;
+    const bump = lastActEl.querySelector(".a-bump");
+    if (bump) bump.textContent = " ×" + lastActCount;
+    return;
+  }
+  const el = document.createElement("div");
+  el.className = "act " + (kind || "info");
+  el.dataset.kind = kind || "info";
+  el.dataset.msg = msg;
+  const t = document.createElement("span");
+  t.className = "a-time mono";
+  t.textContent = fmtClock(new Date());
+  const b = document.createElement("span");
+  b.className = "a-msg";
+  b.textContent = msg;
+  const bump = document.createElement("span");
+  bump.className = "a-bump mono";
+  el.append(t, b, bump);
+  list.prepend(el);
+  while (list.children.length > 200) list.lastChild.remove();
+  lastActEl = el;
+  lastActCount = 1;
+}
+
+/* ── Live files: appear the moment a write/edit starts, reconciled by the
+      authoritative /api/files snapshot (boot / done / while busy) ── */
+const liveFiles = new Map(); // normalized path → row element
+let filesTimer = null;
+
+function normRel(p) {
+  return String(p || "").replace(/\\/g, "/").replace(/^\.\//, "").replace(/^\/+/, "");
+}
+
+function extChip(p) {
+  const ext = (p.split(".").pop() || "").toLowerCase();
+  const color = EXT_COLORS[ext] || "#64748b";
+  return `<span class="t-ext" style="background:${color}">${esc(ext.slice(0, 4) || "file")}</span>`;
+}
+
+function makeFileRow(p, mtime) {
+  const row = document.createElement("div");
+  row.className = "f-row";
+  row.title = p;
+  const when = mtime ? new Date(mtime) : new Date();
+  row.innerHTML =
+    extChip(p) +
+    `<span class="f-path mono" dir="ltr">${esc(p.split("/").pop())}</span>` +
+    `<span class="f-dir mono" dir="ltr">${esc(p.includes("/") ? p.slice(0, p.lastIndexOf("/")) : "")}</span>` +
+    `<span class="f-time mono">${fmtClock(when)}</span>`;
+  row.addEventListener("click", () => {
+    row.classList.add("bump");
+    setTimeout(() => row.classList.remove("bump"), 600);
+  });
+  return row;
+}
+
+function updateFilesCount() {
+  const el = $("files-count");
+  if (el) el.textContent = liveFiles.size ? String(liveFiles.size) : "";
+}
+
+/** Live touch from a tool event — the row jumps to the top immediately. */
+function touchLiveFile(p, created) {
+  const key = normRel(p);
+  if (!key || key.startsWith(".__canagent_pyrun") || key.endsWith(".run.log")) return;
+  const list = fileListEl();
+  if (!list) return;
+  const empty = list.querySelector(".panel-empty");
+  if (empty) empty.remove();
+  let row = liveFiles.get(key);
+  if (row && document.body.contains(row)) {
+    row.querySelector(".f-time").textContent = fmtClock(new Date());
+    list.prepend(row);
+  } else {
+    row = makeFileRow(key, Date.now());
+    liveFiles.set(key, row);
+    list.prepend(row);
+    updateFilesCount();
+  }
+  row.classList.remove("bump");
+  void row.offsetWidth; // restart the highlight animation
+  row.classList.add("bump");
+  row.dataset.last = created ? "new" : "edit";
+}
+
+/** Authoritative rebuild from the server snapshot. */
+function renderFilesSnapshot(files) {
+  const list = fileListEl();
+  if (!list) return;
+  liveFiles.clear();
+  list.innerHTML = "";
+  if (!files || !files.length) {
+    list.innerHTML = `<div class="panel-empty">${esc(I18N[S.lang].filesEmpty)}</div>`;
+    updateFilesCount();
+    return;
+  }
+  for (const f of files) {
+    if (f.dir) continue; // files only — dirs add noise
+    const key = normRel(f.path);
+    if (key.startsWith(".__canagent_pyrun") || key.endsWith(".run.log")) continue;
+    const row = makeFileRow(key, f.mtime);
+    liveFiles.set(key, row);
+    list.appendChild(row);
+  }
+  if (!liveFiles.size) list.innerHTML = `<div class="panel-empty">${esc(I18N[S.lang].filesEmpty)}</div>`;
+  updateFilesCount();
+}
+
+async function refreshFiles() {
+  try {
+    const r = await baseFetch("/api/files");
+    const j = await r.json();
+    renderFilesSnapshot(j.files || []);
+  } catch { /* offline — keep the current view */ }
+}
+
+/** While the agent works, reconcile the panel every few seconds (covers
+ *  files created by bash commands, pip installs, scaffolding…). */
+function setFilesPolling(on) {
+  if (filesTimer) { clearInterval(filesTimer); filesTimer = null; }
+  if (on) filesTimer = setInterval(() => void refreshFiles(), 4000);
+}
+
+function clearActivity() {
+  const list = actListEl();
+  if (list) list.innerHTML = `<div class="panel-empty">${esc(I18N[S.lang].activityEmpty)}</div>`;
+}
+/**
+ * Finalize the streaming assistant element.
+ * asNarration=true  → turn turned out to be narration before a tool call:
+ *                     restyle to a compact dim line (OpenCode look).
+ * Empty turns (pure tool call, no visible text) → element is removed,
+ * so they never render as ugly thin "lines".
+ */
+function flushAssistant(asNarration) {
+  if (assistantBuf) {
+    const raw = sanitizeAssistant(assistantBuf.dataset.raw || "").trim();
+    if (raw) {
+      if (asNarration) {
+        assistantBuf.className = "msg narration";
+        // UX 2.1 — narration renders as real prose (bold + inline code chips),
+        // Z.ai-style, not a dim caption
+        assistantBuf.innerHTML = mdRender(raw);
+        wrapFilePills(assistantBuf); // file mentions become gray capsules
+        // A0 — strict chronology: the narration bubble already lives at ROOT
+        // (ensureAssistantStream) and STAYS there. Closing the open work
+        // summary makes any following tool open a NEW group BELOW this text.
+        // (Was: moved back up into the single per-turn group → in long
+        // write→test→fix turns the edits appeared ABOVE the narration.)
+        closeWorkGroup();
+        // A0-fix — remember it: assistant-round may need to MERGE the full
+        // round text here instead of duplicating the pre-tool part below it
+        lastFlushedNarration = { el: assistantBuf, text: raw };
+      } else {
+        // final answer lives at ROOT — close the work summary above it
+        if (toolGroup && toolGroup.contains(assistantBuf)) chat.appendChild(assistantBuf);
+        assistantBuf.innerHTML = mdRender(raw);
+        enhanceCodeBlocks(assistantBuf);
+        wrapFilePills(assistantBuf);
+        lastAssistantEl = assistantBuf;
+        lastAssistantText = raw;
+        closeWorkGroup();
+      }
+      assistantBuf.dataset.rendered = "1";
+    } else {
+      assistantBuf.remove(); // empty turn → drop the bubble entirely
+    }
+  }
+  assistantBuf = null;
+}
+function hideWelcome() { const w = $("welcome"); if (w) w.remove(); }
+function showWelcome() {
+  const w = document.createElement("div");
+  w.className = "welcome"; w.id = "welcome";
+  // BRAND LOGO (user spec): the CanAgent icon replaces the generic ✦ glyph.
+  // data-i18n on every text node → applyLang keeps the welcome in the
+  // display language (the old baked text froze it on the boot language).
+  w.innerHTML = `
+    <div class="welcome-icon"><img src="icon.png" class="welcome-logo" alt="CanAgent" /></div>
+    <h1 data-i18n="welcomeTitle">${esc(I18N[S.lang].welcomeTitle)}</h1>
+    <p data-i18n="welcomeSub">${esc(I18N[S.lang].welcomeSub)}</p>
+    <div class="suggestions">
+      <button class="suggestion" data-suggest="_takeTour">🧭 <span data-i18n="sugTour">${esc(I18N[S.lang].sugTour)}</span></button>
+      <button class="suggestion" data-suggest="write tests">🧪 <span data-i18n="sugTests">${esc(I18N[S.lang].sugTests)}</span></button>
+      <button class="suggestion" data-suggest="refactor">♻️ <span data-i18n="sugRefactor">${esc(I18N[S.lang].sugRefactor)}</span></button>
+      <button class="suggestion" data-suggest="fix bug">🐞 <span data-i18n="sugBug">${esc(I18N[S.lang].sugBug)}</span></button>
+    </div>`;
+  chat.appendChild(w);
+  bindSuggestions();
+}
+function bindSuggestions() {
+  document.querySelectorAll(".suggestion").forEach((b) => {
+    b.onclick = () => {
+      const k = b.getAttribute("data-suggest");
+      const prompts = {
+        _takeTour: S.lang === "ar" ? "استكشف بنية المشروع وتحدث لي عنه بإيجاز" : "Explore the codebase structure and summarize it",
+        "write tests": S.lang === "ar" ? "اكتب اختبارات للأكواد الأساسية" : "Write tests for the core code",
+        signup: "", refactor: S.lang === "ar" ? "حدد كودًا يحتاج تحسينًا وحسّنه" : "Find code needing refactor and improve it",
+        "fix bug": S.lang === "ar" ? "ابحث عن الأخطاء الشائعة وأصلحها" : "Find common bugs and fix them",
+      };
+      send(prompts[k] ?? k);
+    };
+  });
+}
+function scrollBottom() {
+  bumpSpinner(); // keep the working indicator pinned at the flow's end
+  if (autoScroll) chat.scrollTop = chat.scrollHeight;
+}
+
+/* ─── connection / models ──────────────────────────────────── */
+/* ONE SOURCE OF TRUTH (2026-11-05 user report: the 3 model surfaces drifted
+ * apart — sidebar select empty while "Connected — 84", settings datalist
+ * stale). A SINGLE /api/models fetch fills EVERYWHERE at once: the sidebar
+ * select, the settings "Model name" datalist, the composer pill, the header
+ * model name AND the connection dot/text. recheckConnection is now a thin
+ * alias, so the ⟳ button and saveSettings feed the same renderer. */
+async function refreshModels() {
+  const dot = $("conn-dot"), txt = $("conn-text");
+  try {
+    const ctl = new AbortController();
+    const t = setTimeout(() => ctl.abort(), 15000);
+    const r = await baseFetch("/api/models", { signal: ctl.signal });
+    clearTimeout(t);
+    const { models, error } = await r.json();
+    S.models = Array.isArray(models) ? models : [];
+    const sel = $("model-select"); // removed from the sidebar — null-safe now
+    const dl = $("model-list"); // datalist removed — null-safe now
+    if (sel) sel.innerHTML = "";
+    if (dl) dl.innerHTML = "";
+    if (S.models.length) {
+      const cur = S.config?.model || "";
+      const known = S.models.includes(cur);
+      for (const m of S.models) {
+        if (sel) sel.insertAdjacentHTML("beforeend", `<option value="${escAttr(m)}">${esc(m)}</option>`);
+        if (dl) dl.insertAdjacentHTML("beforeend", `<option value="${escAttr(m)}">`);
+      }
+      // keep the user's configured model VISIBLE even when the catalog
+      // doesn't list it — the old silent quickSave(models[0]) overwrote the
+      // user's choice behind their back
+      if (cur && !known) {
+        if (sel) sel.insertAdjacentHTML("afterbegin", `<option value="${escAttr(cur)}">${esc(cur)}</option>`);
+        if (dl) dl.insertAdjacentHTML("afterbegin", `<option value="${escAttr(cur)}">`);
+      }
+      if (sel) {
+        sel.value = cur || S.models[0];
+        // never leave the select on a value that isn't among its options
+        if (!Array.from(sel.options).some((o) => o.value === sel.value)) sel.value = S.models[0];
+      }
+    }
+    syncModelPill();
+    // connection display from the SAME data recheckConnection used to fetch
+    if (S.models.length) {
+      dot.className = "dot ok";
+      txt.textContent = I18N[S.lang].connected + ` — ${S.models.length}`;
+      showConnBanner(false);
+    } else {
+      dot.className = "dot bad";
+      txt.textContent = I18N[S.lang].disconnected + (error ? " — " + error.slice(0, 60) : "");
+      showConnBanner(true, I18N[S.lang].connBanner);
+    }
+  } catch {
+    S.models = [];
+    dot.className = "dot bad";
+    txt.textContent = I18N[S.lang].disconnected;
+    showConnBanner(true, I18N[S.lang].connBanner);
+  }
+}
+
+async function recheckConnection() { await refreshModels(); }
+
+/* ─── sessions (fully automatic: auto-saved server-side after every turn,
+      plus an early save 2s into the first turn — no manual save/delete UI;
+      deletion happens per-session via the small ✕ next to each entry) ─── */
+
+/** auto-2026-10-28T20-00-26-187Z → "28/10 23:00" (local time, readable). */
+function fmtSessionName(name) {
+  const m = /(\d{4})-(\d{2})-(\d{2})T(\d{2})-(\d{2})-(\d{2})/.exec(name || "");
+  if (!m) return short(name.replace("session-", "").replace("auto-", "").replace(".json", ""), 22);
+  const d = new Date(Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +m[6]));
+  const p = (n) => String(n).padStart(2, "0");
+  return `${p(d.getDate())}/${p(d.getMonth() + 1)} · ${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+
+async function refreshSessions() {
+  const list = $("sessions-list");
+  try {
+    const r = await baseFetch("/api/sessions");
+    const { sessions, current } = await r.json();
+    // the server's live conversation wins unless the user explicitly opened
+    // an older one — a brand-new session highlights itself the moment its
+    // first auto-save lands
+    if (!S.activeSession && current) S.activeSession = current;
+    list.innerHTML = "";
+    if (!sessions.length) {
+      list.innerHTML = `<div class="session-item" style="cursor:default;color:var(--text-dim)">${esc(I18N[S.lang].emptySessions)}</div>`;
+      return;
+    }
+    for (const s of sessions) {
+      const el = document.createElement("div");
+      el.className = "session-item" + (S.activeSession === s.name ? " active" : "");
+      const displayTitle = s.title || fmtSessionName(s.name);
+      el.innerHTML = `
+        <span class="s-name" title="${escAttr(displayTitle)}">${esc(displayTitle)}</span>
+        <button class="s-edit" title="${escAttr(I18N[S.lang].renameSession)}"><svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" style="display:block"><path d="M11.5 2.5l2 2L5 13H3v-2L11.5 2.5z"/></svg></button>
+        <button class="s-replay" title="▶ ${esc(I18N[S.lang].replayTitle)}">▶</button>
+        <button class="s-del" title="delete">✕</button>`;
+      el.querySelector(".s-name").onclick = () => loadSession(s.name);
+      el.querySelector(".s-name").ondblclick = (e) => { e.stopPropagation(); startRenameSession(el, s); };
+      el.querySelector(".s-edit").onclick = (e) => { e.stopPropagation(); startRenameSession(el, s); };
+      el.querySelector(".s-replay").onclick = (e) => { e.stopPropagation(); openReplay(); };
+      el.querySelector(".s-del").onclick = (e) => { e.stopPropagation(); deleteSession(s.name); };
+      list.appendChild(el);
+    }
+  } catch { /* ignore */ }
+}
+
+function startRenameSession(el, s) {
+  const nameEl = el.querySelector(".s-name");
+  if (!nameEl) return;
+  const currentTitle = s.title || fmtSessionName(s.name);
+  const inp = document.createElement("input");
+  inp.type = "text";
+  inp.className = "s-rename-input";
+  inp.value = currentTitle;
+  inp.maxLength = 80;
+  nameEl.replaceWith(inp);
+  inp.focus();
+  inp.select();
+
+  let done = false;
+  const commit = async (save) => {
+    if (done) return;
+    done = true;
+    const nextTitle = inp.value.trim();
+    if (save && nextTitle !== (s.title || "")) {
+      try {
+        await baseFetch("/api/sessions/rename", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ name: s.name, title: nextTitle }),
+        });
+      } catch { /* ignore */ }
+    }
+    void refreshSessions();
+  };
+  inp.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") { e.preventDefault(); void commit(true); }
+    else if (e.key === "Escape") { e.preventDefault(); void commit(false); }
+  });
+  inp.addEventListener("blur", () => void commit(true));
+  inp.addEventListener("click", (e) => e.stopPropagation());
+}
+
+async function loadSession(name) {
+  // BUSY GUARD: loading mid-turn swaps the live agent's history underneath
+  // the running turn (server returns 409 — mirror it client-side)
+  if (S.busy) { addActivity("warn", "Stop the running turn before switching sessions"); return; }
+  const r = await baseFetch("/api/sessions/load", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ name }),
+  });
+  if (!r.ok) return;
+  S.activeSession = name;
+  const { messages } = await r.json();
+  renderRestored(messages, name);
+  refreshSessions();
+  scrollBottom();
+}
+
+async function deleteSession(name) {
+  if (!(await confirmDialog("confirmDelete"))) return;
+  await baseFetch(`/api/sessions/${encodeURIComponent(name)}`, { method: "DELETE" });
+  if (S.activeSession === name) S.activeSession = null;
+  refreshSessions();
+  toast(I18N[S.lang].sessionDeleted, "success");
+}
+
+/* ─── settings ─────────────────────────────────────────────── */
+
+/** Well-known OpenAI-compatible providers — pick one, enter only your API key.
+ *  Local servers and anything else → "custom". */
+const PROVIDERS = [
+  { id: "openai",    label: "OpenAI",                 base: "https://api.openai.com/v1",                 key: true },
+  { id: "anthropic", label: "Anthropic (Claude)",     base: "https://api.anthropic.com/v1",              key: true },
+  { id: "google",    label: "Google (Gemini)",        base: "https://generativelanguage.googleapis.com/v1beta/openai", key: true },
+  { id: "groq",      label: "Groq",                   base: "https://api.groq.com/openai/v1",            key: true },
+  { id: "openrouter",label: "OpenRouter",             base: "https://openrouter.ai/api/v1",              key: true },
+  { id: "together",  label: "Together AI",            base: "https://api.together.xyz/v1",               key: true },
+  { id: "deepseek",  label: "DeepSeek",               base: "https://api.deepseek.com/v1",               key: true },
+  { id: "mistral",   label: "Mistral AI",             base: "https://api.mistral.ai/v1",                 key: true },
+  { id: "xai",       label: "xAI (Grok)",             base: "https://api.x.ai/v1",                       key: true },
+  { id: "perplexity",label: "Perplexity",             base: "https://api.perplexity.ai",                 key: true },
+  { id: "fireworks", label: "Fireworks AI",           base: "https://api.fireworks.ai/inference/v1",     key: true },
+  { id: "cerebras",  label: "Cerebras",               base: "https://api.cerebras.ai/v1",                key: true },
+  { id: "moonshot",  label: "Moonshot (Kimi)",        base: "https://api.moonshot.ai/v1",                key: true },
+  { id: "qwen",      label: "Alibaba (Qwen / DashScope)", base: "https://dashscope.aliyuncs.com/compatible-mode/v1", key: true },
+  { id: "glm",       label: "Zhipu (GLM)",            base: "https://open.bigmodel.cn/api/paas/v4",      key: true },
+  { id: "huggingface", label: "Hugging Face",         base: "https://router.huggingface.co/v1",          key: true },
+  { id: "deepinfra", label: "DeepInfra",              base: "https://api.deepinfra.com/v1",              key: true },
+  { id: "sambanova", label: "SambaNova",              base: "https://api.sambanova.ai/v1",               key: true },
+  { id: "hyperbolic",label: "Hyperbolic",             base: "https://api.hyperbolic.xyz/v1",             key: true },
+  { id: "novita",    label: "Novita AI",              base: "https://api.novita.ai/v3/openai",           key: true },
+  { id: "nvidia",    label: "NVIDIA (NIM)",           base: "https://integrate.api.nvidia.com/v1",       key: true },
+  { id: "github",    label: "GitHub Models",          base: "https://models.github.ai/inference",        key: true },
+  { id: "ollama",    label: "Ollama (محلي/local)",    base: "http://localhost:11434/v1",                 key: false },
+  { id: "lmstudio",  label: "LM Studio (محلي/local)", base: "http://localhost:1234/v1",                  key: false },
+  { id: "koboldcpp", label: "KoboldCpp (محلي/local)", base: "http://127.0.0.1:5001/v1",                  key: false },
+  { id: "vllm",      label: "vLLM (محلي/local)",      base: "http://localhost:8000/v1",                  key: false },
+  { id: "llamacpp",  label: "llama.cpp (محلي/local)", base: "http://localhost:8080/v1",                  key: false },
+  { id: "jan",       label: "Jan (محلي/local)",       base: "http://localhost:1337/v1",                  key: false },
+  { id: "custom",    label: S.lang === "ar" ? "مخصص (سيرفر آخر)" : "Custom (other server)", base: "",     key: false },
+];
+
+/** Fill the provider dropdown for the current config. */
+function fillProviderSelect() {
+  const sel = $("cfg-provider");
+  sel.innerHTML = "";
+  const url = (S.config?.baseURL || "").replace(/\/+$/, "");
+  const match = PROVIDERS.find((p) => p.base && p.base === url);
+  for (const p of PROVIDERS) {
+    sel.insertAdjacentHTML("beforeend", `<option value="${escAttr(p.id)}">${esc(p.label)}</option>`);
+  }
+  sel.value = match ? match.id : "custom";
+  sel.onchange = () => {
+    const p = PROVIDERS.find((x) => x.id === sel.value);
+    if (p && p.base) $("cfg-baseURL").value = p.base;
+    if (p && p.key) $("cfg-apiKey").focus();
+  };
+}
+
+function bindSettingsNav() {
+  bindSettingsLiveSave();
+  if ($("btn-save-settings-top") && !$("btn-save-settings-top").dataset.bound) {
+    $("btn-save-settings-top").dataset.bound = "1";
+    $("btn-save-settings-top").onclick = () => { void saveSettings(); };
+  }
+  document.querySelectorAll(".snav").forEach((b) => {
+    b.onclick = () => {
+      document.querySelectorAll(".snav").forEach((x) => x.classList.remove("active"));
+      b.classList.add("active");
+      const sec = b.dataset.sec;
+      document.querySelectorAll("#settings-content .settings-group").forEach((g) => {
+        g.classList.toggle("hidden", g.dataset.secGroup !== sec);
+      });
+      const content = $("settings-content");
+      if (content) content.scrollTop = 0;
+    };
+  });
+}
+function showSettingsSection(sec) {
+  const btn = document.querySelector('.snav[data-sec="' + sec + '"]');
+  if (btn) btn.click();
+}
+function openSettings() {
+  const c = S.config; if (!c) return;
+  bindSettingsNav();
+  showSettingsSection("sec-general");
+  // LIVE REDACTION FLAGS (2026-11-05): never trust a possibly-stale cached
+  // flag on open — re-read the state and refresh the placeholders in place.
+  void (async () => {
+    try {
+      const st = await (await baseFetch("/api/state")).json();
+      S.stateFlags = { hasApiKey: st.hasApiKey === true, hasFallbackApiKey: st.hasFallbackApiKey === true };
+      const ak = $("cfg-apiKey");
+      if (ak && ak.value === "") ak.placeholder = S.stateFlags.hasApiKey ? "••• stored — leave blank to keep" : "";
+      const fk = $("cfg-fallback-key");
+      if (fk && fk.value === "") fk.placeholder = S.stateFlags.hasFallbackApiKey ? "••• stored — leave blank to keep" : "";
+    } catch { /* offline — keep current placeholders */ }
+  })();
+  fillProviderSelect();
+  $("cfg-baseURL").value = c.baseURL;
+  // server REDACTS the stored key (deep audit P1-3) — show a stored-hint
+  // instead; a blank submission now means "keep the stored key" server-side
+  $("cfg-apiKey").value = "";
+  $("cfg-apiKey").placeholder = (S.stateFlags?.hasApiKey ?? c.hasApiKey) ? "••• stored — leave blank to keep" : "";
+  $("cfg-model").value = c.model;
+  // MODEL LIST CACHE (2026-11-05): prefill the settings "Model name" datalist
+  // from the last /api/models snapshot the moment settings opens — the list
+  // is never stale/empty while waiting for a fresh fetch (which refreshModels
+  // on the next save/connection change replaces in place)
+  // the datalist was removed — the ▾ browse button + model picker are the
+  // single model surface in Settings (user spec: ONE control, autosave)
+  $("cfg-context").value = c.contextCharLimit;
+  $("cfg-maxTokens").value = c.maxTokens ?? 0;
+  $("cfg-iterations").value = c.maxIterations;
+  $("cfg-timeout").value = Math.round(c.requestTimeoutMs / 1000);
+  document.querySelectorAll(".perm-seg[data-key]").forEach((seg) => {
+    const key = seg.getAttribute("data-key");
+    seg.querySelectorAll("button").forEach((b) => {
+      const v = b.getAttribute("data-v");
+      b.className = (c.permissions[key] === v ? "active sel-" + v : "");
+    });
+  });
+  document.querySelectorAll(".perm-seg[data-key] button").forEach((b) => {
+    b.onclick = () => {
+      const seg = b.closest(".perm-seg");
+      seg.querySelectorAll("button").forEach((x) => (x.className = ""));
+      b.className = "active sel-" + b.getAttribute("data-v");
+    };
+  });
+  // Appearance & Language controls inside Settings (persisted in canagent.config.json)
+  document.querySelectorAll("#cfg-lang button").forEach((b) => {
+    const v = b.getAttribute("data-v");
+    b.className = v === S.lang ? "active" : "";
+    b.onclick = () => {
+      applyLang(v);
+      store.set("ca-lang", v);
+      void quickSave({ lang: v });
+    };
+  });
+  document.querySelectorAll("#cfg-theme button").forEach((b) => {
+    const v = b.getAttribute("data-v");
+    b.className = v === S.theme ? "active" : "";
+    b.onclick = () => {
+      applyTheme(v);
+      store.set("ca-theme", v);
+      void quickSave({ theme: v });
+    };
+  });
+  // REASONING CONTROLLER prefill + selection (off/low/medium/high)
+  const rLevel = (c.reasoning && c.reasoning.level) || "medium";
+  document.querySelectorAll("#cfg-reasoning button").forEach((b) => {
+    const v = b.getAttribute("data-v");
+    b.className = v === rLevel ? "active" : "";
+    b.onclick = () => {
+      document.querySelectorAll("#cfg-reasoning button").forEach((x) => (x.className = ""));
+      b.className = "active";
+    };
+  });
+  $("cfg-status").textContent = "";
+  // BROWSER ENGINE prefill (browser upgrade request 2026-11-04)
+  const bcfg = (c && c.browser) || {};
+  $("cfg-browser-engine").value = bcfg.engine === "cdp" ? "cdp" : "stealth";
+  $("cfg-browser-cdp").value = bcfg.cdpEndpoint || "http://localhost:9222";
+  $("cfg-browser-headless").checked = bcfg.headless !== false;
+  // ROADMAP 2.4 — cloud rescue prefill
+  const fb = (c && c.fallback) || {};
+  $("cfg-fallback-on").checked = fb.enabled === true;
+  $("cfg-fallback-url").value = fb.baseURL || "";
+  $("cfg-fallback-key").value = "";
+  $("cfg-fallback-key").placeholder = (S.stateFlags?.hasFallbackApiKey ?? c.hasFallbackApiKey) ? "••• stored — leave blank to keep" : "";
+  $("cfg-fallback-model").value = fb.model || "";
+  // PLUGIN SYSTEM — per-plugin toggles (each row carries its OWN checkbox)
+  void refreshPlugins();
+  trapFocusOn($("settings-overlay")); // UX 1.0 a11y
+  $("settings-overlay").classList.remove("hidden");
+}
+function closeSettings() { $("settings-overlay").classList.add("hidden"); restoreFocus(); }
+
+/* PLUGIN SYSTEM — settings panel: one independent checkbox per plugin row.
+ * Written as a FULL explicit allow array (panel semantics: the checked set
+ * IS the truth; unchecking everything disables all plugins). */
+async function refreshPlugins() {
+  const list = $("cfg-plugins-list");
+  if (!list) return;
+  try {
+    const r = await baseFetch("/api/plugins");
+    if (!r.ok) throw new Error("http " + r.status);
+    const d = await r.json();
+    list.innerHTML = "";
+    const t = I18N[S.lang];
+    for (const p of d.plugins || []) {
+      const el = document.createElement("label");
+      el.className = "plugin-row" + (p.active ? " on" : "");
+      const meta = [
+        p.tools ? p.tools + " " + t.plTools : "",
+        p.servers ? p.servers + " MCP" : "",
+        p.skills ? p.skills + " " + t.plSkills : "",
+        p.kind === "native" ? t.plNative : "",
+      ].filter(Boolean).join(" · ");
+      el.innerHTML =
+        `<input type="checkbox" data-name="${escAttr(p.name)}" ${p.active ? "checked" : ""}/>` +
+        `<span class="pname">${esc(p.name)} <span class="pver">${escAttr(p.version)}</span></span>` +
+        `<span class="pmeta">${esc(meta)}</span>`;
+      const box = el.querySelector("input");
+      box.addEventListener("change", () => {
+        el.className = "plugin-row" + (box.checked ? " on" : "");
+      });
+      list.appendChild(el);
+    }
+    for (const s of d.skipped || []) {
+      const el = document.createElement("div");
+      el.className = "plugin-row disabled-row";
+      el.innerHTML =
+        `<span class="pname dim">${esc(s.name)}</span>` +
+        `<span class="pmeta dim">${t.plUnavailable}: ${esc(s.reason)}</span>`;
+      list.appendChild(el);
+    }
+  } catch (e) {
+    list.innerHTML = `<div class="hint">${esc(I18N[S.lang].pluginsLoadFail)} — ${esc(String(e.message || e))}</div>`;
+  }
+}
+
+async function saveSettings() {
+  const patch = {};
+  const baseURL = $("cfg-baseURL").value.trim(); if (baseURL) patch.baseURL = baseURL;
+  patch.apiKey = $("cfg-apiKey").value.trim();
+  const model = $("cfg-model").value.trim(); if (model) patch.model = model;
+  const ctx = Number($("cfg-context").value); if (ctx) patch.contextCharLimit = ctx;
+  const mt = Number($("cfg-maxTokens").value); patch.maxTokens = mt > 0 ? mt : null;
+  const it = Number($("cfg-iterations").value); if (it) patch.maxIterations = it;
+  const to = Number($("cfg-timeout").value); if (to) patch.requestTimeoutMs = to * 1000;
+  patch.lang = S.lang;
+  patch.theme = S.theme;
+  patch.permissions = {};
+  document.querySelectorAll(".perm-seg[data-key]").forEach((seg) => {
+    const key = seg.getAttribute("data-key");
+    const active = seg.querySelector("button.active");
+    if (active) patch.permissions[key] = active.getAttribute("data-v");
+  });
+  // BROWSER ENGINE save (server merges per-key)
+  patch.browser = {
+    engine: $("cfg-browser-engine").value === "cdp" ? "cdp" : "stealth",
+    cdpEndpoint: $("cfg-browser-cdp").value.trim() || "http://localhost:9222",
+    headless: $("cfg-browser-headless").checked === true,
+  };
+  // ROADMAP 2.4 — cloud rescue (FULL object; the server merges per-key)
+  patch.fallback = {
+    enabled: $("cfg-fallback-on").checked === true,
+    baseURL: $("cfg-fallback-url").value.trim(),
+    apiKey: $("cfg-fallback-key").value.trim(),
+    model: $("cfg-fallback-model").value.trim(),
+  };
+  // REASONING CONTROLLER — the selected level rides the config patch
+  const rActive = document.querySelector("#cfg-reasoning button.active");
+  if (rActive) patch.reasoning = { level: rActive.getAttribute("data-v") };
+  // PLUGIN SYSTEM — FULL explicit allow array from the per-plugin checkboxes
+  const boxes = document.querySelectorAll("#cfg-plugins-list input[type=checkbox][data-name]");
+  if (boxes.length) {
+    patch.plugins = {
+      enabled: true,
+      allow: Array.from(boxes).filter((b) => b.checked).map((b) => b.getAttribute("data-name")),
+    };
+  }
+
+  // did the CONNECTION inputs change? (live model-list refresh trigger)
+  const connChanged = patch.baseURL !== undefined && patch.baseURL !== S.config?.baseURL
+    || (patch.apiKey !== "" && patch.apiKey !== undefined && patch.apiKey !== S.config?.apiKey)
+    || (patch.model !== undefined && patch.model !== S.config?.model);
+  const r = await baseFetch("/api/config", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(patch),
+  });
+  if (r.ok) {
+    const saved = await r.json();
+    S.config = saved.config;
+    // flags straight from the save response (a just-saved key must count as
+    // stored IMMEDIATELY — the state poller may lag several seconds)
+    S.stateFlags = {
+      hasApiKey: saved.hasApiKey === true,
+      hasFallbackApiKey: saved.hasFallbackApiKey === true,
+    };
+    // LIVE MODELS (2026-11-05 user report): the dropdown used to refresh only
+    // after leaving/re-entering settings — refresh the moment the endpoint or
+    // key changed, plus ONE delayed retry for slow providers (NVIDIA catalog).
+    if (connChanged) {
+      // refreshModels now renders the model surfaces AND the connection
+      // status from one fetch (recheckConnection is an alias of it)
+      void refreshModels();
+      setTimeout(() => { void refreshModels(); }, 2500);
+    }
+    $("cfg-status").textContent = I18N[S.lang].saved + " · " + I18N[S.lang].plApplyNote;
+    // ONE SYNC (2026-11-05): the pill + header name follow the saved config —
+    // the sidebar select/datalist were already refreshed by refreshModels above
+    syncModelPill();
+    // STAY IN SETTINGS (2026-11-05 user spec): save applies LIVE — the ✓
+    // confirmation flashes beside the Save button and the view NEVER resets:
+    // no openSettings() re-prefill here (it reset the active section to
+    // General AND would wipe redacted-by-design fields mid-typing). The form
+    // IS the source of what was just saved.
+    flashSaveOk();
+  }
+}
+/** ✓ beside Save — appears, confirms the save, fades away. */
+function flashSaveOk() {
+  const el = $("save-ok");
+  if (!el) return;
+  el.classList.add("show");
+  clearTimeout(flashSaveOk._t);
+  flashSaveOk._t = setTimeout(() => el.classList.remove("show"), 1400);
+}
+/** LIVE AUTO-SAVE (2026-11-05 user spec): any settings change persists on
+ *  its own — no exit/re-enter needed for values to apply. Debounced; the
+ *  busy 409 (mid-turn) surfaces in cfg-status honestly. */
+let settingsSaveTimer = null;
+function scheduleSettingsSave(delay = 900) {
+  clearTimeout(settingsSaveTimer);
+  settingsSaveTimer = setTimeout(() => { void saveSettings(); }, delay);
+}
+function bindSettingsLiveSave() {
+  const content = $("settings-content");
+  if (!content || content.dataset.livesave) return;
+  content.dataset.livesave = "1";
+  content.addEventListener("change", (e) => {
+    if (e.target.closest("#settings-content")) scheduleSettingsSave(400);
+  });
+  content.addEventListener("input", (e) => {
+    if (e.target.matches("input,textarea")) scheduleSettingsSave(1200);
+  });
+  content.addEventListener("click", (e) => {
+    if (e.target.closest(".perm-seg button, #cfg-reasoning button")) scheduleSettingsSave(400);
+  });
+}
+
+/* ─── MODEL PICKER (5.4 UX) — one synced dropdown for settings + pill ──
+ * opens anchored to `anchor`, lists the full S.models snapshot (plus the
+ * configured model even when the catalog omits it), live-filtered; pick →
+ * onPick(value). Closes on outside click / Esc / re-click on the anchor. */
+function openModelPicker(anchor, onPick) {
+  const picker = $("model-picker");
+  if (!picker || !anchor) return;
+  if (!picker.classList.contains("hidden") && picker._anchor === anchor) {
+    picker.classList.add("hidden");
+    return;
+  }
+  const models = (Array.isArray(S.models) && S.models.length ? S.models.slice() : []);
+  const cur = String((S.config && S.config.model) || "");
+  if (cur && !models.includes(cur)) models.unshift(cur);
+  picker._anchor = anchor;
+  picker.innerHTML = "";
+  const filter = document.createElement("input");
+  filter.className = "mp-filter";
+  filter.placeholder = I18N[S.lang].pickerFilter || "filter…";
+  filter.spellcheck = false;
+  const listBox = document.createElement("div");
+  const render = (q) => {
+    listBox.innerHTML = "";
+    const ql = (q || "").toLowerCase();
+    let shown = 0;
+    for (const m of models) {
+      if (ql && !m.toLowerCase().includes(ql)) continue;
+      shown++;
+      const b = document.createElement("button");
+      b.className = "mp-item" + (m === cur ? " current" : "");
+      b.textContent = m;
+      b.onclick = () => { picker.classList.add("hidden"); onPick(m); };
+      listBox.appendChild(b);
+    }
+    if (!shown) listBox.innerHTML = '<div class="mp-empty">—</div>';
+  };
+  render("");
+  filter.oninput = () => render(filter.value);
+  picker.append(filter, listBox);
+  picker.classList.remove("hidden");
+  const r = anchor.getBoundingClientRect();
+  picker.style.visibility = "hidden";
+  picker.style.left = "0px"; picker.style.top = "0px";
+  const pw = picker.offsetWidth, ph = picker.offsetHeight;
+  const left = Math.max(8, Math.min(window.innerWidth - pw - 8, r.left));
+  const below = window.innerHeight - r.bottom;
+  const top = Math.max(8, (below > ph + 12 || below > r.top) ? (r.bottom + 6) : Math.max(8, r.top - ph - 6));
+  picker.style.left = left + "px";
+  picker.style.top = top + "px";
+  picker.style.visibility = "";
+  filter.focus();
+  const close = () => {
+    picker.classList.add("hidden");
+    document.removeEventListener("mousedown", onDoc, true);
+    document.removeEventListener("keydown", onKey, true);
+  };
+  const onDoc = (e) => {
+    if (picker.contains(e.target) || anchor.contains(e.target)) return;
+    close();
+  };
+  const onKey = (e) => { if (e.key === "Escape") close(); };
+  setTimeout(() => {
+    document.addEventListener("mousedown", onDoc, true);
+    document.addEventListener("keydown", onKey, true);
+  }, 0);
+}
+
+async function quickSave(patch) {
+  const r = await baseFetch("/api/config", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(patch),
+  });
+  if (r.ok) {
+    S.config = (await r.json()).config;
+    // LIVE SYNC (2026-11-05): a model picked in the sidebar must move the
+    // composer pill + header name at the same instant (no exit/re-enter)
+    syncModelPill();
+    syncReasoningPill();
+  }
+}
+
+/* ─── workspace ────────────────────────────────────────────── */
+async function chooseFolder() {
+  closeSettings();
+  let dir = null;
+  try {
+    dir = await window.canagent?.pickFolder();
+  } catch (e) {
+    console.error("pickFolder failed: " + e.message);
+  }
+  if (!dir) return; // cancelled or API unavailable
+  const r = await baseFetch("/api/workspace", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ dir }),
+  });
+  const j = await r.json();
+  if (j.ok) {
+    $("workspace-path").textContent = j.cwd.split(/[\\/]/).filter(Boolean).pop() || j.cwd;
+    $("workspace-path").title = j.cwd;
+    $("settings-cwd").textContent = j.cwd;
+    const tc2 = $("top-cwd"); // removed (tagline) — null-safe
+    if (tc2) tc2.textContent = j.cwd;
+    S.cwdChosen = true; // persists in canagent.config.json across restarts
+    chat.innerHTML = "";
+    S.activeSession = null;
+    refreshSessions();
+    void refreshFiles(); // new workspace → new file panel
+    addDim("📂 workspace: " + j.cwd);
+  } else {
+    addDim("⚠ " + (j.error || "invalid folder"));
+  }
+}
+
+/* ═══════════ Session Replay (ROADMAP 2.2) ═══════════
+ * Plays a recorded telemetry JSONL turn inside its own modal — deliberately
+ * NOT through handleEvent(): that pipeline mutates the live chat state, while
+ * replay must never touch the current conversation. */
+
+const RP = { events: [], rows: [], idx: 0, playing: false, timer: null };
+
+/* ─── Workflow runs center (ROADMAP: workflows UI) ─────────────────────
+ * One modal listing EVERY run the engine knows (not just this chat's live
+ * cards): status chips, detail pane with phases/logs/artifacts/result and a
+ * Stop button for a run the user wants killed without asking the agent. */
+const WFC = { timer: null, selected: null };
+
+const WFC_STATUS_CLASS = { completed: "ok", errored: "bad", "waiting-hole": "wait", "waiting-question": "wait" };
+
+function wfcTime(iso) {
+  try { return new Date(iso).toLocaleTimeString(S.lang === "ar" ? "ar-EG" : "en-GB", { hour: "2-digit", minute: "2-digit" }); }
+  catch { return String(iso).slice(11, 16); }
+}
+
+async function openWorkflowCenter() {
+  $("wfcenter-overlay").classList.remove("hidden");
+  trapFocusOn($("wfcenter-overlay")); // UX 1.0 a11y
+  WFC.selected = null;
+  wfcShowList();
+  await wfcRefresh();
+  clearInterval(WFC.timer);
+  WFC.timer = setInterval(() => {
+    if ($("wfcenter-overlay").classList.contains("hidden")) { clearInterval(WFC.timer); WFC.timer = null; return; }
+    wfcRefresh();
+  }, 2500);
+}
+
+function closeWorkflowCenter() {
+  $("wfcenter-overlay").classList.add("hidden");
+  clearInterval(WFC.timer);
+  WFC.timer = null;
+  restoreFocus();
+}
+
+function wfcShowList() {
+  $("wfc-detail").classList.add("hidden");
+  $("wfc-list").classList.remove("hidden");
+}
+
+function wfcChip(status) {
+  const chip = document.createElement("span");
+  chip.className = "wfc-chip " + (WFC_STATUS_CLASS[status] ?? "run");
+  chip.textContent = status;
+  return chip;
+}
+
+async function wfcRefresh() {
+  let runs = [];
+  try {
+    const r = await baseFetch("/api/workflows");
+    runs = (await r.json()).runs || [];
+  } catch { return; } // transient — the poller retries
+  const list = $("wfc-list");
+  if ($("wfc-detail") && !$("wfc-detail").classList.contains("hidden")) {
+    // detail open: refresh its content in place (keeps the selection stable)
+    if (WFC.selected) wfcShowDetail(WFC.selected, true);
+    return;
+  }
+  list.innerHTML = "";
+  if (!runs.length) {
+    list.innerHTML = `<div class="panel-empty">${esc(I18N[S.lang].wfcEmpty)}</div>`;
+    return;
+  }
+  for (const run of runs) {
+    const row = document.createElement("button");
+    row.className = "wfc-row" + (run.status === "running" ? " live" : "");
+    row.innerHTML =
+      `<div class="wfc-row-head"><span class="wfc-name"></span><span class="wfc-when mono"></span></div>` +
+      `<div class="wfc-row-sub"></div>`;
+    row.querySelector(".wfc-name").textContent = run.name;
+    row.querySelector(".wfc-when").textContent = wfcTime(run.createdAt);
+    const sub = row.querySelector(".wfc-row-sub");
+    sub.appendChild(wfcChip(run.status));
+    if (run.currentPhase) {
+      const ph = document.createElement("span");
+      ph.className = "wfc-phase-on";
+      ph.textContent = "▶ " + run.currentPhase;
+      sub.appendChild(ph);
+    }
+    if (run.resumedFrom) {
+      const rm = document.createElement("span");
+      rm.className = "wfc-resumed";
+      rm.textContent = "↻ " + run.resumedFrom;
+      sub.appendChild(rm);
+    }
+    row.onclick = () => { WFC.selected = run.id; wfcShowDetail(run.id); };
+    list.appendChild(row);
+  }
+}
+
+async function wfcShowDetail(id, silentRefresh = false) {
+  let snap;
+  try {
+    const r = await baseFetch("/api/workflows/" + encodeURIComponent(id));
+    snap = (await r.json()).run;
+  } catch { return; }
+  if (!snap) { WFC.selected = null; wfcShowList(); return; }
+  const d = $("wfc-detail");
+  d.innerHTML = "";
+  d.classList.remove("hidden");
+  $("wfc-list").classList.add("hidden");
+
+  const head = document.createElement("div");
+  head.className = "wfc-row-head";
+  const back = document.createElement("button");
+  back.className = "icon-btn";
+  back.textContent = "←";
+  back.title = "back";
+  back.onclick = () => { WFC.selected = null; wfcShowList(); wfcRefresh(); };
+  const nm = document.createElement("span");
+  nm.className = "wfc-name";
+  nm.textContent = snap.name;
+  head.append(back, nm, wfcChip(snap.status));
+  d.appendChild(head);
+
+  const idLine = document.createElement("div");
+  idLine.className = "wfc-id mono";
+  idLine.textContent = snap.id;
+  d.appendChild(idLine);
+
+  if (snap.phases?.length) {
+    const ph = document.createElement("div");
+    ph.className = "wf-phases";
+    for (const p of snap.phases) {
+      const chip = document.createElement("span");
+      chip.className = "wf-phase" + (p === snap.currentPhase ? " on" : "");
+      chip.textContent = p;
+      ph.appendChild(chip);
+    }
+    d.appendChild(ph);
+  }
+  if (snap.waitingHole) {
+    const note = document.createElement("div");
+    note.className = "wf-hole";
+    note.textContent = `⏸ hole: ${snap.waitingHole.name} (${snap.waitingHole.holeId})`;
+    d.appendChild(note);
+  }
+  if (snap.pendingQuestion) {
+    const note = document.createElement("div");
+    note.className = "wf-hole";
+    note.textContent = `❓ ${snap.pendingQuestion.question} (${snap.pendingQuestion.questionId})`;
+    d.appendChild(note);
+  }
+  if (snap.logs?.length) {
+    const logs = document.createElement("pre");
+    logs.className = "wf-logs";
+    logs.textContent = snap.logs.slice(-12).join("\n");
+    d.appendChild(logs);
+  }
+  if (snap.artifacts?.length) {
+    const arts = document.createElement("div");
+    for (const a of snap.artifacts) {
+      const line = document.createElement("div");
+      line.className = "wfc-art-line";
+      line.textContent = `${a.primary ? "★ " : ""}${a.id} — ${a.kind}${a.title ? `: ${a.title}` : ""}`;
+      arts.appendChild(line);
+    }
+    d.appendChild(arts);
+  }
+  if (snap.error) {
+    const err = document.createElement("pre");
+    err.className = "wf-err";
+    err.textContent = snap.error;
+    d.appendChild(err);
+  } else if (snap.result !== undefined && snap.result !== null) {
+    const res = document.createElement("pre");
+    res.className = "wf-res";
+    res.textContent = JSON.stringify(snap.result, null, 1).slice(0, 4000);
+    d.appendChild(res);
+  }
+
+  const st = String(snap.status);
+  if (st === "running" || st === "waiting-hole" || st === "waiting-question") {
+    const stop = document.createElement("button");
+    stop.className = "btn btn-danger btn-sm";
+    stop.textContent = I18N[S.lang].wfcStop;
+    stop.onclick = async () => {
+      stop.disabled = true;
+      try {
+        await baseFetch("/api/workflows/stop", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id }) });
+      } catch { /* refresh will show the truth */ }
+      wfcShowDetail(id, true);
+    };
+    d.appendChild(stop);
+  }
+}
+
+async function openReplay() {
+  $("replay-overlay").classList.remove("hidden");
+  trapFocusOn($("replay-overlay")); // UX 1.0 a11y
+  const list = $("rp-list");
+  list.innerHTML = `<div class="panel-empty">${esc(I18N[S.lang].replayLoading)}</div>`;
+  try {
+    const r = await baseFetch("/api/telemetry/list");
+    const { turns } = await r.json();
+    if (!turns || !turns.length) {
+      list.innerHTML = `<div class="panel-empty">${esc(I18N[S.lang].replayEmpty)}</div>`;
+      return;
+    }
+    list.innerHTML = `<div class="rp-hint">${esc(I18N[S.lang].replayTurnList)}</div>`;
+    for (const t of turns) {
+      const card = document.createElement("div");
+      card.className = "rp-turn";
+      const badge = t.outcome === "completed" ? "ok" : (t.outcome === "incomplete" ? "warn" : "bad");
+      card.innerHTML = `
+        <div class="rp-turn-head">
+          <span class="mono">${esc(t.file.replace(/^turn-/, "").replace(/\.jsonl$/, ""))}</span>
+          <span class="rp-badge ${badge}">${esc(String(t.outcome ?? "?"))}</span>
+        </div>
+        <div class="rp-turn-meta mono">⏱ ${t.wallMs ? Math.round(t.wallMs / 1000) + "s" : "—"} • ⟳ ${t.rounds} • 🛠 ${t.tools} • ✕ ${t.errors}${t.session ? " • " + esc(t.session) : ""}</div>`;
+      card.onclick = () => loadReplayTurn(t.file);
+      list.appendChild(card);
+    }
+  } catch {
+    list.innerHTML = `<div class="panel-empty">⚠ list failed</div>`;
+  }
+}
+
+async function loadReplayTurn(file) {
+  const r = await baseFetch("/api/telemetry/turn?file=" + encodeURIComponent(file));
+  if (!r.ok) return;
+  const { events } = await r.json();
+  rpPause();
+  RP.events = Array.isArray(events) ? events : [];
+  RP.idx = 0;
+  const list = $("rp-list");
+  list.innerHTML = "";
+  RP.rows = RP.events.map((ev) => {
+    const row = rpRow(ev);
+    row.classList.add("rp-hidden");
+    list.appendChild(row);
+    return row;
+  });
+  $("rp-scrub").max = String(Math.max(0, RP.events.length - 1));
+  $("rp-scrub").value = "0";
+  rpShow(0);
+}
+
+const RP_ICONS = { "round-start": "⟳", "tool-start": "🛠", "tool-status": "…", "tool-done": "✓", "tool-error": "✕", warn: "⚠", "approval-request": "🔒", steer: "↪", fatal: "⛔", done: "■", usage: "📊" };
+
+function rpRow(ev) {
+  const row = document.createElement("div");
+  const t = typeof ev.ts === "number" ? (ev.ts / 1000).toFixed(1) + "s" : "";
+  const head = `<span class="rp-t mono">${t}</span>`;
+  if (ev.type === "assistant-round") {
+    row.className = "rp-card";
+    const think = ev.thinking ? `<details class="rp-think"><summary>thinking</summary><pre>${esc(String(ev.thinking))}</pre></details>` : "";
+    row.innerHTML = `${head}<div class="rp-md">${mdRender(String(ev.text || ""))}</div>${think}`;
+    return row;
+  }
+  if (ev.type === "turn-meta" || ev.type === "turn-end") {
+    row.className = "rp-row rp-sys";
+    const d = ev.type === "turn-end"
+      ? `■ turn-end — outcome=${esc(String(ev.outcome ?? "?"))} • ${ev.rounds} rounds • ${ev.tools} tools • ${Math.round((ev.wallMs || 0) / 1000)}s`
+      : `■ turn start — ${esc(String(ev.task || "").slice(0, 90))}`;
+    row.innerHTML = head + `<span class="rp-msg mono">${d}</span>`;
+    return row;
+  }
+  const kind = ev.type === "tool-error" || ev.type === "fatal" ? " bad" : ev.type === "warn" ? " warn" : ev.type === "done" ? " done" : "";
+  row.className = "rp-row" + kind;
+  let msg = "";
+  if (ev.type === "tool-start") msg = `${ev.name} ${typeof ev.args === "string" ? ev.args : JSON.stringify(ev.args ?? {})}`;
+  else if (ev.type === "tool-status") msg = ev.msg || "";
+  else if (ev.type === "tool-error") msg = ev.error || "";
+  else if (ev.type === "tool-done") msg = `done${ev.meta ? " — " + JSON.stringify(ev.meta).slice(0, 80) : ""}`;
+  else if (ev.type === "round-start") msg = "round";
+  else if (ev.type === "warn") msg = ev.msg || "";
+  else if (ev.type === "fatal") msg = ev.error || "";
+  else if (ev.type === "done") msg = `outcome=${ev.outcome ?? "?"}${ev.stopped ? " (stopped)" : ""}`;
+  else if (ev.type === "usage") msg = `req=${ev.requests} in=${ev.tokensIn} out=${ev.tokensOut}`;
+  else if (ev.type === "steer") msg = ev.text || "";
+  else if (ev.type === "approval-request") msg = `${ev.kind} ${ev.summary || ""}`;
+  else msg = JSON.stringify(ev).slice(0, 120);
+  row.innerHTML = head + `<span class="rp-ic">${RP_ICONS[ev.type] || "•"}</span><span class="rp-msg mono">${esc(String(msg)).slice(0, 300)}</span>`;
+  return row;
+}
+
+function rpShow(i) {
+  if (!RP.events.length) return;
+  RP.idx = Math.max(0, Math.min(i, RP.events.length - 1));
+  RP.rows.forEach((r, k) => r.classList.toggle("rp-hidden", k > RP.idx));
+  $("rp-scrub").value = String(RP.idx);
+  $("rp-pos").textContent = `${RP.idx + 1}/${RP.events.length}`;
+  const last = RP.rows[RP.idx];
+  if (last) last.scrollIntoView({ block: "nearest" });
+}
+
+// Playback pacing: 1× follows real event gaps (capped 1.6s so silent minutes
+// don't stall the show), 8× compresses them, MAX reveals everything at once.
+function rpGapMs(i) {
+  const speed = $("rp-speed").value;
+  if (speed === "max") return 0;
+  const a = RP.events[i]?.ts ?? 0;
+  const b = RP.events[i + 1]?.ts ?? a;
+  return Math.min(Math.max(b - a, 120), 1600) / (speed === "8" ? 8 : 1);
+}
+
+function rpPlay() {
+  if (RP.playing || !RP.events.length) return;
+  RP.playing = true;
+  $("rp-play").textContent = "⏸";
+  const step = () => {
+    if (!RP.playing || RP.idx >= RP.events.length - 1) { rpPause(); return; }
+    const delay = rpGapMs(RP.idx);
+    RP.timer = setTimeout(() => { rpShow(RP.idx + 1); step(); }, delay);
+  };
+  step();
+}
+
+function rpPause() {
+  RP.playing = false;
+  clearTimeout(RP.timer);
+  const btn = $("rp-play");
+  if (btn) btn.textContent = "▶";
+}
+
+(function bindReplay() {
+  $("btn-close-replay").onclick = () => { rpPause(); $("replay-overlay").classList.add("hidden"); };
+  $("rp-play").onclick = () => (RP.playing ? rpPause() : rpPlay());
+  $("rp-back").onclick = () => { rpPause(); rpShow(RP.idx - 1); };
+  $("rp-fwd").onclick = () => { rpPause(); rpShow(RP.idx + 1); };
+  $("rp-scrub").oninput = (e) => { rpPause(); rpShow(Number(e.target.value)); };
+})();
+
+/* ─── UX 1.0 — toasts + styled confirm ──────────────────────────────── */
+function toast(msg, kind = "info", ms = 4500) {
+  let root = document.getElementById("toast-root");
+  if (!root) { root = document.createElement("div"); root.id = "toast-root"; document.body.appendChild(root); }
+  const t = document.createElement("div");
+  t.className = "toast " + kind;
+  t.innerHTML = `<span>${esc(msg)}</span><button class="t-close">✕</button>`;
+  t.querySelector(".t-close").onclick = () => t.remove();
+  root.appendChild(t);
+  if (ms) setTimeout(() => t.remove(), ms);
+  return t;
+}
+function confirmDialog(msgKey) {
+  return new Promise((resolve) => {
+    const ov = $("confirm-overlay");
+    $("confirm-msg").textContent = I18N[S.lang][msgKey] || msgKey;
+    ov.classList.remove("hidden");
+    trapFocusOn(ov);
+    const done = (v) => { ov.classList.add("hidden"); $("confirm-yes").onclick = null; $("confirm-no").onclick = null; restoreFocus(); resolve(v); };
+    $("confirm-yes").onclick = () => done(true);
+    $("confirm-no").onclick = () => done(false);
+  });
+}
+
+/* ─── UX 1.0 — connection banner ────────────────────────────────────── */
+function showConnBanner(show, msg) {
+  const b = $("conn-banner");
+  if (!b) return;
+  b.classList.toggle("hidden", !show);
+  if (msg) $("conn-banner-msg").textContent = msg;
+}
+
+/* ─── UX 1.0 — a11y: focus management for modals ────────────────────── */
+let lastFocused = null;
+function trapFocusOn(overlay) {
+  lastFocused = document.activeElement;
+  const first = overlay.querySelector("button, input, select, [tabindex]");
+  if (first) first.focus();
+}
+function restoreFocus() { if (lastFocused) { try { lastFocused.focus(); } catch {} lastFocused = null; } }
+
+/* ─── UX 1.0 — chrome: titlebar, sidebar collapse, shortcuts ────────── */
+(function bindChrome() {
+  $("btn-conn-retry").onclick = () => recheckConnection();
+  const winApi = window.canagent?.win;
+  if (!winApi) {
+    document.body.classList.add("no-chrome"); // browser mode — no window to control
+  } else {
+    $("win-min").onclick = () => winApi.minimize();
+    $("win-max").onclick = () => winApi.toggleMaximize();
+    $("win-close").onclick = () => winApi.close();
+    try {
+      winApi.isMaximized?.().then((max) => $("win-max").classList.toggle("active", !!max));
+      winApi.onMaximizeChange?.((max) => $("win-max").classList.toggle("active", !!max));
+    } catch { /* optional */ }
+  }
+
+  const sb = $("sidebar");
+  const applyCollapsed = (c) => {
+    sb.classList.toggle("collapsed", c);
+    store.set("ca-sidebar-collapsed", c ? "1" : "");
+  };
+  applyCollapsed(store.get("ca-sidebar-collapsed") === "1");
+  $("btn-sidebar-collapse").onclick = () => applyCollapsed(!sb.classList.contains("collapsed"));
+
+  // ONE unified keyboard handler (replaces the two scattered Escape handlers)
+  document.addEventListener("keydown", (e) => {
+    const mod = e.ctrlKey || e.metaKey;
+    if (mod && e.key.toLowerCase() === "n") { e.preventDefault(); $("btn-new-chat").click(); }
+    else if (mod && e.key.toLowerCase() === "b") { e.preventDefault(); $("btn-sidebar-collapse").click(); }
+    else if (mod && e.key === ",") { e.preventDefault(); $("btn-settings").click(); }
+    else if (e.key === "Escape") {
+      if (!$("replay-overlay").classList.contains("hidden")) { rpPause(); $("replay-overlay").classList.add("hidden"); }
+      else if (!$("wfcenter-overlay").classList.contains("hidden")) closeWorkflowCenter();
+      else if (!$("settings-overlay").classList.contains("hidden")) closeSettings();
+    }
+  });
+})();

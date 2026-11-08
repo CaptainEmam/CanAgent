@@ -1,0 +1,8 @@
+{
+  "name": "canagent-mcp-dev",
+  "version": "0.1.0",
+  "description": "Develop MCP servers and plugin tools for CanAgent: the host protocol, manifest schema, tool registration and safety rules, with zero-dependency starter templates that run on Node built-ins.",
+  "author": { "name": "CanAgent" },
+  "license": "Proprietary — © 2026 CanAgent, all rights reserved",
+  "keywords": ["canagent", "mcp", "plugins", "tools"]
+}

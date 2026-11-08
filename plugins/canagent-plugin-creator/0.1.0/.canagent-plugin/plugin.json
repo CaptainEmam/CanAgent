@@ -1,0 +1,11 @@
+{
+  "name": "canagent-plugin-creator",
+  "version": "0.1.0",
+  "description": "Scaffold complete CanAgent plugins — manifest, skills, commands and local marketplace placement — with a discovery test before done",
+  "author": {
+    "name": "CanAgent"
+  },
+  "license": "Proprietary — © 2026 CanAgent, all rights reserved",
+  "keywords": ["canagent", "plugins", "scaffold"],
+  "skills": "skills"
+}

@@ -1,0 +1,9 @@
+{
+  "name": "canagent-guide",
+  "version": "0.1.0",
+  "description": "Self-guide for CanAgent: full configuration reference, provider hookup (any OpenAI-compatible API), authoring skills/commands/plugins, and diagnosing connection/key/skill/plugin problems.",
+  "author": { "name": "CanAgent" },
+  "license": "Proprietary — © 2026 CanAgent, all rights reserved",
+  "keywords": ["canagent", "guide", "config", "diagnostics"],
+  "skills": "skills"
+}

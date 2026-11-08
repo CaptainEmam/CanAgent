@@ -1,0 +1,275 @@
+import fs from "node:fs";
+import path from "node:path";
+
+export interface Permissions {
+  /** "ask" = prompt in the TUI, "allow" = auto-approve, "deny" = block */
+  bash: "ask" | "allow" | "deny";
+  write: "ask" | "allow" | "deny";
+  edit: "ask" | "allow" | "deny";
+  /** native browser plugin — mutating actions (click/type/key/scroll) */
+  browser?: "ask" | "allow" | "deny";
+  /** native desktop plugin — mutating actions (click/type/key/scroll) */
+  computer?: "ask" | "allow" | "deny";
+  /** dynamic workflows — create/amend/fill START or REWRITE a run: the script
+   *  gets a formal confirmation window (default "ask"). wait/get/list/eval are
+   *  read-only and never gated. */
+  workflow?: "ask" | "allow" | "deny";
+}
+
+/** ROADMAP C5 / plugins — external plugin + skill loading.
+ *  enabled=false keeps local skills working but loads no plugins.
+ *  allow SEMANTICS: PRESENT array = the absolute list (even [] = none —
+ *  this is what the settings panel writes per-checkbox); absent = all. */
+export interface PluginsConfig {
+  enabled?: boolean;
+  /** Explicit plugin names; undefined = every discoverable + the native ones. */
+  allow?: string[];
+  /** Cap (chars) for a skill body returned by the `skill` tool. */
+  skillMaxChars?: number;
+  /** Headless-first: the managed browser runs INVISIBLE and its ONLY UI is
+   *  the interactive Browser side panel (no external window). Set false to
+   *  also pop a real browser window. */
+  browserHeadless?: boolean;
+}
+
+export interface AgentConfig {
+  /** Wire protocol for tool calls — FINAL CONTRACT (ROADMAP 1.8):
+   *  harmony-family models (gpt-oss) run the NATIVE tool_calls wire by
+   *  default; "nativeTools": false opts them into the legacy <mtool> text
+   *  protocol (kept as the test surface). Non-harmony models (gemma/qwen)
+   *  ALWAYS run the text protocol — "nativeTools": true on them is IGNORED
+   *  with a warning (law 3: one architecture per model family). */
+  nativeTools?: boolean;
+  /** Per-round generation ceiling for NATIVE-tools requests. MUST stay well
+   *  below the serving --contextsize: proven live (KoboldCpp, ctx 16384) that
+   *  a 32768 request triggers "max_length near max_context_length" — the
+   *  server truncates the PROMPT and burns whole 13108-token rounds of pure
+   *  analysis before stopping. 8192 fits a 16k context with prompt headroom */
+  nativeMaxTokens?: number;
+  /** Sampling overrides sent on EVERY chat request. Only included in the wire
+   *  payload when set — unset fields let the backend use its own defaults
+   *  (KoboldCpp applies whatever its UI sampler section has). temperature
+   *  defaults to 0.2 (coding wants low variance). repeatPenalty maps to the
+   *  Kobold alias "rep_pen". */
+  temperature?: number;
+  topP?: number;
+  topK?: number;
+  /** gpt-oss reasoning effort (low/medium/high) sent as reasoning_effort on harmony
+   *  models. DEFAULT "medium": balanced planning — "low" thinks too shallowly (panic
+   *  refusals on big tasks), "high" burned 708s/round (live 30/10). */
+  reasoningEffort?: "low" | "medium" | "high";
+  /** REASONING CONTROLLER (model-agnostic) — off/low/medium/high mapped
+   *  per-backend in the wire builder: reasoning_effort standard field
+   *  (self-heals off if a backend rejects it), vLLM chat_template_kwargs,
+   *  and model soft-switches (qwen → /no_think) prompt-side. Falls back to
+   *  the legacy reasoningEffort when absent. */
+  reasoning?: { level?: "off" | "low" | "medium" | "high" };
+  minP?: number;
+  repeatPenalty?: number;
+  frequencyPenalty?: number;
+  presencePenalty?: number;
+  /** ROADMAP 0.3: HTTP retries on transient failures (429/5xx/network).
+   *  attempts = EXTRA attempts after the first (default 2 → 3 total),
+   *  baseMs = exponential backoff base with full jitter (default 800ms). */
+  retryAttempts?: number;
+  retryBaseMs?: number;
+  model: string;
+  baseURL: string;
+  apiKey: string;
+  maxIterations: number;
+  requestTimeoutMs: number;
+  maxTokens: number | null;
+  contextCharLimit: number;
+  permissions: Permissions;
+  autoSession: boolean;
+  /** Persisted workspace folder chosen in the desktop app ("" = not chosen yet). */
+  workspace: string;
+}
+
+/** BROWSER ENGINE SETTINGS (browser upgrade request 2026-11-04):
+ *  engine "stealth" (default) = CanAgent's own Playwright-Chromium with the
+ *  stealth layer; engine "cdp" = attach to the USER'S running Chrome at
+ *  cdpEndpoint (their cookies + login sessions — never closed by CanAgent). */
+export interface BrowserConfig {
+  engine?: "stealth" | "cdp";
+  /** Headless window (side panel is the only UI). false = also show the window. */
+  headless?: boolean;
+  cdpEndpoint?: string;
+}
+
+export interface Config {
+  /** Wire protocol — see AgentConfig.nativeTools. DEFAULT = text protocol. */
+  nativeTools?: boolean;
+  /** Browser engine settings — see BrowserConfig. */
+  browser?: BrowserConfig;
+  /** Per-round generation ceiling for NATIVE-tools requests. See AgentConfig. */
+  nativeMaxTokens?: number;
+  /** Sampling overrides — see AgentConfig for wire semantics. */
+  temperature?: number;
+  topP?: number;
+  topK?: number;
+  /** gpt-oss reasoning effort (low/medium/high) sent as reasoning_effort on harmony
+   *  models. DEFAULT "low": agent rounds must ACT in seconds, not think 10+
+   *  minutes per round (live 30/10: 708s thinking rounds). */
+  reasoningEffort?: "low" | "medium" | "high";
+  /** REASONING CONTROLLER (model-agnostic) — off/low/medium/high mapped
+   *  per-backend in the wire builder. Falls back to legacy reasoningEffort. */
+  reasoning?: { level?: "off" | "low" | "medium" | "high" };
+  minP?: number;
+  repeatPenalty?: number;
+  frequencyPenalty?: number;
+  presencePenalty?: number;
+  /** ROADMAP 0.3 — see AgentConfig.retryAttempts. */
+  retryAttempts?: number;
+  retryBaseMs?: number;
+  /** ROADMAP 2.4 — opt-in cloud rescue for dead rounds (advice-mode). OFF by
+   *  default; every field required before it ever fires. Local-first product. */
+  fallback?: { enabled?: boolean; baseURL?: string; apiKey?: string; model?: string };
+  /** External plugins + skills (see PluginsConfig). Deep-merged like fallback. */
+  plugins?: PluginsConfig;
+  /** ROADMAP 2.2 — record every chat turn (tools/warns/outcome/usage) as an
+   *  append-only JSONL under .sessions/.telemetry/. Local-only data. */
+  telemetry?: boolean;
+  model: string;
+  baseURL: string;
+  apiKey: string;
+  maxIterations: number;
+  requestTimeoutMs: number;
+  maxTokens: number | null;
+  contextCharLimit: number;
+  permissions: Permissions;
+  autoSession: boolean;
+  /** Persisted workspace folder chosen in the desktop app ("" = not chosen yet). */
+  workspace: string;
+  /** Persisted UI display language ("ar" | "en"). */
+  lang?: "ar" | "en";
+  /** Persisted UI theme ("dark" | "light"). */
+  theme?: "dark" | "light";
+}
+
+const DEFAULTS: Config = {
+  temperature: 0.2,
+  reasoningEffort: "medium" as const,
+  reasoning: { level: "medium" as const },
+  model: "qwen2.5-coder:7b",
+  baseURL: "http://localhost:1234/v1",
+  apiKey: "",
+  maxIterations: 30,
+  requestTimeoutMs: 300_000,
+  maxTokens: null,
+  contextCharLimit: 200_000,
+  permissions: {
+    bash: "ask",
+    write: "allow",
+    edit: "allow",
+    // the MANAGED browser is a CanAgent-dedicated Chromium profile — its
+    // clicks/typing act inside that sandbox only (like bash-allow above),
+    // and per-action prompts made real browsing unusable (15 approvals for
+    // one search, live). computer stays "ask": it drives the REAL desktop.
+    browser: "allow",
+    computer: "ask",
+    // dynamic workflows: starting/rewriting a run shows the script in the
+    // approval window first (the formal confirmation the runs center rides on)
+    workflow: "ask",
+  },
+  autoSession: true,
+  telemetry: true,
+  workspace: "",
+  lang: "ar",
+  theme: "dark",
+  // default factory gate stays conservative; the settings panel (per-plugin
+  // checkboxes) rewrites plugins.allow as the full explicit checked list.
+  // browserHeadless: the embedded side panel IS the browser UI — no
+  // external window pops up (the user asked for embedded-only).
+  plugins: { enabled: true, allow: ["documents"], skillMaxChars: 12_000, browserHeadless: true },
+  // stealth Playwright-Chromium, headless (the side panel is the UI) — the
+  // CDP connect mode (engine:"cdp") rides the user's own Chrome on demand.
+  browser: { engine: "stealth", headless: true, cdpEndpoint: "http://localhost:9222" },
+};
+
+/** Where the config file lives (next to package.json, not dist). */
+function projectRoot(): string {
+  // dist/config.js -> project root is two levels up
+  let dir = __dirname;
+  if (path.basename(dir) === "dist") dir = path.dirname(dir);
+  else if (dir.includes(`${path.sep}dist${path.sep}`)) {
+    dir = dir.slice(0, dir.indexOf(`${path.sep}dist${path.sep}`));
+  }
+  return dir;
+}
+
+export function configPath(): string {
+  return path.join(projectRoot(), "canagent.config.json");
+}
+
+export function loadConfig(): Config {
+  const file = configPath();
+  let raw: Partial<Config> = {};
+  try {
+    raw = JSON.parse(fs.readFileSync(file, "utf8"));
+  } catch (e) {
+    // DEEP AUDIT P2-4: a JSON typo used to fall through SILENTLY — the agent
+    // booted on pure defaults (localhost:1234 / qwen2.5-coder) and the user
+    // only saw "cannot reach". Make the failure loud.
+    console.error(
+      `[config] FAILED to parse ${file}: ${e instanceof Error ? e.message : String(e)} — ` +
+        "running on DEFAULTS until the JSON is fixed.",
+    );
+  }
+  // DEEP AUDIT P2-4: hand-edited numeric fields as strings ("4096") were
+  // serialized verbatim into the wire body. Coerce the known numerics.
+  for (const k of ["maxTokens", "nativeMaxTokens", "maxIterations", "requestTimeoutMs", "contextCharLimit"] as const) {
+    const v = (raw as Record<string, unknown>)[k];
+    if (typeof v === "string" && v.trim() !== "" && Number.isFinite(Number(v))) {
+      (raw as Record<string, unknown>)[k] = Number(v);
+    }
+  }
+
+  const cfg: Config = {
+    ...DEFAULTS,
+    ...raw,
+    permissions: { ...DEFAULTS.permissions, ...(raw.permissions ?? {}) },
+    // deep-merge the nested opt-in fallback so a partial user object survives
+    fallback: { ...(raw.fallback ?? {}) },
+    // REASONING CONTROLLER — deep-merged like fallback
+    reasoning: { ...(DEFAULTS.reasoning ?? {}), ...(raw.reasoning ?? {}) },
+    // deep-merge the plugin/skill config the same way
+    plugins: { ...(DEFAULTS.plugins ?? {}), ...(raw.plugins ?? {}) },
+    // deep-merge the browser engine config the same way
+    browser: { ...(DEFAULTS.browser ?? {}), ...(raw.browser ?? {}) },
+  };
+
+  // Environment overrides (handy when pointing at a cloud API without editing the file)
+  if (process.env.AGENT_BASE_URL) cfg.baseURL = process.env.AGENT_BASE_URL;
+  if (process.env.AGENT_API_KEY) cfg.apiKey = process.env.AGENT_API_KEY;
+  if (process.env.AGENT_MODEL) cfg.model = process.env.AGENT_MODEL;
+
+  // Normalize baseURL (no trailing slash)
+  cfg.baseURL = cfg.baseURL.replace(/\/+$/, "");
+  return cfg;
+}
+
+export function saveConfigPartial(patch: Partial<Config>): void {
+  const file = configPath();
+  let current: Record<string, unknown> = {};
+  if (fs.existsSync(file)) {
+    try {
+      const parsed = JSON.parse(fs.readFileSync(file, "utf8"));
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        current = parsed as Record<string, unknown>;
+      }
+    } catch {
+      // Do NOT overwrite an existing config file with `{}` on a transient read/parse failure
+      return;
+    }
+  }
+  const body = JSON.stringify({ ...current, ...patch }, null, 2) + "\n";
+  const tmp = `${file}.${process.pid}.${Date.now()}.tmp`;
+  try {
+    fs.writeFileSync(tmp, body, "utf8");
+    fs.renameSync(tmp, file);
+  } catch {
+    try { if (fs.existsSync(tmp)) fs.unlinkSync(tmp); } catch { /* ignore */ }
+    fs.writeFileSync(file, body, "utf8");
+  }
+}

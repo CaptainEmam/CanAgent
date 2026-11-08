@@ -1,0 +1,8 @@
+{
+  "name": "canagent-spreadsheets",
+  "version": "0.1.0",
+  "description": "Spreadsheet workbench — read, author and edit xlsx/csv with formulas and charts, with formula-recalculation and data-integrity checks",
+  "author": { "name": "CanAgent" },
+  "license": "Proprietary — © 2026 CanAgent, all rights reserved",
+  "keywords": ["canagent", "xlsx", "csv", "spreadsheets"]
+}

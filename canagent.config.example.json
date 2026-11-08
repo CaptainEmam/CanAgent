@@ -1,0 +1,59 @@
+{
+  "//": "Copy this file to canagent.config.json and edit. Works with ANY OpenAI-compatible API.",
+
+  "// --- examples baseURL ------------------------------------------------",
+  "// LM Studio   : http://localhost:1234/v1",
+  "// Ollama      : http://localhost:11434/v1",
+  "// vLLM        : http://localhost:8000/v1",
+  "// OpenAI      : https://api.openai.com/v1        (apiKey required)",
+  "// OpenRouter  : https://openrouter.ai/api/v1     (apiKey required)",
+  "// Groq        : https://api.groq.com/openai/v1   (apiKey required)",
+  "// DeepSeek    : https://api.deepseek.com/v1      (apiKey required)",
+
+  "model": "qwen2.5-coder:7b",
+  "baseURL": "http://localhost:1234/v1",
+  "apiKey": "PUT_KEY_HERE_IF_CLOUD",
+
+  "maxIterations": 30,
+  "requestTimeoutMs": 300000,
+  "maxTokens": null,
+  "contextCharLimit": 200000,
+
+  "// --- sampling (OPTIONAL) ---------------------------------------------",
+  "// Sent on every request ONLY when set here; unset fields fall back to the",
+  "// backend's own sampler settings (KoboldCpp: whatever its UI holds).",
+  "// temperature defaults to 0.2 (low variance for coding).",
+  "// repeatPenalty maps to the Kobold alias \"rep_pen\".",
+  "// \"temperature\": 0.2,",
+  "// \"topP\": 0.95,",
+  "// \"topK\": 60,",
+  "// \"minP\": 0.05,",
+  "// \"repeatPenalty\": 1.1,",
+  "// \"frequencyPenalty\": 0.0,",
+  "// \"presencePenalty\": 0.0,",
+
+  "// --- permissions ------------------------------------------------------",
+  "// bash  = running shell commands      | write = creating full files",
+  "// edit  = find/replace inside files  | allow = auto-approve, ask = prompt, deny = block",
+  "permissions": {
+    "bash": "ask",
+    "write": "allow",
+    "edit": "allow"
+  },
+
+  "autoSession": true,
+
+  "// --- plugins ---------------------------------------------------------",
+  "// External plugin loading (ZCode-cache layout under plugins/<name>/<ver>).",
+  "// enabled=false keeps LOCAL skills + the skill tool, loads no MCP servers.",
+  "// allow SEMANTICS: PRESENT array = the absolute checked list (even [] =",
+  "// NOTHING loads — this is what the settings panel writes per-checkbox);",
+  "// omit the key entirely = every discoverable plugin + the native ones.",
+  "// The Settings → Plugins panel writes this list for you, one checkbox per",
+  "// plugin (documents/pdf/browser/computer/…).",
+  "plugins": {
+    "enabled": true,
+    "allow": ["documents", "pdf", "browser", "computer"],
+    "skillMaxChars": 12000
+  }
+}

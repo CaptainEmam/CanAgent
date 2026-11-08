@@ -1,0 +1,674 @@
+/* ── A1 — Guard extraction (Pipeline architecture — AUDIT A1) ──────────
+ * Every guard becomes a self-contained unit with its own state and tests,
+ * wired into run() as a pure transition instead of loose counters tangled
+ * into one god-function. New guards go HERE — never back into run().
+ *
+ * First extraction (live-proven, moved VERBATIM from run()): the bash
+ * command-loop guard. */
+export interface GuardVerdict {
+  /** end the turn (repeat cap reached) */
+  block: boolean;
+  /** feedback message to push as a user-role harness notice (or null) */
+  inject: string | null;
+  /** ui warning line (or null) */
+  warn: string | null;
+}
+
+const NO_VERDICT: GuardVerdict = { block: false, inject: null, warn: null };
+
+/** First-error excerpt for guard feedback (moved verbatim from agent.ts). */
+export function firstErrorExcerpt(output: string): string {
+  const lines = (output || "").split("\n");
+  let start = lines.findIndex((l) => /Traceback|assert|FAILED|Error|error|Exception/i.test(l));
+  if (start < 0) start = 0;
+  return lines.slice(start, start + 6).join("\n").trim().slice(0, 700) || "(no output captured)";
+}
+
+/** COMMAND-LOOP GUARD (live-proven): the same bash command failing with the
+ *  SAME error signature twice injects the real error as feedback ("fix THIS,
+ *  stop guessing"); 4 identical failures block the turn. A success clears
+ *  the streak; run() also resets it after a round that touched code. */
+export class CommandLoopGuard {
+  private lastCmd = "";
+  private lastSig = "";
+  private streak = 0;
+
+  reset(): void {
+    this.lastCmd = "";
+    this.lastSig = "";
+    this.streak = 0;
+  }
+
+  get count(): number {
+    return this.streak;
+  }
+
+  /** The command currently being tracked (for pre-execution blocks). */
+  get lastCommand(): string {
+    return this.lastCmd;
+  }
+
+  /** Transition for ONE executed bash call. `output` is the tool result. */
+  observe(cmd: string, output: string): GuardVerdict {
+    const trimmed = String(cmd || "").trim();
+    const isSuccess = output.includes("exit code: 0 (success)");
+    if (isSuccess) {
+      this.reset();
+      return { ...NO_VERDICT };
+    }
+    const codeMatch = output.match(/exit code: (\d+|[?])/);
+    const errMatch = output.match(/ERROR:[^\n]+/)?.[0];
+    const sig = codeMatch ? `code:${codeMatch[1]}` : (errMatch || output.slice(0, 100)).trim();
+
+    if (trimmed && trimmed === this.lastCmd && sig === this.lastSig) {
+      this.streak++;
+    } else {
+      this.lastCmd = trimmed;
+      this.lastSig = sig;
+      this.streak = 1;
+    }
+
+    if (this.streak >= 4) {
+      return {
+        block: true,
+        inject: null,
+        warn: "⚠ [command loop] same failed command repeated 4× — stopped",
+      };
+    }
+    if (this.streak >= 2) {
+      return {
+        block: false,
+        inject:
+          "[system harness notice: automated guard, NOT user text] [command loop detected] Running the exact same failed command is forbidden. " +
+          "THE REAL FAILURE from your last run (stop guessing — fix THIS):\n" +
+          firstErrorExcerpt(output) +
+          "\nFix THIS error now: use read on the exact file/line the error names, then edit with text copied EXACTLY from the read output (never invent oldString). " +
+          "If a module/dependency is missing, install it with pip first, then run the tests again.",
+        warn: "⚠ [command loop] same failed bash command ×2 — real-error feedback sent",
+      };
+    }
+    return { ...NO_VERDICT };
+  }
+}
+
+/** HANG GUARD (live 01/11 19:33: EVERY bash command hung to its timeout —
+ *  the model read the ambiguous `signal SIGTERM` as an environment failure,
+ *  tried wild python workarounds and burned the session). The bash tool now
+ *  reports the kill cause honestly (`killed: TOOL TIMEOUT`), and THIS guard
+ *  turns the pattern into fast, honest handling:
+ *  1st hang → 30s fast-fail budget for the next attempts (diagnose in
+ *             seconds, not 2min per probe)
+ *  2nd hang → diagnosis injected: the SHELL is stuck, not the code — do not
+ *             retry bash; continue with non-shell work or state it plainly
+ *  3rd hang → the turn ends with outcome=environment-stalled (never a fake
+ *             "completed" after a dead-shell spiral) */
+export interface HangVerdict {
+  /** end the turn with outcome=environment-stalled */
+  stall: boolean;
+  /** feedback message to push as a user-role harness notice (or null) */
+  inject: string | null;
+  /** ui warning line (or null) */
+  warn: string | null;
+  /** cap for the NEXT bash attempts while a hang is suspected */
+  slowTimeoutMs: number | null;
+}
+
+const NO_HANG: HangVerdict = { stall: false, inject: null, warn: null, slowTimeoutMs: null };
+export const HANG_FAST_FAIL_MS = 30_000;
+
+export class HangGuard {
+  private streak = 0;
+
+  reset(): void {
+    this.streak = 0;
+  }
+
+  get count(): number {
+    return this.streak;
+  }
+
+  /** True while ANY hang was seen this turn — bash attempts run fast-fail. */
+  get suspected(): boolean {
+    return this.streak >= 1;
+  }
+
+  /** Transition for ONE bash tool result. Anything but a TOOL-TIMEOUT kill
+   *  (success, normal failure, user stop, external kill) resets the streak. */
+  observe(output: string): HangVerdict {
+    const timedOut = /killed: TOOL TIMEOUT/.test(output);
+    if (!timedOut) {
+      this.reset();
+      return { ...NO_HANG };
+    }
+    this.streak++;
+    if (this.streak === 1) {
+      return {
+        ...NO_HANG,
+        warn: "⚠ [hang watch] command hung to timeout — next attempts capped at 30s fast-fail",
+        slowTimeoutMs: HANG_FAST_FAIL_MS,
+      };
+    }
+    if (this.streak === 2) {
+      return {
+        stall: false,
+        warn: "⚠ [hang watch] 2nd consecutive hang — shell environment looks stuck",
+        inject:
+          "[system harness notice: automated guard, NOT user text] [environment hang] TWO consecutive commands hung until timeout. " +
+          "The SHELL environment itself is stuck (system, antivirus or pipe issue) — this is NOT your code's fault, and re-running bash will NOT fix it. " +
+          "If remaining work needs no shell (read/write/edit), continue with it. Otherwise state plainly that the shell environment is blocked and stop attempting commands.",
+        slowTimeoutMs: HANG_FAST_FAIL_MS,
+      };
+    }
+    return {
+      stall: true,
+      warn: "⚠ [hang watch] 3 commands hung consecutively — turn ended honestly",
+      inject: null,
+      slowTimeoutMs: HANG_FAST_FAIL_MS,
+    };
+  }
+}
+
+/* ── A1-3 — RoundFailureGuard (extracted VERBATIM from run()) ───────────
+ * Two round-level pattern guards that shared one observation point:
+ * - PERSISTENT: every output of the round failed, round after round (the
+ *   args change every round so identical-call guards stay silent — real
+ *   case: 45+ blind-fix rounds on one error). Feedback at 6 (once), stop 12.
+ * - REPEAT: the IDENTICAL round signature (name+args of every call) failing
+ *   again. Feedback at 2, stop 4.
+ * Events preserve the original emission order (inject then warn per hit). */
+export const REPEAT_FEEDBACK =
+  "STOP: you have now issued the SAME tool call(s) AGAIN and they failed AGAIN.\n" +
+  "Identical repetition can never succeed. Change strategy NOW:\n" +
+  "- oldString not found / identical → read the exact region of the file first, then make the change much SMALLER (a few lines).\n" +
+  "- JSON CUT OFF → split the content over several edit/write calls instead of one giant call.\n" +
+  "- command failed → fix the syntax for the platform (Windows = cmd.exe) or run a simpler diagnostic first and read its FULL output.\n" +
+  "Never repeat your previous call verbatim.";
+
+export const PERSISTENT_FAILURE_FEEDBACK =
+  "STOP EDITING. You have now failed MANY consecutive rounds on the same error — your hypothesis loop is not working.\n" +
+  "Diagnose FIRST with ONE command that prints the FULL untruncated error:\n" +
+  "- Import/Startup errors (FastAPI/Pydantic/SQLAlchemy): run the module import DIRECTLY — bash: python -c \"import app.main\" (or the exact failing module from the traceback). The output is small and NEVER truncated: it names the exact file, line and field.\n" +
+  "- Test runs: pytest -x --tb=long -q and read the FIRST traceback frames completely.\n" +
+  "Then state the exact failing file:line:symbol in one line, and make ONE targeted edit on THAT spot. Do not touch any other file until the diagnostic proves what is wrong.";
+
+export interface GuardEvent {
+  type: "inject" | "warn";
+  text: string;
+}
+
+export interface RoundFailureVerdict {
+  /** end the turn (a cap was reached) */
+  stop: boolean;
+  events: GuardEvent[];
+}
+
+export class RoundFailureGuard {
+  private failStreak = 0;
+  private repeatFails = 0;
+  private lastSig = "";
+  /** streak value at the last PERSISTENT fire — re-arms every 4 more rounds
+   *  instead of the old one-shot (the model ignored the first feedback in a
+   *  12-round red loop; the message must come back periodically). */
+  private lastPersistentAt = 0;
+
+  reset(): void {
+    this.failStreak = 0;
+    this.repeatFails = 0;
+    this.lastSig = "";
+    this.lastPersistentAt = 0;
+  }
+
+  /** Transition for ONE finished round. `sig` = the round's call signature
+   *  (name+args joined), `allFailed` = every output of the round failed,
+   *  `verified` = the round contained a PASSING verification-class command.
+   *  SESSION RCA 06/11: a mixed round (edit "succeeds" + red pytest) used to
+   *  RESET the streak, so a whole red-test loop never reached the threshold.
+   *  New semantics: verified → reset; allFailed → ++; mixed → HOLD. */
+  observe(sig: string, allFailed: boolean, verified = false): RoundFailureVerdict {
+    const events: GuardEvent[] = [];
+    if (verified && !allFailed) {
+      this.reset();
+      return { stop: false, events };
+    }
+    if (allFailed) this.failStreak++;
+    // mixed round (neither verified nor allFailed): HOLD — no increment, no
+    // reset (edits "succeeding" is not progress while the suite stays red).
+    if (this.failStreak >= 12) {
+      events.push({ type: "warn", text: "⚠ 12 consecutive all-failing rounds — stopped." });
+      return { stop: true, events };
+    }
+    if (this.failStreak >= 6 && this.failStreak - this.lastPersistentAt >= 4) {
+      this.lastPersistentAt = this.failStreak;
+      events.push({ type: "inject", text: PERSISTENT_FAILURE_FEEDBACK });
+      events.push({ type: "warn", text: "⚠ " + this.failStreak + " consecutive failing rounds — diagnostic-first feedback sent" });
+    }
+    if (sig && sig === this.lastSig && allFailed) this.repeatFails++;
+    else this.repeatFails = 0;
+    this.lastSig = sig;
+    if (this.repeatFails >= 4) {
+      events.push({ type: "warn", text: "⚠ identical failing step repeated 4× — stopped." });
+      return { stop: true, events };
+    }
+    if (this.repeatFails >= 2) {
+      events.push({ type: "inject", text: REPEAT_FEEDBACK });
+      events.push({ type: "warn", text: "⚠ same failing step repeated — strategy-change feedback sent" });
+    }
+    return { stop: false, events };
+  }
+}
+
+/* ── A1-2 — ChurnBreaker (extracted VERBATIM from run()) ────────────────
+ * EDIT-CHURN circuit breaker: N consecutive rounds editing the SAME file
+ * with every run failing and no passing bash in between = blind fixing.
+ * 3 hits → CHURN_PAUSE protocol note (once per file); 6 hits → strategy
+ * redirect (supervisor mode: inject + continue) or an honest stop. */
+export interface ChurnVerdict {
+  /** file whose edit rounds just hit the 3× pause (push CHURN_PAUSE once) */
+  pauseNoteFile: string | null;
+  /** file whose edit rounds hit 6× (run() chooses: supervisor → inject +
+   *  continue; otherwise → honest stop). The ui warn is mode-dependent —
+   *  run() emits the right sentence per branch. */
+  redirectFile: string | null;
+  /** SESSION RCA 06/11: the ImportError hopped across 8 files, defeating the
+   *  same-file tracker entirely. anyStreak counts edit rounds WITHOUT a
+   *  passing verification REGARDLESS of file; 5 → cross-file redirect. */
+  crossFileRedirect: boolean;
+  events: GuardEvent[];
+}
+
+const NO_CHURN: ChurnVerdict = { pauseNoteFile: null, redirectFile: null, crossFileRedirect: false, events: [] };
+
+export class ChurnBreaker {
+  private file = "";
+  private streak = 0;
+  private anyStreak = 0;
+  private warned = new Set<string>();
+
+  reset(): void {
+    this.file = "";
+    this.streak = 0;
+    this.anyStreak = 0;
+  }
+
+  get target(): string {
+    return this.file;
+  }
+
+  get count(): number {
+    return this.streak;
+  }
+
+  /** Cross-file edit-churn rounds (no passing verification) so far. */
+  get anyCount(): number {
+    return this.anyStreak;
+  }
+
+  /** Transition for ONE finished round. */
+  observe(bashSucceeded: boolean, touched: string[], isChurnRound: boolean): ChurnVerdict {
+    if (bashSucceeded) {
+      this.reset();
+      return { ...NO_CHURN };
+    }
+    if (touched.length > 0 && isChurnRound) {
+      const sameTarget = touched.every((t) => t === this.file) && this.file !== "";
+      this.file = touched.every((t) => t === touched[0]) ? touched[0] : "";
+      this.streak = sameTarget ? this.streak + 1 : 1;
+      this.anyStreak++;
+    }
+    // clean rounds (reads between edits) HOLD the cross-file counter — only a
+    // passing bash resets it (an unverified read does not undo churn).
+    if (this.anyStreak >= 5) {
+      this.anyStreak = 0;
+      return { ...NO_CHURN, crossFileRedirect: true };
+    }
+    if (this.streak >= 6) {
+      const file = this.file;
+      this.streak = 0;
+      return { ...NO_CHURN, redirectFile: file };
+    }
+    if (this.streak >= 3 && this.file && !this.warned.has(this.file)) {
+      this.warned.add(this.file);
+      return { ...NO_CHURN, pauseNoteFile: this.file };
+    }
+    return { ...NO_CHURN };
+  }
+}
+
+/** CROSS-FILE CHURN feedback: the failure is hopping between files with no
+ *  verification in between — the same whack-a-mole that cost 8 straight
+ *  rounds on one ImportError chain (session 06/11). */
+export const CROSS_FILE_CHURN_FEEDBACK =
+  "PAUSE: you have spent 5+ rounds writing/editing files with NO passing verification in between — and the failure is now hopping BETWEEN files. " +
+  "Writes 'succeeding' is not progress. Run ONE decisive diagnostic NOW with bash (python -m compileall -q <src_dirs>, or the ONE failing test file: python -m pytest tests/test_x.py -x -q), " +
+  "read its FULL output, and fix the ROOT cause it names. Then re-verify before any further edit.";
+
+/* ── A1-4 — DupStreakGuard (extracted VERBATIM from run()) ──────────────
+ * Consecutive messages whose identical calls were BLOCKED (5 → stop). The
+ * feedback FLAVOR depends on why the repeat was churned: a call that
+ * already SUCCEEDED this turn gets the success-variant, otherwise the
+ * fail-variant. run() owns the constants; the guard owns the streak. */
+export interface DupStreakVerdict {
+  /** end the turn (5 consecutive duplicate-call messages) */
+  stop: boolean;
+  /** which feedback flavor to inject this round (null → not a dup round) */
+  flavor: "success" | "fail" | null;
+}
+
+export class DupStreakGuard {
+  private streak = 0;
+
+  reset(): void {
+    this.streak = 0;
+  }
+
+  get count(): number {
+    return this.streak;
+  }
+
+  /** Transition for one assistant message. `alreadySucceeded`: any blocked
+   *  call in the message already ran successfully earlier this turn. */
+  observe(alreadySucceeded: boolean): DupStreakVerdict {
+    this.streak++;
+    if (this.streak >= 5) return { stop: true, flavor: alreadySucceeded ? "success" : "fail" };
+    return { stop: false, flavor: alreadySucceeded ? "success" : "fail" };
+  }
+
+  /** A non-duplicate message resets the streak. */
+  clear(): void {
+    this.streak = 0;
+  }
+}
+
+/* ── A1-5 — MalformedGuard (extracted VERBATIM from run()) ──────────────
+ * TWO malformed sites SHARE one consecutive-streak cap (live: junk rounds
+ * alternating with valid ones defeated streak caps — hence the separate
+ * turn-total cap of 6):
+ * - tel-dump path: a tool attempt leaked into the reasoning channel that
+ *   cannot be lifted → quote the leaked shape back (sample-less nudges
+ *   produced 3 blind bounces live).
+ * - broken-block path: botched <mtool> syntax / rejected blocks → quote the
+ *   model's own bytes; the IDENTICAL body 2+ rounds in a row gets the
+ *   structural feedback (generic "rewrite it" changed nothing live).
+ * run() performs history surgery, cloud rescue, and the honest outcome. */
+const MALFORMED_FEEDBACK =
+  "ERROR: your last output was NOT a valid tool call (malformed protocol).\n" +
+  "Rewrite it now in EXACTLY this format, nothing else:\n" +
+  "<mtool>\n" +
+  '{"name":"tool_name","args":{"param":"value"}}\n' +
+  "</mtool>\n" +
+  "One block per reply, valid JSON on one line, closed with </mtool>. Do not invent other tag names.";
+
+const malformedFeedbackWith = (sample: string): string =>
+  MALFORMED_FEEDBACK +
+  "\n\nWHAT YOU ACTUALLY SENT (broken — do NOT repeat it):\n" +
+  sample.slice(0, 300);
+
+export const STRUCTURAL_EDIT_FEEDBACK =
+  "ERROR: this is the SECOND time you sent the IDENTICAL malformed tool call. Repeating the same bytes can never parse. Fix the STRUCTURE:\n" +
+  '1. Every key must live INSIDE the args braces: {"name":"edit","args":{"path":"file.py","oldString":"...","newString":"..."}} — a key written after a closing brace (like ...},"path":"file.py"}) is INVALID.\n' +
+  '2. Close each JSON string with a PLAIN " — never an escaped closer. Inside text, a literal quote is written with ONE backslash (\") only, never \\\".\n' +
+  "3. Send ONE SMALL call (under ~1500 characters of JSON — the engine-wide ceiling). Giant blocks are where your escaping breaks. Edit the file in several small steps instead.";
+
+export interface MalformedVerdict {
+  /** end the turn (total cap 6, or streak exhausted and rescue declined) */
+  stop: boolean;
+  /** ui warn for the stop (or null) */
+  stopWarn: string | null;
+  /** protocol feedback text to push (generic-with-sample path) */
+  inject: string | null;
+  /** push STRUCTURAL_EDIT_FEEDBACK instead of inject (identical body ≥2) */
+  structural: boolean;
+  /** assistant message to store (harmony junk store, deduped by first 80) */
+  storeJunk: string | null;
+  /** ui warn (or null) */
+  warn: string | null;
+  /** streak exhausted → run() tries cloud rescue; on success rescueRecovered() */
+  rescueRequested: boolean;
+}
+
+const NO_MALFORMED: MalformedVerdict = {
+  stop: false, stopWarn: null, inject: null, structural: false, storeJunk: null, warn: null, rescueRequested: false,
+};
+
+export class MalformedGuard {
+  private streak = 0;
+  private total = 0;
+  private brokenSigStreak = 0;
+  private lastBrokenSig = "";
+  private lastJunkStored = "";
+  private telDumpWarns = 0;
+  private genericWarns = 0;
+
+  /** A valid-protocol round resets the consecutive streak and the identical-
+   *  body tracker (the turn-total cap NEVER resets — junk✓→junk→junk→✓…). */
+  noteValid(): void {
+    this.streak = 0;
+    this.brokenSigStreak = 0;
+  }
+
+  /** Cloud rescue succeeded → a fresh streak for the post-rescue rounds. */
+  rescueRecovered(): void {
+    this.streak = 0;
+  }
+
+  /** Site 1 — unparsable tool attempt inside the reasoning channel. */
+  observeTelDump(reasoningText: string): MalformedVerdict {
+    if (this.streak < 3) {
+      this.streak++;
+      const excerpt = reasoningText.replace(/\s+/g, " ").trim().slice(0, 300);
+      const warn =
+        this.telDumpWarns < 2
+          ? ((this.telDumpWarns++,
+            "⚠ unparsable tool attempt in the reasoning channel — protocol feedback sent. Excerpt: " +
+            JSON.stringify(reasoningText.replace(/\s+/g, " ").trim().slice(0, 140))))
+          : null;
+      return { ...NO_MALFORMED, inject: malformedFeedbackWith(excerpt), warn };
+    }
+    return { ...NO_MALFORMED, rescueRequested: true };
+  }
+
+  /** Site 2 — botched <mtool> syntax / rejected blocks this round. */
+  observeBroken(failedBlocks: string[], text: string, harmonyFamily: boolean): MalformedVerdict {
+    this.total++;
+    if (this.total >= 6) {
+      return {
+        ...NO_MALFORMED,
+        stop: true,
+        stopWarn: "⚠ protocol broken 6× this task — stopped. Rephrase or split the task.",
+      };
+    }
+    // SAME junk body repeated 2+ rounds in a row → structural feedback
+    const brokenSig = (failedBlocks.length > 0
+      ? failedBlocks.map((b) => b.replace(/\s+/g, "")).join("|")
+      : text.replace(/\s+/g, "")).slice(0, 400);
+    this.brokenSigStreak = brokenSig && brokenSig === this.lastBrokenSig ? this.brokenSigStreak + 1 : 0;
+    this.lastBrokenSig = brokenSig;
+    const junkSample = (failedBlocks.length ? failedBlocks.join("\n") : text)
+      .replace(/\s+/g, " ").trim().slice(0, 300);
+    let storeJunk: string | null = null;
+    if (harmonyFamily && junkSample && junkSample.slice(0, 80) !== this.lastJunkStored) {
+      this.lastJunkStored = junkSample.slice(0, 80);
+      storeJunk = junkSample;
+    }
+    if (this.streak < 3) {
+      this.streak++;
+      if (this.brokenSigStreak >= 2) {
+        return {
+          ...NO_MALFORMED,
+          structural: true,
+          warn: "⚠ identical broken body repeated " + (this.brokenSigStreak + 1) + "× — structural feedback sent",
+        };
+      }
+      const warn =
+        this.genericWarns < 2
+          ? ((this.genericWarns++, "⚠ malformed tool call — feedback sent quoting its own bytes"))
+          : null;
+      return { ...NO_MALFORMED, inject: malformedFeedbackWith(junkSample), warn, storeJunk };
+    }
+    return { ...NO_MALFORMED, rescueRequested: true };
+  }
+}
+
+/* ── A1-6 — RefusalChallengeGuard (extracted VERBATIM from run()) ───────
+ * Anti-fabrication / anti-give-up challenge budget: challenge #1 = authority
+ * + chunking law, #2 = fresh-start micro-step (walk). Budgets: 2 completion
+ * challenges, 4 total per turn. Re-armed on GENUINE progress (a tool round
+ * succeeded) while the total cap still bounds pathological loops. run()
+ * performs the history pop ("UNSEE THE REFUSAL") and message composition. */
+export const COMPLETION_CLAIM_RE =
+  /(fully functional|now contains|task (is )?(complete[d]?|done|finished)|everything works|all tests pass|working as expected|(file|files) (has|have) been (added|created|written)|تم إنشاء|تم اضافة|تمت إضافة|اكتملت المهمة|تم اكتمال|المهمة اكتملت|كل الشغل خلص|شغال تمام|بالكامل وبدون أخطاء|تم إصلاح|تم التصليح|تم اصلاح|الاختبار نجح|الاختبارات نجحت|كل الاختبارات (نجحت|نجح))/i;
+
+export const CHAT_ONLY_RE =
+  /(اكتبه\s*هنا|اكتبها\s*هنا|اكتبه\s*لي\s*هنا|في\s*الشات|فى\s*الشات|بدون\s*(إنشاء|انشاء)?\s*(أي\s*)?ملف|لا\s*تنش[ئي]\s*ملف|متعملش\s*ملف|فقط\s*اكتب|just\s*answer|answer\s*(it\s*)?here|write\s*(it|them)?\s*here|here\s*in\s*(the\s*)?chat|don'?t\s*create\s*(any\s*)?files?|without\s*creating\s*files?|no\s*files?\s*(please|needed)|only\s*reply)/i;
+
+export const GIVE_UP_RE =
+  /(i'?m sorry,? but i can'?t|i can'?t help with that|cannot finish|can'?t finish|unable to (finish|complete|help|continue)|cannot continue|can'?t continue|(due to|out of) time|this is too long|too long to|giving up|won'?t be able to (finish|complete|continue)|beyond the scope|scope of a (single )?response|too (large|much|big) (amount|of code)|can help you (outline|guide|provide)|provide snippets|guide you (through|step by step)|let me know how you'?d like to proceed|لا يمكنني (اكمال|اتمام|تنفيذ|المساعدة|متابعة)|لا استطيع (اكمال|اتمام|تنفيذ|المساعدة|متابعة)|عذرا لا يمكنني|عفوا لا يمكنني|لا اكمل|لن اكمل|خارج نطاق|اكبر من ان|اكبر من أن)/i;
+
+export interface ChallengeDecision {
+  stop: boolean;
+  kind: "continue" | "micro-step" | null;
+  /** pop the refusal assistant message from history (UNSEE THE REFUSAL) */
+  unsee: boolean;
+  warn: string | null;
+}
+
+export class RefusalChallengeGuard {
+  private completion = 0;
+  private total = 0;
+
+  /** GENUINE progress re-arms the completion budget (live 30/10: a
+   *  micro-step walk SUCCEEDED but the budget stayed 2/2 → one late refusal
+   *  killed a nearly-done task). The hard total cap still bounds loops. */
+  noteProgress(): void {
+    if (this.completion > 0 && this.total < 4) this.completion = 0;
+  }
+
+  /** Pure predicate — VERBATIM from run(). Inputs are gathered by run(). */
+  shouldChallenge(input: {
+    matchText: string;
+    text: string;
+    emptyNudges: number;
+    turnToolCalls: number;
+    lastRoundHadError: boolean;
+    hadPriorFailure: boolean;
+    pendingVerification: boolean;
+    taskNextStep: string | null;
+    hasTaskState: boolean;
+    lastUserText: string;
+  }): boolean {
+    const { matchText, text, emptyNudges, turnToolCalls, lastRoundHadError, hadPriorFailure, pendingVerification, taskNextStep, hasTaskState, lastUserText } = input;
+    const claimLikeText =
+      COMPLETION_CLAIM_RE.test(matchText) ||
+      GIVE_UP_RE.test(matchText) ||
+      (emptyNudges > 0 && text.replace(/\s+/g, " ").length < 300);
+    const activeFailure = lastRoundHadError || (hadPriorFailure && !pendingVerification);
+    const askedQuestion = /[?\u061F]\s*$/.test(lastUserText);
+    const zeroToolCodeDump = turnToolCalls === 0 && /```/.test(matchText);
+    const chatOnly = CHAT_ONLY_RE.test(lastUserText);
+    const workspaceTask = turnToolCalls > 0 || hasTaskState;
+    const uncompletedTaskState =
+      Boolean(taskNextStep) &&
+      /(?:implement|fix|add|build|create|todo|wire|endpoint|test|connect|update|complete|verify)/i.test(
+        taskNextStep || "",
+      );
+    return (
+      (GIVE_UP_RE.test(matchText) && workspaceTask && !chatOnly) ||
+      ((turnToolCalls === 0 || activeFailure || uncompletedTaskState) && claimLikeText && !askedQuestion && !chatOnly) ||
+      (workspaceTask && zeroToolCodeDump && !askedQuestion && !chatOnly)
+    );
+  }
+
+  /** Budget transition once run() decided to challenge. */
+  beginChallenge(): ChallengeDecision {
+    if (this.completion >= 2 || this.total >= 4) {
+      return { stop: true, kind: null, unsee: false, warn: "⚠ model kept refusing after repeated re-engagement — stopped. Split the task or rephrase it." };
+    }
+    this.completion++;
+    this.total++;
+    const kind: "continue" | "micro-step" = this.completion === 1 ? "continue" : "micro-step";
+    return {
+      stop: false,
+      kind,
+      unsee: true,
+      warn: "⚠ unverified give-up/claim — " + (this.completion === 1 ? "continue challenge sent (1/2)" : "fresh-start micro-step sent (2/2)"),
+    };
+  }
+}
+
+/* ── EchoBreaker (live 07/11 booking session) ───────────────────────────
+ * CROSS-ROUND echo loop: a plain-text (no tool call) round that arrives
+ * VERBATIM-identical to the previous redirected plain-text round. The
+ * in-stream detectors (hasStreamRepetitionLoop / hasContentRepetitionLoop)
+ * only see ONE stream — they are blind to a model that re-emits the same
+ * diagnosis each FRESH round. Each identical round is a full wasted round
+ * (tokens + latency) and the redirect notice itself anchors the loop (the
+ * model re-answers the notice with the same text). After ONE redirect,
+ * an identical echo ends the turn honestly instead of paying for a second,
+ * third, … identical round. */
+export interface EchoVerdict {
+  echo: boolean;
+}
+
+export class EchoBreaker {
+  private lastRedirected = "";
+
+  reset(): void {
+    this.lastRedirected = "";
+  }
+
+  /** Normalize a reply for comparison: fence DELIMITER lines stripped (the
+   *  echo may re-wrap the same prose differently — the prose itself must
+   *  survive), whitespace collapsed, Arabic diacritics removed. Empty/short
+   *  replies never count — trivial echoes ("ok", "تمام") are not loops. */
+  static normalize(text: string): string {
+    return (text || "")
+      .replace(/^[ \t]*```[^\n]*$/gm, " ")
+      .replace(/[\u064B-\u065F\u0670]/g, "")
+      .replace(/\s+/g, " ")
+      .trim();
+  }
+
+  /** Remember this plain-text reply as the one a redirect was just sent for. */
+  note(text: string): void {
+    const n = EchoBreaker.normalize(text);
+    if (n.length >= 40) this.lastRedirected = n;
+  }
+
+  /** Is this plain-text round a verbatim echo of the last redirected one? */
+  isEcho(text: string): EchoVerdict {
+    const n = EchoBreaker.normalize(text);
+    if (!this.lastRedirected || n.length < 40) return { echo: false };
+    return { echo: n === this.lastRedirected };
+  }
+}
+
+/* ── A1-7 — AdvisoryGuard (extracted VERBATIM from run()) ───────────────
+ * ADVISORY MODE interceptor: during an active failure the model starts
+ * EXPLAINING the fix in plain text instead of executing it. Redirect to a
+ * real edit/write + verification, ≤2 times, then end honestly unverified
+ * (the fix was NEVER applied). run() owns the message composition and the
+ * outcome; the guard owns the budget. */
+export interface AdvisoryVerdict {
+  stop: boolean;
+  /** 1-based redirect number for the ui warn (0 on stop) */
+  redirectN: number;
+}
+
+export class AdvisoryGuard {
+  private redirects = 0;
+
+  reset(): void {
+    this.redirects = 0;
+  }
+
+  /** GENUINE progress (a tool round actually executed) re-arms the budget. */
+  noteProgress(): void {
+    this.redirects = 0;
+  }
+
+  observe(): AdvisoryVerdict {
+    if (this.redirects >= 2) return { stop: true, redirectN: 0 };
+    this.redirects++;
+    return { stop: false, redirectN: this.redirects };
+  }
+}

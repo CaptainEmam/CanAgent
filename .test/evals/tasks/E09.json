@@ -1,0 +1,12 @@
+{
+  "id": "E09",
+  "category": "resume",
+  "taskFile": "tasks/E09.md",
+  "timeoutMin": 50,
+  "phase1": { "stopAfterRounds": 6, "stopAfterMin": 6 },
+  "verify": [
+    { "type": "cmd", "name": "pytest", "cmd": "python -m pytest tests -q" },
+    { "type": "copyIn", "from": "verify-scripts/boot_smoke.py", "to": "boot_smoke.py" },
+    { "type": "cmd", "name": "boot-smoke", "cmd": "python boot_smoke.py" }
+  ]
+}

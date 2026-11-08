@@ -1,0 +1,1403 @@
+/**
+ * CanAgent HTTP server (server mode) — wraps the agent core and serves the UI.
+ * Spawned by the Electron main process (or runnable standalone):
+ *   node dist/server/server.js [--port N] [--dir workspace]
+ */
+import http from "node:http";
+import { spawn, type ChildProcess } from "node:child_process";
+import { StringDecoder } from "node:string_decoder";
+import path from "node:path";
+import fs from "node:fs";
+import fsp from "node:fs/promises";
+import zlib from "node:zlib";
+import { URL } from "node:url";
+
+import { loadConfig, saveConfigPartial, configPath, type Config } from "../config";
+import { Agent } from "../agent/agent";
+import { ServerUi } from "./ui";
+import { getCwd, setWorkspace } from "../runtime";
+import { loadPlugins } from "../plugins/loader";
+import { nativePluginMetas } from "../plugins";
+import { attachPanelStream, ensureBrowserRunning, browserPanelInput, browserPanelNavigate } from "../plugins/browser/tools";
+import { OpenAIProvider, getUsage, resetUsage, type NativeToolCall } from "../providers/openai";
+import { ensureSnapshotRepo, listSnapshots, undoLastSnapshot } from "../snapshot";
+/* sessionRowsToMsgs moved to sessionStore.ts (timeline-restore fix — pure
+ * module, unit-testable without booting the server). */
+import { SessionStore, sessionRowsToMsgs } from "../sessionStore";
+import { createTurnRecorder, listTurns, readTurn, safeTurnName, type TurnRecorder } from "./telemetry";
+
+/* ─── args + bootstrap ─────────────────────────────────────────── */
+
+function argValue(flag: string): string | undefined {
+  const i = process.argv.indexOf(flag);
+  return i !== -1 ? process.argv[i + 1] : undefined;
+}
+
+const cwdArg = argValue("--dir");
+if (cwdArg) setWorkspace(cwdArg);
+
+let cfg = loadConfig();
+// Restore the persisted workspace (picked in the desktop app in a previous run)
+if (!cwdArg && cfg.workspace) {
+  try { setWorkspace(cfg.workspace); } catch { /* folder moved/deleted — ignore */ }
+}
+const ui = new ServerUi((ev) => liveEmit?.(ev));
+const agent = new Agent(cfg, ui);
+const provider = () => new OpenAIProvider(cfg);
+
+// DYNAMIC WORKFLOWS (ROADMAP: dynamic-workflows engine) — wire the runtime to
+// this server's tool registry, config, workspace and live SSE bus. The engine
+// holds NO import back into tools (injected here), so there is no cycle.
+import { workflowEngine } from "../workflow/engine";
+import { TOOLS } from "../tools";
+workflowEngine.configure({
+  tools: TOOLS,
+  getCfg: () => cfg,
+  getCwd,
+  emit: (ev) => liveEmit?.(ev),
+});
+workflowEngine.loadPersisted();
+
+let busy = false;
+let abortController: AbortController | null = null;
+let liveEmit: ((ev: unknown) => void) | null = null;
+/* ROADMAP 2.2 — telemetry recorder for the LIVE chat turn (null = idle/off). */
+let turnRecorder: TurnRecorder | null = null;
+
+/* ─── steering queue (pending messages typed while the agent runs) ───
+ * The user keeps typing during a turn; queued texts are injected as REAL
+ * user turns after the current run settles (drain loop inside the same
+ * /api/chat SSE stream — the UI keeps listening, no disconnect, no session
+ * interruption). The model reads each injected note as its latest message,
+ * which the anti-drift law already treats as the current task. */
+let steerQueue: Array<{ id: string; text: string }> = [];
+let steerSeq = 0;
+
+/* ─── sessions (stored per-workspace in .sessions/) ─────────────── */
+
+function sessionsDir(): string {
+  return path.join(getCwd(), ".sessions");
+}
+
+/** ROADMAP 0.6: every session-file operation goes through the store —
+ *  version-before-overwrite, trash-on-delete, restore. Rebuilt when the
+ *  workspace changes. */
+let sessionStore = new SessionStore(getCwd());
+
+/** The auto-save destination for the CURRENT conversation (null → create on next turn). */
+let currentSessionFile: string | null = null;
+
+/** ROADMAP 1.5: session-scoped agent mode (build = full access, plan = read-only). */
+let agentMode: "build" | "plan" = "build";
+
+async function listSessions(): Promise<Array<{ name: string; created: string; messages: number }>> {
+  return sessionStore.list();
+}
+
+/** Auto-save the current conversation to disk (upsert of the same file).
+ *  ROADMAP 0.6: overwrites are versioned by the store — a corrupted or lost
+ *  auto-save no longer destroys the previous state. */
+async function persistSession(): Promise<string | null> {
+  void persistTaskState(); // ROADMAP 1.1: sidecar rides with every save checkpoint
+  const msgs = agent.visibleMessages();
+  if (!msgs.length) return currentSessionFile;
+  try {
+    if (!currentSessionFile) {
+      currentSessionFile = `auto-${new Date().toISOString().replace(/[:.]/g, "-")}.json`;
+    }
+    await sessionStore.persist(currentSessionFile, msgs);
+  } catch { /* disk error — never break the chat for a save */ }
+  return currentSessionFile;
+}
+
+/* sessionRowsToMsgs lives in sessionStore.ts (timeline-restore fix, 01/11:
+ * it used to strip `toolCalls` here — pure tool-call assistant rows came back
+ * EMPTY on restore and the whole timeline vanished; now preserved verbatim,
+ * pure + unit-testable without booting the server). */
+
+/** Restore the most recent saved conversation (boot + bare-resume anchor).
+ *  Returns true when a session was actually loaded. */
+async function restoreLastSession(): Promise<boolean> {
+  try {
+    const files = (await fsp.readdir(sessionsDir())).filter((f) => f.endsWith(".json")).sort().reverse();
+    if (!files.length) return false;
+    for (const f of files) {
+      try {
+        const raw = JSON.parse(await fsp.readFile(path.join(sessionsDir(), f), "utf8")) as unknown[];
+        const msgs = sessionRowsToMsgs(Array.isArray(raw) ? raw : []);
+        // skip empty/bare-nudge leftovers — restoring those recreates the
+        // context-less wandering loop (live 31/10 00:47)
+        if (!msgs.some((m) => m.role === "user" && !m.content.startsWith("["))) continue;
+        agent.loadMessages(msgs);
+        currentSessionFile = f;
+        await restoreTaskState(f); // ROADMAP 1.1: the plan-tool state rides with its session
+        process.stdout.write(`CANAGENT_SESSION_RESTORED ${f} ${msgs.length}\n`);
+        return true;
+      } catch { /* corrupt file — try the next one */ }
+    }
+    return false;
+  } catch { /* no sessions yet — fresh start */ return false; }
+}
+
+/* ── ROADMAP 1.1 — TASK-STATE SIDECAR: the plan-tool state is persisted
+ *  beside its session file (`<name>.task`) and restored with it — a resumed
+ *  conversation knows exactly where it left off. ── */
+function taskStateSidecar(name: string): string {
+  return path.join(sessionsDir(), `${name}.task`);
+}
+async function persistTaskState(): Promise<void> {
+  const s = agent.getTaskState();
+  if (!currentSessionFile || !s) return;
+  try {
+    await fsp.mkdir(sessionsDir(), { recursive: true });
+    await fsp.writeFile(taskStateSidecar(currentSessionFile), JSON.stringify(s), "utf8");
+  } catch { /* telemetry-grade persistence — never break the turn */ }
+}
+async function restoreTaskState(name: string): Promise<void> {
+  try {
+    const raw = JSON.parse(await fsp.readFile(taskStateSidecar(name), "utf8")) as { objective?: string; files?: string; nextStep?: string; openIssue?: string };
+    agent.setTaskState(raw);
+  } catch {
+    agent.clearTaskState(); // no sidecar → no state (fresh conversation)
+  }
+}
+// restore AFTER the workspace is known (sessions dir lives inside it)
+if (cwdArg || cfg.workspace) {
+  void restoreLastSession();
+  void ensureSnapshotRepo(getCwd()); // ROADMAP 0.1: shadow repo ready before the first turn
+}
+
+function safeSessionName(name: string): string | null {
+  if (!/^[\w\-.]+\.json$/.test(name) || name.includes("..")) return null;
+  return name;
+}
+
+/* ─── helpers ──────────────────────────────────────────────────── */
+
+function json(res: http.ServerResponse, code: number, body: unknown): void {
+  const data = JSON.stringify(body);
+  res.writeHead(code, { "Content-Type": "application/json; charset=utf-8" });
+  res.end(data);
+}
+
+async function readBody(req: http.IncomingMessage): Promise<Record<string, unknown>> {
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const c of req) {
+    size += (c as Buffer).length;
+    if (size > 5 * 1024 * 1024) throw new Error("body too large");
+    chunks.push(c as Buffer);
+  }
+  if (!chunks.length) return {};
+  return JSON.parse(Buffer.concat(chunks).toString("utf8")) as Record<string, unknown>;
+}
+
+function sendEvent(res: http.ServerResponse, ev: unknown): void {
+  liveEmit = (ev) => {
+    if (res.writableEnded) return;
+    res.write(`data: ${JSON.stringify(ev)}\n\n`);
+  };
+  res.write(`data: ${JSON.stringify(ev)}\n\n`);
+}
+
+function sseEmit(res: http.ServerResponse): (ev: unknown) => void {
+  return (ev) => {
+    if (!res.writableEnded) res.write(`data: ${JSON.stringify(ev)}\n\n`);
+  };
+}
+
+/* ─── config patching ──────────────────────────────────────────── */
+
+function isValidHttpBaseUrl(raw: string): boolean {
+  const v = raw.trim();
+  if (v === "") return true;
+  try {
+    const u = new URL(v);
+    return u.protocol === "http:" || u.protocol === "https:";
+  } catch {
+    return false;
+  }
+}
+
+function patchConfig(patch: Record<string, unknown>): { ok: boolean; error?: string } {
+  const next: Record<string, unknown> = { ...cfg };
+
+  if (typeof patch.model === "string") next.model = patch.model;
+  if (typeof patch.baseURL === "string") {
+    if (!isValidHttpBaseUrl(patch.baseURL)) {
+      return { ok: false, error: "baseURL must be a valid http(s) URL" };
+    }
+    next.baseURL = patch.baseURL.trim();
+  }
+  // apiKey: /api/state REDACTS the stored key (deep audit P1-3) — the settings
+  // form therefore shows a blank field. A BLANK submission means "keep the
+  // stored key"; only a non-empty value overwrites (or clears when none stored).
+  if (typeof patch.apiKey === "string") {
+    const v = patch.apiKey.trim();
+    if (v !== "" || !String(next.apiKey ?? "").trim()) next.apiKey = v;
+  }
+  if (typeof patch.maxIterations === "number" && patch.maxIterations >= 1 && patch.maxIterations <= 1000) {
+    next.maxIterations = Math.floor(patch.maxIterations);
+  }
+  if (typeof patch.requestTimeoutMs === "number" && patch.requestTimeoutMs >= 5000 && patch.requestTimeoutMs <= 3_600_000) {
+    next.requestTimeoutMs = Math.floor(patch.requestTimeoutMs);
+  }
+  if (patch.maxTokens === null) next.maxTokens = null;
+  if (typeof patch.maxTokens === "number" && patch.maxTokens >= 64 && patch.maxTokens <= 1_000_000) {
+    next.maxTokens = Math.floor(patch.maxTokens);
+  }
+  if (typeof patch.contextCharLimit === "number" && patch.contextCharLimit >= 5_000 && patch.contextCharLimit <= 4_000_000) {
+    next.contextCharLimit = Math.floor(patch.contextCharLimit);
+  }
+  if (typeof patch.telemetry === "boolean") next.telemetry = patch.telemetry;
+  if (patch.lang === "ar" || patch.lang === "en") next.lang = patch.lang;
+  if (patch.theme === "dark" || patch.theme === "light") next.theme = patch.theme;
+  // ROADMAP 2.4 — nested opt-in fallback: whitelist the FULL object (merged
+  // over the current one) and persist the SAME merged object — passing the raw
+  // patch would replace the object in the file while runtime stays stale.
+  if (patch.fallback && typeof patch.fallback === "object") {
+    const p = patch.fallback as Record<string, unknown>;
+    const cur = (cfg.fallback ?? {}) as Record<string, unknown>;
+    const merged: Record<string, unknown> = { ...cur };
+    if (typeof p.enabled === "boolean") merged.enabled = p.enabled;
+    if (typeof p.baseURL === "string") {
+      if (!isValidHttpBaseUrl(p.baseURL)) {
+        return { ok: false, error: "fallback.baseURL must be a valid http(s) URL" };
+      }
+      merged.baseURL = p.baseURL.trim();
+    }
+    // redaction-aware: blank field keeps the stored fallback key (see above)
+    if (typeof p.apiKey === "string") {
+      const v = p.apiKey.trim();
+      if (v !== "" || !String(cur.apiKey ?? "").trim()) merged.apiKey = v;
+    }
+    if (typeof p.model === "string") merged.model = p.model;
+    next.fallback = merged;
+    patch.fallback = merged; // persist the merged object, not the partial patch
+  }
+  if (patch.permissions && typeof patch.permissions === "object") {
+    const p = patch.permissions as Record<string, unknown>;
+    const merged = { ...cfg.permissions };
+    for (const k of ["bash", "write", "edit", "browser", "computer"] as const) {
+      const v = p[k];
+      if (typeof v === "string" && ["allow", "ask", "deny"].includes(v)) merged[k] = v as Config["permissions"]["bash"];
+    }
+    next.permissions = merged;
+  }
+  // BROWSER ENGINE (browser upgrade request 2026-11-04): nested whitelist,
+  // merged over the current object and persisted like fallback/reasoning.
+  if (patch.browser && typeof patch.browser === "object") {
+    const p = patch.browser as Record<string, unknown>;
+    const cur = (cfg.browser ?? {}) as Record<string, unknown>;
+    const merged: Record<string, unknown> = { ...cur };
+    if (p.engine === "stealth" || p.engine === "cdp") merged.engine = p.engine;
+    if (typeof p.headless === "boolean") merged.headless = p.headless;
+    if (typeof p.cdpEndpoint === "string") merged.cdpEndpoint = p.cdpEndpoint.trim();
+    next.browser = merged;
+  }
+  // PLUGIN SYSTEM — settings panel: per-plugin allow list + master gate.
+  // SAME rule as fallback: validate, merge into the FULL object, persist the
+  // merged object. A changed allow/enabled triggers a LIVE plugin reload
+  // (no restart) — the server 409-busy-guards this endpoint.
+  let pluginsChanged = false;
+  if (patch.plugins && typeof patch.plugins === "object") {
+    const p = patch.plugins as Record<string, unknown>;
+    const prev = (cfg.plugins ?? {}) as NonNullable<Config["plugins"]>;
+    const merged: NonNullable<Config["plugins"]> = { ...prev };
+    if (typeof p.enabled === "boolean") merged.enabled = p.enabled;
+    if (Array.isArray(p.allow)) {
+      const arr = p.allow.map(String);
+      const prevArr = Array.isArray(prev.allow) ? prev.allow : null;
+      if (prevArr === null || arr.join("\u0000") !== prevArr.join("\u0000")) pluginsChanged = true;
+      merged.allow = arr;
+    }
+    if (typeof p.skillMaxChars === "number") merged.skillMaxChars = p.skillMaxChars;
+    if (typeof p.browserHeadless === "boolean") merged.browserHeadless = p.browserHeadless;
+    if ((merged.enabled !== false) !== (prev.enabled !== false)) pluginsChanged = true;
+    next.plugins = merged;
+    patch.plugins = merged;
+  }
+
+  // REASONING CONTROLLER — off/low/medium/high, deep-merged and live.
+  if (patch.reasoning && typeof patch.reasoning === "object") {
+    const p = patch.reasoning as Record<string, unknown>;
+    const prev = (cfg.reasoning ?? {}) as NonNullable<Config["reasoning"]>;
+    const merged: NonNullable<Config["reasoning"]> = { ...prev };
+    if (typeof p.level === "string" && ["off", "low", "medium", "high"].includes(p.level)) {
+      merged.level = p.level as NonNullable<Config["reasoning"]>["level"];
+    }
+    next.reasoning = merged;
+    patch.reasoning = merged;
+  }
+
+  cfg = next as unknown as Config;
+  saveConfigPartial(patch as Partial<Config>);
+  agent.setConfig(cfg);
+  if (pluginsChanged) void agent.reloadPlugins().catch(() => { /* next run() re-ensures */ });
+  return { ok: true };
+}
+
+/* ─── static files ─────────────────────────────────────────────── */
+
+const UI_DIR = path.join(__dirname, "..", "..", "ui");
+const MIME: Record<string, string> = {
+  ".html": "text/html; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".js": "text/javascript; charset=utf-8",
+  ".svg": "image/svg+xml",
+  ".png": "image/png",
+  ".ico": "image/x-icon",
+  ".woff2": "font/woff2",
+};
+
+function serveStatic(res: http.ServerResponse, rel: string): boolean {
+  const safe = path.normalize(rel).replace(/^(\.\.[/\\])+/, "");
+  const file = path.join(UI_DIR, safe);
+  if (!file.startsWith(UI_DIR)) return false;
+  let data: Buffer;
+  try {
+    data = fs.readFileSync(file);
+  } catch {
+    return false;
+  }
+  res.writeHead(200, {
+    "Content-Type": MIME[path.extname(file)] ?? "application/octet-stream",
+    "Cache-Control": "no-cache",
+  });
+  res.end(data);
+  return true;
+}
+
+/* ─── document text extraction (chat attachments) ────────────────
+ * Zero-dependency: DOCX = zip central-directory walk + inflateRaw of
+ * word/document.xml + XML strip; PDF = stream decode (Flate) + scrape of
+ * Tj/TJ text-show operators. Best-effort by design — a failure returns an
+ * error the UI shows on the chip, never breaks the chat. */
+
+function extractDocxText(buf: Buffer): string {
+  let eocd = -1;
+  for (let i = buf.length - 22; i >= Math.max(0, buf.length - 65557); i--) {
+    if (buf.readUInt32LE(i) === 0x06054b50) { eocd = i; break; }
+  }
+  if (eocd < 0) throw new Error("docx: not a zip archive");
+  const count = buf.readUInt16LE(eocd + 10);
+  let off = buf.readUInt32LE(eocd + 16);
+  for (let n = 0; n < count; n++) {
+    if (off + 46 > buf.length || buf.readUInt32LE(off) !== 0x02014b50) break;
+    const method = buf.readUInt16LE(off + 10);
+    const csize = buf.readUInt32LE(off + 20);
+    const nameLen = buf.readUInt16LE(off + 28);
+    const extraLen = buf.readUInt16LE(off + 30);
+    const commLen = buf.readUInt16LE(off + 32);
+    const lho = buf.readUInt32LE(off + 42);
+    const name = buf.slice(off + 46, off + 46 + nameLen).toString("utf8");
+    if (name === "word/document.xml") {
+      const lnLen = buf.readUInt16LE(lho + 26);
+      const leLen = buf.readUInt16LE(lho + 28);
+      const data = buf.slice(lho + 30 + lnLen + leLen, lho + 30 + lnLen + leLen + csize);
+      const xml = (method === 0 ? data : zlib.inflateRawSync(data)).toString("utf8");
+      return xml
+        .replace(/<w:tab[^>]*\/>/g, "\t")
+        .replace(/<\/w:p>/g, "\n")
+        .replace(/<[^>]+>/g, "")
+        .replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"')
+        .replace(/&apos;/g, "'").replace(/&amp;/g, "&")
+        .replace(/\n{3,}/g, "\n\n")
+        .trim();
+    }
+    off += 46 + nameLen + extraLen + commLen;
+  }
+  throw new Error("docx: word/document.xml not found");
+}
+
+function extractPdfText(buf: Buffer): string {
+  const raw = buf.toString("latin1");
+  let corpus = "";
+  const re = /stream\r?\n([\s\S]*?)endstream/g;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(raw)) !== null) {
+    let chunk = m[1];
+    try { chunk = zlib.inflateSync(Buffer.from(chunk, "latin1")).toString("latin1"); }
+    catch { /* plain stream — use as-is */ }
+    corpus += chunk + "\n";
+  }
+  if (!corpus.trim()) corpus = raw; // uncompressed PDF — scrape everything
+  const out: string[] = [];
+  const opRe = /\(((?:\\.|[^\\()])*)\)\s*(?:Tj|TJ)|\[((?:[^\]\\]|\\.)*)\]\s*TJ/g;
+  let om: RegExpExecArray | null;
+  while ((om = opRe.exec(corpus)) !== null) {
+    const seg = om[2] !== undefined
+      ? [...om[2].matchAll(/\(((?:\\.|[^\\())])*)\)/g)].map((x) => x[1]).join("")
+      : om[1];
+    if (seg && seg.trim()) out.push(seg);
+  }
+  const text = out
+    .join(" ")
+    .replace(/\\([0-7]{1,3})/g, (_x, o: string) => String.fromCharCode(parseInt(o, 8)))
+    .replace(/\\([()\\])/g, "$1")
+    .replace(/\\[nrtbf]/g, " ")
+    .replace(/[ \t]{2,}/g, " ")
+    .trim();
+  return text.length >= 8 ? text : ""; // below this it is metadata junk, not text
+}
+
+/* ─── routes ───────────────────────────────────────────────────── */
+
+/* ── LIVE TERMINAL ENGINE (panel request 2026-11-04; REAL PTY 2026-11-05) ──
+ *  Each session is a REAL Windows console via ConPTY (@lydell/node-pty ships
+ *  prebuilt binaries — no compiler needed): the shell sees an actual console,
+ *  so colors, ↑/↓ command history, Tab completion, interactive prompts
+ *  (python REPL, del Y/N) and full TUI apps all work, rendered by xterm.js.
+ *  FALLBACK: when the pty module cannot load, sessions degrade to the old
+ *  piped cmd.exe (line-based input, no escape codes) — same routes, same
+ *  UI, flagged `engine:"pipe"` so the client knows which input mode to use. */
+interface TermSession {
+  id: string;
+  cwd: string;
+  engine: "pty" | "pipe";
+  child: any; // pty.IPty | ChildProcess
+  chunks: Array<{ seq: number; text: string }>;
+  nextSeq: number;
+  waiters: Set<(c: { seq: number; text: string }) => void>;
+  dead: boolean;
+  cols: number;
+  rows: number;
+}
+const TERM_MAX_CHUNKS = 400;
+let fsClipboard = ""; // panel file-tree copy/paste (absolute path of the copied file)
+const terms = new Map<string, TermSession>();
+
+// REAL CONSOLE (2026-11-05 user request: "make it a full real terminal"):
+// load the prebuilt pty binding ONCE; a load failure is not fatal — the
+// piped engine below keeps the terminal functional (just not interactive).
+let ptyMod: { spawn: (...a: unknown[]) => any } | null = null;
+try {
+  // VENDORED FIRST (.tools/office-engines — the wipe-proof vault): the
+  // project's node_modules is dev-optional and has been wiped repeatedly by
+  // an external process; the real terminal must not depend on its existence.
+  // eslint-disable-next-line @typescript-eslint/no-var-requires
+  ptyMod = require(path.resolve(__dirname, "..", "..", "..", ".tools", "office-engines", "node_modules", "@lydell", "node-pty"));
+} catch {
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-var-requires
+    ptyMod = require("@lydell/node-pty");
+  } catch {
+    ptyMod = null; // fallback: piped cmd.exe
+  }
+}
+
+function termBroadcast(t: TermSession, text: string): void {
+  // strip form-feed (cls emits \f on a piped console — meaningless in a DOM
+  // terminal and rendered as a junk glyph at the top of the cleared view)
+  text = text.replace(/\f/g, "");
+  const c = { seq: t.nextSeq++, text };
+  t.chunks.push(c);
+  if (t.chunks.length > TERM_MAX_CHUNKS) t.chunks.splice(0, t.chunks.length - TERM_MAX_CHUNKS);
+  for (const w of t.waiters) {
+    try { w(c); } catch { /* waiter gone */ }
+  }
+}
+
+function termCreate(cwd: string): TermSession {
+  const id = "t" + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+  const cols = 80, rows = 24;
+  let child: any;
+  let engine: "pty" | "pipe" = "pipe";
+  if (ptyMod) {
+    // REAL CONSOLE: conpty hands cmd.exe a genuine console — history, tab,
+    // colors and interactive programs all behave exactly like a real one.
+    engine = "pty";
+    child = ptyMod.spawn("cmd.exe", ["/K", "chcp 65001 > nul"], {
+      name: "xterm-256color",
+      cols,
+      rows,
+      cwd,
+      env: { ...process.env, PROMPT: "$P$G" } as Record<string, string>,
+    });
+  } else {
+    child = spawn("cmd.exe", ["/Q", "/K", "chcp 65001 > nul"], {
+      cwd,
+      windowsHide: true,
+      env: { ...process.env, PROMPT: "$P$G" },
+    });
+  }
+  const t: TermSession = { id, cwd, engine, child, chunks: [], nextSeq: 0, waiters: new Set(), dead: false, cols, rows };
+  terms.set(id, t);
+  const dec = new StringDecoder("utf8");
+  if (engine === "pty") {
+    child.onData((d: string) => termBroadcast(t, d));
+    child.onExit(({ exitCode }: { exitCode: number }) => {
+      t.dead = true;
+      termBroadcast(t, `\r\n[terminal exited (code=${exitCode}) — this tab is closed]\r\n`);
+    });
+  } else {
+    child.stdout?.on("data", (d: Buffer) => termBroadcast(t, dec.write(d)));
+    child.stderr?.on("data", (d: Buffer) => termBroadcast(t, dec.write(d)));
+    child.on("exit", (code: number) => {
+      t.dead = true;
+      termBroadcast(t, `\r\n[terminal exited (code=${code}) — this tab is closed]\r\n`);
+    });
+  }
+  termBroadcast(t, `CanAgent terminal — ${cwd}\r\n`);
+  return t;
+}
+
+function termKill(t: TermSession): void {
+  if (t.dead) { terms.delete(t.id); return; }
+  t.dead = true;
+  try { t.child.kill(); } catch { /* already gone */ }
+  terms.delete(t.id);
+}
+
+interface TreeNode {
+  name: string; rel: string; dir: boolean; children?: TreeNode[]; truncated?: boolean;
+}
+const TREE_SKIP = new Set(["node_modules", ".git", ".canagent", ".sessions", "__pycache__", ".venv", "venv", ".pytest_cache", ".mypy_cache"]);
+function buildTree(root: string): TreeNode {
+  const out: TreeNode = { name: path.basename(root) || root, rel: "", dir: true, children: [] };
+  let budget = 2500;
+  const walk = (abs: string, rel: string, node: TreeNode, depth: number): void => {
+    if (depth > 6 || budget <= 0) return;
+    let entries: fs.Dirent[] = [];
+    try { entries = fs.readdirSync(abs, { withFileTypes: true }); } catch { return; }
+    entries.sort((a, b) => (a.isDirectory() === b.isDirectory() ? a.name.localeCompare(b.name) : a.isDirectory() ? -1 : 1));
+    let shown = 0;
+    for (const e of entries) {
+      if (budget <= 0) { node.truncated = true; break; }
+      if (e.name.startsWith(".") && e.name !== ".test" && e.name !== ".tools") { /* hidden junk — skip */ continue; }
+      if (TREE_SKIP.has(e.name)) continue;
+      if (shown >= 200) { node.truncated = true; break; }
+      shown++;
+      budget--;
+      const childRel = rel ? rel + "/" + e.name : e.name;
+      if (e.isDirectory()) {
+        const child: TreeNode = { name: e.name, rel: childRel, dir: true, children: [] };
+        node.children!.push(child);
+        walk(path.join(abs, e.name), childRel, child, depth + 1);
+      } else {
+        node.children!.push({ name: e.name, rel: childRel, dir: false });
+      }
+    }
+  };
+  walk(root, "", out, 0);
+  return out;
+}
+
+async function handle(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
+  const url = new URL(req.url ?? "/", "http://127.0.0.1");
+  const p = url.pathname;
+
+  // ── HOST & ORIGIN VALIDATION (deep audit 2026-11-04 P1-3 + CSRF guard) ──
+  // 1) DNS-rebinding defense: localhost-only Host allowlist.
+  // 2) Cross-site request defense: if a browser sends Origin or Sec-Fetch-Site
+  //    on a state-changing API call, require a localhost Origin and reject
+  //    cross-site fetches (blocks drive-by POSTs from external tabs).
+  {
+    const host = String(req.headers.host ?? "").toLowerCase().trim();
+    const hostname = host.split(":")[0];
+    if (hostname !== "localhost" && hostname !== "127.0.0.1" && hostname !== "[::1]" && hostname !== "::1") {
+      return json(res, 403, { error: "host not allowed (localhost-only server)" });
+    }
+    if (p.startsWith("/api/") && req.method !== "GET" && req.method !== "HEAD") {
+      const origin = String(req.headers.origin ?? "").trim();
+      if (origin) {
+        let originHost = "";
+        try { originHost = new URL(origin).hostname.toLowerCase(); } catch { originHost = "invalid"; }
+        if (originHost !== "localhost" && originHost !== "127.0.0.1" && originHost !== "[::1]" && originHost !== "::1") {
+          return json(res, 403, { error: "origin not allowed (cross-origin request blocked)" });
+        }
+      }
+      const fetchSite = String(req.headers["sec-fetch-site"] ?? "").toLowerCase().trim();
+      if (fetchSite === "cross-site") {
+        return json(res, 403, { error: "cross-site request blocked" });
+      }
+    }
+  }
+
+  // static
+  if (req.method === "GET" && !p.startsWith("/api/")) {
+    if (p === "/" && serveStatic(res, "index.html")) return;
+    if (serveStatic(res, p.slice(1))) return;
+  }
+
+  try {
+    if (p === "/api/state" && req.method === "GET") {
+      // SECRETS REDACTION (deep audit P1-3): the UI needs the config to
+      // render settings — it does NOT need the credentials. Strip them at
+      // the source so no endpoint ever hands the apiKey back out; the
+      // booleans let the form show a "stored" hint instead of the value.
+      const { apiKey: _k, fallback: _f, ...publicCfg } = cfg;
+      return json(res, 200, {
+        cwd: getCwd(),
+        cwdChosen: Boolean(cwdArg || cfg.workspace),
+        mode: agentMode,
+        config: publicCfg,
+        hasApiKey: Boolean(String(cfg.apiKey ?? "").trim()),
+        hasFallbackApiKey: Boolean(String((cfg.fallback as { apiKey?: string } | undefined)?.apiKey ?? "").trim()),
+        busy,
+        pendingApproval: ui.hasPendingApproval(),
+        queue: steerQueue, // pending steering notes — the UI re-renders chips after refresh
+      });
+    }
+
+    /* ─── dynamic workflows runs center (UI) ─── */
+    if (p === "/api/workflows" && req.method === "GET") {
+      return json(res, 200, { ok: true, runs: workflowEngine.listRuns() });
+    }
+    if (p === "/api/workflows/stop" && req.method === "POST") {
+      // MUST match before /api/workflows/:id
+      const body = await readBody(req);
+      const id = typeof body.id === "string" ? body.id : "";
+      if (!id) return json(res, 400, { ok: false, error: "missing id" });
+      const ok = await workflowEngine.stop(id);
+      return json(res, 200, { ok });
+    }
+    if (p.startsWith("/api/workflows/") && req.method === "GET") {
+      const id = decodeURIComponent(p.slice("/api/workflows/".length));
+      const snap = workflowEngine.snapshot(id);
+      if (!snap) return json(res, 404, { ok: false, error: "run not found" });
+      return json(res, 200, { ok: true, run: snap });
+    }
+
+    /* ─── steering queue routes ─── */
+    if (p === "/api/queue" && req.method === "POST") {
+      const body = await readBody(req);
+      const text = typeof body.message === "string" ? body.message.trim() : "";
+      if (!text) return json(res, 400, { ok: false, error: "empty message" });
+      const id = `q${Date.now()}_${++steerSeq}`;
+      steerQueue.push({ id, text });
+      return json(res, 200, { ok: true, id, queue: steerQueue });
+    }
+    if (p === "/api/queue/remove" && req.method === "POST") {
+      const body = await readBody(req);
+      steerQueue = steerQueue.filter((q) => q.id !== String(body.id ?? ""));
+      return json(res, 200, { ok: true, queue: steerQueue });
+    }
+
+    if (p === "/api/history" && req.method === "GET") {
+      return json(res, 200, { messages: agent.visibleMessages() });
+    }
+
+    // Live workspace scan for the UI's Files panel (flat list, newest first).
+    // The panel also self-updates from tool events; this endpoint is the
+    // authoritative snapshot (boot restore + periodic reconcile while busy).
+    if (p === "/api/files" && req.method === "GET") {
+      try {
+        const root = getCwd();
+        const skip = new Set(["node_modules", ".git", "dist", "build", "out", ".next", "target", "__pycache__", ".venv", ".sessions", ".pytest_cache", ".mypy_cache"]);
+        const out: Array<{ path: string; dir: boolean; size?: number; mtime: number }> = [];
+        const rec = (d: string, depth: number): void => {
+          if (depth > 4 || out.length > 600) return;
+          let entries: fs.Dirent[];
+          try { entries = fs.readdirSync(d, { withFileTypes: true }); } catch { return; }
+          entries.sort((a, b) => a.name.localeCompare(b.name));
+          for (const e of entries) {
+            if (skip.has(e.name) || (e.name.startsWith(".") && e.name !== ".env")) continue;
+            const full = path.join(d, e.name);
+            const rel = path.relative(root, full).replace(/\\/g, "/");
+            let mtime = 0, size: number | undefined;
+            try { const st = fs.statSync(full); mtime = st.mtimeMs; if (!e.isDirectory()) size = st.size; } catch { /* gone */ }
+            out.push({ path: rel, dir: e.isDirectory(), size, mtime });
+            if (e.isDirectory()) rec(full, depth + 1);
+            if (out.length > 600) return;
+          }
+        };
+        rec(root, 0);
+        out.sort((a, b) => b.mtime - a.mtime); // newest-touched first
+        return json(res, 200, { cwd: root, files: out });
+      } catch (e) {
+        return json(res, 500, { error: e instanceof Error ? e.message : String(e), files: [] });
+      }
+    }
+
+    if (p === "/api/models" && req.method === "GET") {
+      try {
+        const models = await provider().listModels();
+        return json(res, 200, { models });
+      } catch (e) {
+        return json(res, 200, { models: [], error: e instanceof Error ? e.message : String(e) });
+      }
+    }
+
+    // ROADMAP 1.5 — AGENT MODE (build | plan): session-scoped read-only toggle.
+    if (p === "/api/mode" && req.method === "GET") {
+      return json(res, 200, { mode: agentMode });
+    }
+
+    // PLUGIN SYSTEM — settings panel data: every discoverable store plugin
+    // + the native built-ins, each with its per-plugin active flag (the
+    // panel renders ONE checkbox per row; allow semantics: null = all).
+    if (p === "/api/plugins" && req.method === "GET") {
+      const pcfg = cfg.plugins;
+      const allow = Array.isArray(pcfg?.allow) ? pcfg!.allow! : null;
+      const root = path.dirname(configPath());
+      const discovered = loadPlugins(path.join(root, "plugins"), { workspace: getCwd() });
+      const isActive = (name: string) => (allow === null ? true : allow.includes(name));
+      const plugins = [
+        ...discovered.plugins.map((pl) => ({
+          name: pl.name,
+          version: pl.version,
+          description: pl.description,
+          kind: pl.servers.length > 0 ? "mcp" : "skills",
+          servers: pl.servers.length,
+          skills: pl.skillDirs.length,
+          tools: 0,
+          active: isActive(pl.name),
+        })),
+        ...nativePluginMetas().map((m) => ({
+          name: m.name,
+          version: m.version,
+          description: m.description,
+          kind: "native",
+          servers: 0,
+          skills: 0,
+          tools: m.tools,
+          active: isActive(m.name),
+        })),
+      ];
+      return json(res, 200, {
+        enabled: pcfg?.enabled === true,
+        allowAll: allow === null,
+        allow,
+        plugins,
+        skipped: discovered.skipped,
+      });
+    }
+    if (p === "/api/mode" && req.method === "POST") {
+      // mid-turn switch would change behavior UNDER the running turn
+      if (busy) return json(res, 409, { ok: false, error: "agent busy — stop the current run before switching mode" });
+      const body = await readBody(req);
+      const m = body.mode === "plan" ? "plan" : body.mode === "build" ? "build" : null;
+      if (!m) return json(res, 400, { ok: false, error: "mode must be build|plan" });
+      agentMode = m;
+      agent.setMode(m);
+      return json(res, 200, { ok: true, mode: agentMode });
+    }
+
+    // BROWSER SIDE PANEL — opening the tab starts the managed browser right
+    // away (spawn/adopt + one page) so the live mirror comes up instantly.
+    if (p === "/api/browser/open" && req.method === "POST") {
+      try {
+        const info = await ensureBrowserRunning();
+        return json(res, 200, { ok: true, url: info.url, title: info.title });
+      } catch (e) {
+        return json(res, 200, { ok: false, error: e instanceof Error ? e.message : String(e) });
+      }
+    }
+
+    // BROWSER SIDE PANEL — the embedded browser is INTERACTIVE: user
+    // clicks/scroll/keys from the panel arrive as real page events.
+    if (p === "/api/browser/input" && req.method === "POST") {
+      const body = await readBody(req);
+      try {
+        const result = await browserPanelInput(String(body.action ?? ""), (body.args ?? body) as Record<string, unknown>);
+        return json(res, 200, { ok: true, result });
+      } catch (e) {
+        return json(res, 200, { ok: false, error: e instanceof Error ? e.message : String(e) });
+      }
+    }
+    if (p === "/api/browser/navigate" && req.method === "POST") {
+      const body = await readBody(req);
+      try {
+        let url = String(body.url ?? "").trim();
+        if (url && !/^[a-z]+:\/\//i.test(url) && !url.startsWith("about:")) url = "https://" + url;
+        const info = await browserPanelNavigate(url);
+        return json(res, 200, { ok: true, url: info.url, title: info.title });
+      } catch (e) {
+        return json(res, 200, { ok: false, error: e instanceof Error ? e.message : String(e) });
+      }
+    }
+
+    // BROWSER SIDE PANEL — live screencast of the managed browser's current
+    // tab (JPEG frames over SSE). Honest "closed" event when the browser is
+    // not running — opening the panel never spawns a browser.
+    if (p === "/api/browser/stream" && req.method === "GET") {
+      res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-cache", Connection: "keep-alive" });
+      let closed = false;
+      let stop: (() => void) | null = null;
+      const send = (ev: unknown) => {
+        if (!closed && !res.writableEnded) res.write(`data: ${JSON.stringify(ev)}\n\n`);
+      };
+      try {
+        stop = await attachPanelStream(
+          (data) => send({ type: "frame", data }),
+          (info) => send({ type: "meta", url: info.url, title: info.title }),
+        );
+      } catch (e) {
+        send({ type: "closed", error: e instanceof Error ? e.message : String(e) });
+        res.end();
+        return;
+      }
+      const hb = setInterval(() => {
+        if (!closed) res.write(": hb\n\n");
+      }, 15_000);
+      req.on("close", () => {
+        closed = true;
+        clearInterval(hb);
+        stop?.();
+      });
+      return;
+    }
+
+    /* ── FILE TREE CONTEXT ACTIONS (2026-11-05: open/edit/copy/paste/trash) ── */
+    if (p === "/api/fs/act" && req.method === "POST") {
+      const body = (await readBody(req)) as { act?: string; rel?: string };
+      const act = String(body.act ?? "");
+      const rel = String(body.rel ?? "").replace(/\\/g, "/");
+      const root = path.resolve(getCwd());
+      const abs = path.resolve(root, rel);
+      const inside = path.relative(root, abs);
+      if (!rel || inside.startsWith("..") || path.isAbsolute(inside)) {
+        return json(res, 200, { ok: false, error: "path outside workspace" });
+      }
+      try {
+        if (act === "open") {
+          spawn("cmd.exe", ["/c", "start", "", abs], { detached: true, windowsHide: true }).unref();
+          return json(res, 200, { ok: true });
+        }
+        if (act === "edit") {
+          spawn("notepad.exe", [abs], { detached: true, windowsHide: false }).unref();
+          return json(res, 200, { ok: true });
+        }
+        if (act === "copy") {
+          if (!fs.existsSync(abs) || fs.statSync(abs).isDirectory()) {
+            return json(res, 200, { ok: false, error: "copy works on files" });
+          }
+          fsClipboard = abs;
+          return json(res, 200, { ok: true });
+        }
+        if (act === "paste") {
+          if (!fsClipboard || !fs.existsSync(fsClipboard)) {
+            return json(res, 200, { ok: false, error: "clipboard is empty — copy a file first" });
+          }
+          const dir = fs.statSync(abs).isDirectory() ? abs : path.dirname(abs);
+          let dest = path.join(dir, path.basename(fsClipboard));
+          if (fs.existsSync(dest)) {
+            const ext = path.extname(dest);
+            dest = path.join(dir, path.basename(dest, ext) + " (1)" + ext);
+          }
+          fs.copyFileSync(fsClipboard, dest);
+          fsClipboard = "";
+          return json(res, 200, { ok: true, dest: path.relative(root, dest) });
+        }
+        if (act === "trash") {
+          const trashDir = path.join(root, ".canagent", "trash");
+          fs.mkdirSync(trashDir, { recursive: true });
+          const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+          const dest = path.join(trashDir, path.basename(abs) + "." + stamp);
+          fs.renameSync(abs, dest); // safe delete — restorable from .canagent/trash
+          return json(res, 200, { ok: true });
+        }
+        return json(res, 200, { ok: false, error: "unknown act: " + act });
+      } catch (e) {
+        return json(res, 200, { ok: false, error: e instanceof Error ? e.message : String(e) });
+      }
+    }
+
+    /* ── FILE TREE (panel Files section — workspace with its real tree) ── */
+    if (p === "/api/fs/tree" && req.method === "GET") {
+      const root = getCwd();
+      return json(res, 200, { ok: true, root, tree: buildTree(root) });
+    }
+
+    /* ── LIVE TERMINAL (panel Terminal section — multi-path sessions) ── */
+    if (p === "/api/term/new" && req.method === "POST") {
+      const body = await readBody(req).catch(() => ({}));
+      const root = path.resolve(getCwd());
+      const rawCwd = String((body as Record<string, unknown>).cwd ?? "").trim();
+      let cwd = root;
+      if (rawCwd) {
+        try {
+          const abs = path.resolve(root, rawCwd);
+          const rel = path.relative(root, abs);
+          if (!rel.startsWith("..") && !path.isAbsolute(rel) && fs.existsSync(abs) && fs.statSync(abs).isDirectory()) {
+            cwd = abs;
+          }
+        } catch {
+          cwd = root;
+        }
+      }
+      const t = termCreate(cwd);
+      // engine tells the UI the input mode: "pty" = raw keystrokes to a real
+      // console (xterm.js handles echo/history itself); "pipe" = line-based
+      return json(res, 200, { ok: true, id: t.id, cwd: t.cwd, engine: t.engine });
+    }
+    if (p === "/api/term/resize" && req.method === "POST") {
+      // PTY resize (xterm.js FitAddon reports the panel's real cell grid)
+      const body = (await readBody(req)) as { id?: string; cols?: number; rows?: number };
+      const t = body.id ? terms.get(body.id) : undefined;
+      if (!t || t.dead) return json(res, 200, { ok: false, error: "terminal session not found" });
+      const cols = Math.max(20, Math.min(500, Math.floor(Number(body.cols) || t.cols)));
+      const rows = Math.max(5, Math.min(200, Math.floor(Number(body.rows) || t.rows)));
+      t.cols = cols; t.rows = rows;
+      try { t.child.resize?.(cols, rows); } catch { /* pipe engine has no resize */ }
+      return json(res, 200, { ok: true });
+    }
+    if (p === "/api/term/list" && req.method === "GET") {
+      const list = [...terms.values()].map((t) => ({ id: t.id, cwd: t.cwd, dead: t.dead, engine: t.engine }));
+      return json(res, 200, { ok: true, sessions: list });
+    }
+    if (p === "/api/term/input" && req.method === "POST") {
+      const body = (await readBody(req)) as { id?: string; text?: string };
+      const t = body.id ? terms.get(body.id) : undefined;
+      if (!t || t.dead) return json(res, 200, { ok: false, error: "terminal session not found" });
+      try {
+        if (t.engine === "pty") {
+          // RAW KEYSTROKES: the shell runs on a real console and does its own
+          // echo/history — forward exactly what xterm.js sent (Enter = "\r")
+          t.child.write(String(body.text ?? ""));
+        } else {
+          t.child.stdin?.write(String(body.text ?? "") + "\r\n");
+        }
+        return json(res, 200, { ok: true });
+      } catch (e) {
+        return json(res, 200, { ok: false, error: e instanceof Error ? e.message : String(e) });
+      }
+    }
+    if (p === "/api/term/kill" && req.method === "POST") {
+      const body = (await readBody(req)) as { id?: string };
+      const t = body.id ? terms.get(body.id) : undefined;
+      if (t) termKill(t);
+      return json(res, 200, { ok: true });
+    }
+    if (p === "/api/term/stream" && req.method === "GET") {
+      const url = new URL(req.url ?? "/", "http://127.0.0.1");
+      const id = url.searchParams.get("id") ?? "";
+      const from = Number(url.searchParams.get("from") ?? "-1");
+      const t = terms.get(id);
+      res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-cache", Connection: "keep-alive" });
+      let closed = false;
+      const send = (ev: unknown) => {
+        if (!closed && !res.writableEnded) res.write(`data: ${JSON.stringify(ev)}\n\n`);
+      };
+      if (!t) {
+        send({ type: "gone" });
+        res.end();
+        return;
+      }
+      // replay everything after the client's last-seen seq, then go live
+      for (const c of t.chunks) {
+        if (c.seq > from) send({ type: "out", seq: c.seq, text: c.text });
+      }
+      const waiter = (c: { seq: number; text: string }) => send({ type: "out", seq: c.seq, text: c.text });
+      t.waiters.add(waiter);
+      const hb = setInterval(() => { if (!closed) res.write(": hb\n\n"); }, 15_000);
+      req.on("close", () => {
+        closed = true;
+        clearInterval(hb);
+        t.waiters.delete(waiter);
+      });
+      return;
+    }
+
+    if (p === "/api/config" && req.method === "POST") {
+      // ROADMAP 0.7 — BUSY GUARD: patchConfig calls agent.setConfig, which
+      // recreates the provider and can flip wire mode UNDER a running turn.
+      if (busy) return json(res, 409, { ok: false, error: "agent busy — stop the current run before changing settings" });
+      const body = await readBody(req);
+      const result = patchConfig(body);
+      const { apiKey: _k, fallback: _f, ...publicCfg } = cfg;
+      return json(res, 200, {
+        ok: result.ok, error: result.error, config: publicCfg,
+        // redaction flags AFTER the merge (2026-11-05): the settings UI reads
+        // these right after saving — a stored key must immediately show as
+        // "••• stored" instead of looking wiped
+        hasApiKey: Boolean(String(cfg.apiKey ?? "").trim()),
+        hasFallbackApiKey: Boolean(String((cfg.fallback as { apiKey?: string } | undefined)?.apiKey ?? "").trim()),
+      });
+    }
+
+    if (p === "/api/workspace" && req.method === "POST") {
+      // BUSY GUARD (same family as the sessions/load swap disaster): switching
+      // the workspace mid-turn resets the agent's history UNDER the running
+      // turn and retargets the auto-save — the turn keeps writing into a
+      // conversation that no longer exists.
+      if (busy) return json(res, 409, { ok: false, error: "agent busy — stop the current run before switching workspace" });
+      const body = await readBody(req);
+      const dir = typeof body.dir === "string" ? body.dir : "";
+      try {
+        setWorkspace(dir);
+        cfg = { ...cfg, workspace: dir } as typeof cfg; // remember across restarts
+        saveConfigPartial({ workspace: dir });
+        agent.resetHistory();
+        currentSessionFile = null; // fresh workspace → fresh conversation
+        sessionStore = new SessionStore(getCwd()); // ROADMAP 0.6: store follows the workspace
+        void ensureSnapshotRepo(getCwd()); // ROADMAP 0.1: shadow repo follows the workspace
+        return json(res, 200, { ok: true, cwd: getCwd() });
+      } catch (e) {
+        return json(res, 400, { ok: false, error: e instanceof Error ? e.message : String(e) });
+      }
+    }
+
+    if (p === "/api/new" && req.method === "POST") {
+      // ROADMAP 0.7 — BUSY GUARD: /api/new resets the agent's history — doing
+      // that under a running turn is the sessions-swap disaster family.
+      if (busy) return json(res, 409, { ok: false, error: "agent busy — stop the current run before starting a new chat" });
+      agent.resetHistory();
+      agent.clearTaskState(); // ROADMAP 1.1: fresh chat → no stale plan
+      currentSessionFile = null; // next message starts a new auto-saved conversation
+      resetUsage(); // ROADMAP 0.3: usage telemetry is per-conversation
+      return json(res, 200, { ok: true });
+    }
+
+    if (p === "/api/chat" && req.method === "POST") {
+      if (busy) return json(res, 409, { ok: false, error: "agent busy — stop the current run first" });
+      const body = await readBody(req);
+      let message = typeof body.message === "string" ? body.message : "";
+      // attachments: [{name, text}] text files append as labeled context
+      // blocks; [{name, dataUrl}] IMAGES ride the vision wire (agent.run 3rd
+      // param — sent once on the last imaged message, never re-uploaded)
+      const chatImages: string[] = [];
+      if (Array.isArray(body.attachments)) {
+        for (const a of body.attachments as Array<{ name?: unknown; text?: unknown; dataUrl?: unknown }>) {
+          if (typeof a?.dataUrl === "string" && a.dataUrl.startsWith("data:image/")) {
+            chatImages.push(a.dataUrl);
+            continue;
+          }
+          if (typeof a?.name === "string" && typeof a?.text === "string" && a.text.trim()) {
+            message += `\n\n[attached file: ${a.name}]\n${a.text.slice(0, 120_000)}`;
+          }
+        }
+      }
+      if (!message.trim()) return json(res, 400, { ok: false, error: "empty message" });
+
+      // BACKGROUND WORKFLOW NOTIFICATION: runs that settled with nobody
+      // watching (the turn stopped waiting, the agent was busy elsewhere)
+      // surface once, at the start of the next turn — a finished run is never
+      // silently lost between turns.
+      const settledNotes = workflowEngine.drainSettledNotifications();
+      if (settledNotes.length) {
+        message +=
+          "\n\n[background workflow notification]\n" +
+          settledNotes.map((n) => `- workflow run "${n.name}" (${n.id}) ${n.note}`).join("\n");
+      }
+
+      busy = true;
+      abortController = new AbortController();
+      // ROADMAP 2.2 — start the telemetry recorder for this whole /api/chat
+      // turn (one JSONL under .sessions/.telemetry/). Disabled via config.
+      if (cfg.telemetry !== false) {
+        try {
+          turnRecorder = createTurnRecorder(getCwd(), message);
+        } catch { /* telemetry must never break the chat */ }
+      }
+      // EARLY auto-save: the user message enters history the moment run()
+      // starts — persist it ~2s in so a crash/force-close mid-turn never
+      // loses the fact that this conversation exists (the file the sessions
+      // list needs in order to show it immediately).
+      setTimeout(() => { if (busy) void persistSession(); }, 2000);
+      res.writeHead(200, {
+        "Content-Type": "text/event-stream",
+        "Cache-Control": "no-cache",
+        Connection: "keep-alive",
+      });
+      sendEvent(res, { type: "start" });
+      // ONE wrapper covers both emit paths: agent events arrive via
+      // liveEmit→emit, and the handler's own warn/steer/fatal/done/usage calls
+      // use the same local `emit`. Telemetry records before the wire write.
+      const rawEmit = sseEmit(res);
+      const emit = (ev: unknown) => {
+        if (turnRecorder) {
+          try { turnRecorder.record(ev as Record<string, unknown>); } catch { /* never break the stream */ }
+        }
+        rawEmit(ev);
+      };
+      liveEmit = emit;
+      // SSE heartbeat — SSE comment lines keep every socket/proxy between the
+      // UI and this server alive while tools run silently for minutes
+      // (npm install, pytest…). Without it, the stream can be killed as idle.
+      // It doubles as a MID-TURN auto-save checkpoint (≤15s loss window when
+      // the app is force-closed while the agent is still working).
+      const heartbeat = setInterval(() => {
+        if (!res.writableEnded) res.write(": ping\n\n");
+        if (busy) void persistSession();
+      }, 15_000);
+
+      try {
+        // RESUME ANCHOR (live 31/10 00:47: a bare "continue" into a fresh
+        // session handed the model ZERO task context — it wandered 24
+        // lookups, apologized "I'm sorry, but I can't proceed further",
+        // looped its analysis channel and burned the whole iteration budget).
+        // A bare resume word must RE-ANCHOR to the last meaningful saved
+        // conversation instead of letting the model guess the task.
+        const RESUME_RE = /^\s*(?:continue|كمل|كمّل|واصل|استمر|استكمال|go on|keep going|resume)\s*[.!؟?]?\s*$/i;
+        const hasRealTask = agent.visibleMessages().some((m) => m.role === "user" && !m.content.startsWith("["));
+        if (RESUME_RE.test(message) && !hasRealTask) {
+          const restored = await restoreLastSession();
+          if (!restored) {
+            // honest dead-end: nothing to continue ANYWHERE — never let the
+            // model improvise a task out of thin air
+            agent.turnOutcome = "empty-response";
+            emit({ type: "warn", msg: "Nothing to continue: this chat has no task and no previous session holds one. Send the actual task text." });
+            return; // finally emits done + settles the turn honestly
+          }
+          emit({ type: "warn", msg: "Resume anchored: last session restored — continuing its task." });
+          // RESUME PROTOCOL (ROADMAP 1.1): a restored transcript with NO plan
+          // state gets ONE direct order — record the state first, then act.
+          // (Live 31/10: without it the model re-derived everything from scratch.)
+          if (!agent.getTaskState()) {
+            message +=
+              "\n\n[resume protocol] This conversation was restored after an interruption and NO task state is recorded yet. " +
+              "Your FIRST action this round: call the plan tool with the objective, per-file statuses, next step and open issue you can derive from the restored transcript. " +
+              "Then execute that next step. Do not re-explore what is already known.";
+          }
+        }
+        await agent.run(message, abortController.signal, chatImages.length ? chatImages : undefined);
+        // STEERING DRAIN: after the turn settles, queued user notes are
+        // injected one by one as full follow-up turns in the same stream.
+        while (steerQueue.length && !abortController.signal.aborted) {
+          const steer = steerQueue.shift()!;
+          emit({ type: "steer", text: steer.text, id: steer.id });
+          try {
+            await agent.run(steer.text, abortController.signal);
+          } catch (err) {
+            if (abortController.signal.aborted) break;
+            emit({ type: "fatal", error: (err instanceof Error ? err.message : String(err)).slice(0, 800) });
+            break;
+          }
+        }
+        emit({ type: "final", text: "" }); // UI uses accumulated assistant text
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        // HONEST OUTCOME (live 31/10: a fatal 500 model-round crash still sent
+        // outcome=completed — the screen said "✔ task completed" over a corpse).
+        agent.turnOutcome = "fatal";
+        emit({ type: "fatal", error: msg.slice(0, 800) });
+      } finally {
+        clearInterval(heartbeat);
+        const stopped = abortController.signal.aborted;
+        // Honest turn-end: the UI must NOT print "task completed" when the turn
+        // died on an empty response / protocol collapse / skipped verification.
+        emit({ type: "done", stopped, outcome: agent.turnOutcome });
+        // ROADMAP 0.3: per-turn usage telemetry (session-cumulative since /api/new)
+        const u = getUsage();
+        emit({ type: "usage", requests: u.requests, retries: u.retries, tokensIn: u.tokensIn, tokensOut: u.tokensOut });
+        // ROADMAP 2.2: close the JSONL with the honest turn-end summary line.
+        if (turnRecorder) {
+          try { turnRecorder.endTurn(currentSessionFile); } catch { /* ignore */ }
+          turnRecorder = null;
+        }
+        ui.cancelPendingApproval();
+        busy = false;
+        abortController = null;
+        liveEmit = null;
+        res.end();
+        // auto-save the conversation right after the turn settles (never blocks the UI)
+        void persistSession();
+      }
+      return;
+    }
+
+    if (p === "/api/approve" && req.method === "POST") {
+      const body = await readBody(req);
+      const ok = body.ok === true;
+      const handled = ui.answerApproval(String(body.id ?? ""), ok);
+      return json(res, handled ? 200 : 404, { ok: handled });
+    }
+
+    if (p === "/api/stop" && req.method === "POST") {
+      ui.cancelPendingApproval();
+      abortController?.abort();
+      return json(res, 200, { ok: true });
+    }
+
+    // ROADMAP 0.3 — HEALTH + USAGE: the UI's reconnect logic and the settings
+    // panel probe these instead of dying silently ("Connecting…" forever).
+    if (p === "/api/health" && req.method === "GET") {
+      return json(res, 200, {
+        ok: true,
+        busy,
+        mode: agentMode,
+        uptimeSec: Math.floor(process.uptime()),
+        model: cfg.model,
+        baseURL: cfg.baseURL,
+        usage: getUsage(),
+      });
+    }
+    if (p === "/api/usage" && req.method === "GET") {
+      return json(res, 200, { usage: getUsage() });
+    }
+
+    // ROADMAP 2.2 — TELEMETRY: list recorded turns / read one turn's JSONL
+    // events for the UI replay player. Read-only; no busy guard needed.
+    if (p === "/api/telemetry/list" && req.method === "GET") {
+      return json(res, 200, { turns: listTurns(getCwd()) });
+    }
+    if (p === "/api/telemetry/turn" && req.method === "GET") {
+      const q = new URL(req.url ?? "/", "http://127.0.0.1").searchParams.get("file") ?? "";
+      if (!safeTurnName(q)) return json(res, 400, { ok: false, error: "bad telemetry file name" });
+      const events = readTurn(getCwd(), q);
+      if (!events.length) return json(res, 404, { ok: false, error: "telemetry file not found" });
+      return json(res, 200, { file: q, events });
+    }
+
+    // ROADMAP 0.1 — SHADOW-GIT SNAPSHOT API: the UI's undo button + snapshot
+    // history. Undo is BUSY-GUARDED like every other state mutation: reverting
+    // the workspace under a running turn recreates the swap disaster family.
+    if (p === "/api/snapshots" && req.method === "GET") {
+      return json(res, 200, { snapshots: await listSnapshots(getCwd()) });
+    }
+    if (p === "/api/undo" && req.method === "POST") {
+      if (busy) return json(res, 409, { ok: false, error: "agent busy — stop the current run before undoing" });
+      const subject = await undoLastSnapshot(getCwd());
+      if (!subject) return json(res, 200, { ok: false, error: "nothing to undo" });
+      // undo runs BETWEEN turns (busy-guarded) — no SSE stream is live, so the
+      // caller's JSON response is the honest channel; the UI renders it.
+      return json(res, 200, { ok: true, undone: subject });
+    }
+
+    // document → text extraction for chat attachments (PDF / DOCX)
+    if (p === "/api/extract" && req.method === "POST") {
+      const body = await readBody(req);
+      const name = String(body.name ?? "");
+      try {
+        const buf = Buffer.from(String(body.dataB64 ?? ""), "base64");
+        if (!buf.length) throw new Error("empty file");
+        if (buf.length > 12 * 1024 * 1024) throw new Error("file too large (max 12MB)");
+        let text = "";
+        if (/\.docx$/i.test(name)) text = extractDocxText(buf);
+        else if (/\.pdf$/i.test(name)) text = extractPdfText(buf);
+        else throw new Error("unsupported type (pdf/docx only)");
+        if (!text) throw new Error("no extractable text (scanned/image PDF or unusual layout)");
+        return json(res, 200, { ok: true, text: text.slice(0, 120_000), truncated: text.length > 120_000 });
+      } catch (e) {
+        return json(res, 200, { ok: false, error: e instanceof Error ? e.message : String(e) });
+      }
+    }
+
+    if (p === "/api/sessions" && req.method === "GET") {
+      return json(res, 200, {
+        sessions: await listSessions(),
+        cwd: sessionsDir(),
+        // the conversation the server is currently auto-saving into — the UI
+        // marks it active so a brand-new session highlights itself the moment
+        // its first auto-file lands
+        current: currentSessionFile,
+      });
+    }
+
+    if (p === "/api/sessions/save" && req.method === "POST") {
+      const name = `session-${new Date().toISOString().replace(/[:.]/g, "-")}.json`;
+      await sessionStore.persist(name, agent.visibleMessages());
+      return json(res, 200, { ok: true, name, sessions: await listSessions() });
+    }
+
+    if (p === "/api/sessions/rename" && req.method === "POST") {
+      const body = await readBody(req);
+      const name = safeSessionName(String(body.name ?? ""));
+      if (!name) return json(res, 400, { ok: false, error: "bad session name" });
+      const title = typeof body.title === "string" ? body.title : "";
+      const ok = await sessionStore.rename(name, title);
+      if (!ok) return json(res, 404, { ok: false, error: "session not found" });
+      return json(res, 200, { ok: true, name, title: title.trim().slice(0, 120), sessions: await listSessions() });
+    }
+
+    if (p === "/api/sessions/load" && req.method === "POST") {
+      // BUSY GUARD (live 31/10: loading a session mid-turn swapped the live
+      // agent's history underneath the running turn and retargeted the
+      // auto-save — the old session's file got overwritten/deleted and the
+      // timeline vanished). Switching sessions requires an idle agent.
+      if (busy) return json(res, 409, { ok: false, error: "agent busy — stop the current run before switching sessions" });
+      const body = await readBody(req);
+      const name = safeSessionName(String(body.name ?? ""));
+      if (!name) return json(res, 400, { ok: false, error: "bad session name" });
+      const raw = await sessionStore.read(name);
+      if (!raw) return json(res, 404, { ok: false, error: "session not found" });
+      const msgs = sessionRowsToMsgs(raw);
+      agent.loadMessages(msgs);
+      currentSessionFile = name; // continuing this conversation keeps auto-saving into the same file
+      await restoreTaskState(name); // ROADMAP 1.1: the plan-tool state rides with its session
+      return json(res, 200, { ok: true, messages: agent.visibleMessages() });
+    }
+
+    // ROADMAP 0.6 — TRASH: deleting a session moves it to .sessions/.trash
+    // (never unlink) — the lost 72-message timeline can never happen again.
+    if (req.method === "DELETE" && p.startsWith("/api/sessions/")) {
+      const name = safeSessionName(decodeURIComponent(p.slice("/api/sessions/".length)));
+      if (!name) return json(res, 400, { ok: false, error: "bad session name" });
+      // ROADMAP 0.7: the RUNNING conversation's file is off-limits mid-turn —
+      // the auto-save would recreate it and the trash copy would go stale.
+      if (busy && name === currentSessionFile)
+        return json(res, 409, { ok: false, error: "agent busy — this session is being auto-saved by the running turn" });
+      const ok = await sessionStore.delete(name);
+      if (!ok) return json(res, 404, { ok: false, error: "session not found" });
+      if (currentSessionFile === name) currentSessionFile = null; // next turn starts a new conversation file
+      return json(res, 200, { ok: true, trashed: name, sessions: await listSessions() });
+    }
+    if (p === "/api/sessions/trash" && req.method === "GET") {
+      return json(res, 200, { trash: await sessionStore.trashList() });
+    }
+    if (p === "/api/sessions/trash/restore" && req.method === "POST") {
+      if (busy) return json(res, 409, { ok: false, error: "agent busy — stop the current run before restoring" });
+      const body = await readBody(req);
+      const file = String(body.file ?? "");
+      const restored = await sessionStore.restore(file);
+      if (!restored) return json(res, 404, { ok: false, error: "trash file not found" });
+      return json(res, 200, { ok: true, restored, sessions: await listSessions() });
+    }
+
+    return json(res, 404, { error: "not found" });
+  } catch (e) {
+    return json(res, 500, { error: e instanceof Error ? e.message : String(e) });
+  }
+}
+
+/* ─── listen ───────────────────────────────────────────────────── */
+
+const requestedPort = Number(argValue("--port") ?? 0) || 0;
+const server = http.createServer((req, res) => void handle(req, res));
+
+// PORT RESILIENCE (live 07/11: a stale test server held 8971 and the
+// Electron app DIED with an EADDRINUSE dialog — "agent server exited
+// early"). On an explicit-port collision, walk UP (port+1 … +20) instead
+// of dying; the READY line always carries the ACTUAL bound port and the
+// Electron launcher reads it, so the app connects wherever we land.
+let portRetries = 0;
+server.on("error", (err: NodeJS.ErrnoException) => {
+  if (err.code === "EADDRINUSE" && requestedPort !== 0 && portRetries < 20) {
+    portRetries++;
+    const next = requestedPort + portRetries;
+    process.stdout.write(`CANAGENT_PORT_BUSY ${next - 1} — retrying on ${next}\n`);
+    server.close();
+    server.listen(next, "127.0.0.1");
+    return;
+  }
+  process.stderr.write(`CANAGENT_SERVER_ERROR ${err.stack || err.message}\n`);
+  process.exit(1);
+});
+
+server.listen(requestedPort, "127.0.0.1", () => {
+  const address = server.address();
+  const port = typeof address === "object" && address ? address.port : requestedPort;
+  // PORT CLARITY (5.4 polish, live: a half-dead process held 8971 and the
+  // standalone server silently drifted to a random port — say it out loud).
+  if (requestedPort !== 0 && port !== requestedPort) {
+    process.stdout.write(`CANAGENT_PORT_BUSY ${requestedPort} — serving on ${port} instead\n`);
+  }
+  process.stdout.write(`CANAGENT_SERVER_READY ${port}${cwdArg ? ` ${getCwd()}` : ""}\n`);
+  // STARTUP GENERATION-CAP PROBE (radical RCA): a long-running Kobold fills
+  // its context and starves every new generation to a few hundred tokens —
+  // measure ONCE at boot (async, never blocks) so the user learns in the
+  // first minutes instead of after hours of failing tasks.
+  setTimeout(() => agent.probeGenerationCap(), 4000);
+  // read the server's REAL context size (llama.cpp /props) so prompts are
+  // token-budgeted from the first request — never a 400 exceed kill
+  agent.probeServerContext();
+  // PANEL BOOT (2026-11-05): start the plugin host NOW — the side-panel
+  // browser was dead ("browser plugin not loaded yet") until the first task
+  void agent.loadPluginsNow().catch(() => { /* plugin failures surface elsewhere */ });
+});
+
+process.on("uncaughtException", (err) => {
+  try { sendEvent(process.stdout as unknown as http.ServerResponse, { type: "fatal", error: String(err) }); } catch {}
+  process.stderr.write(`uncaught: ${err.stack ?? err}\n`);
+});
+
+// best-effort final save on graceful shutdown signals (standalone / POSIX —
+// on Windows TerminateProcess gives no chance, the 15s heartbeat covers it)
+for (const sig of ["SIGTERM", "SIGINT"] as const) {
+  process.on(sig, () => {
+    for (const t of terms.values()) termKill(t); // panel terminals: no orphans
+    void persistSession().catch(() => {}).finally(() => process.exit(0));
+  });
+}

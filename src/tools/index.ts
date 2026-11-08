@@ -1,0 +1,1598 @@
+import { ToolError, type Tool, type ToolContext, type ToolResult } from "../types";
+import { diffForEdit, diffForWrite } from "../diff";
+import { detectPython, venvPathDir, type PythonInfo } from "../pythonenv";
+import { detectTestFramework, pickRelatedTests } from "../testmate";
+import { loadLedger, findLastGreen } from "../snapledger";
+import { diffSnapshots } from "../snapshot";
+import { classifyBashCommand } from "./bashguard";
+import fs from "node:fs";
+import fsp from "node:fs/promises";
+import path from "node:path";
+import { exec, execFile } from "node:child_process";
+
+/* ───────────────────────── shared helpers ───────────────────────── */
+
+function str(args: Record<string, unknown>, key: string, required = true): string {
+  const v = args[key];
+  if (typeof v !== "string" || (!required && v === "")) {
+    if (required && (v === undefined || v === null)) {
+      throw new ToolError(
+        `Missing required parameter: "${key}" — put it INSIDE this tool's arguments. ` +
+          `Every tool call must use the EXACT argument names from the function schema (all of them are required).`,
+      );
+    }
+  }
+  if (required && typeof v !== "string") {
+    throw new ToolError(`Parameter "${key}" must be a string`);
+  }
+  return (v as string) ?? "";
+}
+
+/** Resolve a user-supplied path; forbid escaping the project root. */
+function resolveInCwd(ctx: ToolContext, p: string): string {
+  if (!p || path.isAbsolute(p) === false && p.trim() === "") {
+    throw new ToolError("Path cannot be empty");
+  }
+  const abs = path.isAbsolute(p) ? path.normalize(p) : path.resolve(ctx.cwd, p);
+  const rootAbs = path.resolve(ctx.cwd);
+  const rel = path.relative(rootAbs, abs);
+  if (rel.startsWith("..") || path.isAbsolute(rel)) {
+    throw new ToolError(
+      `Access denied: path is outside the project root.\n  project root: ${rootAbs}\n  requested:    ${abs}`,
+    );
+  }
+  return abs;
+}
+
+/* ── MUTABLE-TARGET HARDENING (deep audit 2026-11-04) ───────────────────
+ *  resolveInCwd protects READS and WRITES alike from textual escapes, but:
+ *  1. the agent's own state (`.canagent/` snapshots + ledger, `.sessions/`,
+ *     any real `.git/`) lived INSIDE the jail — the model could erase its
+ *     own undo history and audit trail with one write call;
+ *  2. containment was TEXTUAL: a junction/symlink created via bash aliased
+ *     an outside directory to an inside path;
+ *  3. AGENTS.md — the persistent memory injected into every future system
+ *     prompt — was model-writable with zero friction (prompt-poisoning). ── */
+const PROTECTED_STATE = /(^|[\\/])\.(canagent|sessions|git)([\\/]|$)/i;
+
+async function resolveMutableInCwd(ctx: ToolContext, p: string): Promise<string> {
+  const abs = resolveInCwd(ctx, p);
+  if (PROTECTED_STATE.test(abs)) {
+    throw new ToolError(
+      `Access denied: "${p}" targets the agent's own state (.canagent / .sessions / .git). ` +
+        `That state holds your undo history and session audit trail — it is never model-mutable.`,
+    );
+  }
+  // symlink/junction escape: resolve what ALREADY EXISTS (the file itself may
+  // be new — its parent directory is what can alias outside)
+  try {
+    const realDir = await fsp.realpath(path.dirname(abs));
+    const realAbs = path.join(realDir, path.basename(abs));
+    const rel = path.relative(path.resolve(ctx.cwd), realAbs);
+    if (rel.startsWith("..") || path.isAbsolute(rel)) {
+      throw new ToolError(
+        `Access denied: "${p}" resolves through a link to ${realAbs} — outside the project root.`,
+      );
+    }
+  } catch (e) {
+    if (e instanceof ToolError) throw e; // our own escape verdict — fatal
+    /* parent not a link / not created yet — fine */
+  }
+  // AGENTS.md = persistent memory: every write needs an explicit human yes
+  if (/^agents\.md$/i.test(path.basename(abs)) && path.dirname(abs) === path.resolve(ctx.cwd)) {
+    const ok = ctx.requestApproval
+      ? await ctx.requestApproval(
+          "the target is AGENTS.md — this file is injected into EVERY future session's system prompt, so its content steers all later agent behavior",
+        )
+      : false;
+    if (!ok) {
+      throw new ToolError(
+        "WRITE BLOCKED: AGENTS.md is the agent's persistent memory. Writing it requires explicit user approval " +
+          "(it was not granted). Present the change you want to make to the user instead.",
+      );
+    }
+  }
+  return abs;
+}
+
+/* ── DEPENDENCY-SHADOWING GUARD (live E2E 30/10 14:14): the model, failing
+ *  httpx API calls, tried to "fix" it by WRITING A FAKE httpx.py + httpx/
+ *  package into the workspace to shadow the real library — catastrophic
+ *  scope violation. Block writes/edits that shadow well-known third-party
+ *  packages; direct the model to fix its own imports/usage instead. ── */
+const SHADOWED_PACKAGES = new Set([
+  "fastapi", "uvicorn", "starlette", "sqlalchemy", "pydantic", "pydantic_settings",
+  "httpx", "requests", "aiohttp", "pytest", "numpy", "pandas", "flask", "django",
+  "jwt", "jose", "passlib", "bcrypt", "alembic", "aiosqlite", "asyncpg", "psycopg2",
+  "sqlmodel", "celery", "redis", "email_validator", "python_multipart", "multipart",
+  "certifi", "urllib3", "crypto", "setuptools", "typing_extensions", "anyio",
+]);
+
+/** Returns an error string when the path shadows a third-party package. */
+function dependencyShadowError(p: string): string | null {
+  const norm = p.replace(/\\/g, "/").replace(/^\.\//, "").toLowerCase();
+  const first = norm.split("/")[0].replace(/\.(py|pyd)$/, "");
+  // a top-level module file OR a package folder named after a real dependency
+  if (norm === first || norm === first + "/__init__.py" || norm === first + ".py") {
+    if (SHADOWED_PACKAGES.has(first))
+      return `DEPENDENCY SHADOWING BLOCKED: creating "${p}" would shadow the real installed "${first}" package and break every import in the environment. ` +
+        `Never re-implement third-party libraries. Fix YOUR code against the installed library's API instead ` +
+        `(check its real signature with: python -c "import inspect, ${first}; print(inspect.signature(${first}.<symbol>))"). Your file was NOT written.`;
+  }
+  return null;
+}
+
+/* ── GLOBAL-PYTHON-HOOK GUARD (live E2E 30/10 16:06): failing httpx API calls,
+ *  the model wrote sitecustomize.py — a file Python auto-imports at EVERY
+ *  interpreter start — to monkey-patch httpx.AsyncClient globally. Environment-
+ *  level scope violation, same family as dependency shadowing: it silently
+ *  alters behavior of every later process, test and tool call in the workspace
+ *  (cwd IS on sys.path). Block like shadowing; fix the real code instead. ── */
+const GLOBAL_HOOK_FILES = new Set(["sitecustomize.py", "usercustomize.py"]);
+
+/** Returns an error string when the path is a global Python auto-import hook. */
+function globalHookError(p: string): string | null {
+  const norm = p.replace(/\\/g, "/").replace(/^\.\//, "").toLowerCase();
+  const base = norm.split("/").pop() ?? "";
+  if (GLOBAL_HOOK_FILES.has(base) || /\.pth$/.test(base))
+    return `GLOBAL PYTHON HOOK BLOCKED: writing "${p}" is forbidden — sitecustomize.py / usercustomize.py / .pth files are auto-imported by EVERY Python process in this workspace and would silently monkey-patch the whole environment (hidden side effects, impossible debugging). ` +
+      `Fix YOUR code's imports/usage against the installed library instead. Your file was NOT written.`;
+  return null;
+}
+
+/* ── ARG RESCUE (live: gpt-oss degrades on strict arg names in long contexts,
+ *    burning rounds on rejections while its INTENT was perfectly clear) ── */
+const EDIT_ARG_ALIASES: Array<[string, string[]]> = [
+  ["oldString", ["old", "old_str", "old_string", "old_text", "oldText", "search", "find", "before", "original", "pattern", "existing"]],
+  ["newString", ["new", "new_str", "new_string", "new_text", "newText", "replace", "replacement", "after", "updated", "with", "value"]],
+];
+const PATH_ARG_ALIASES = ["file_path", "filepath", "filename", "file", "target"];
+
+/** Rescue the model's arg shapes IN PLACE before validation: (a) flatten one
+ *  nested payload level ({"args":{…}} or any object key holding the canonical
+ *  fields), (b) accept common alternate names for oldString/newString/path.
+ *  Only fills MISSING canonical keys — explicit args always win. */
+function rescueArgs(args: Record<string, unknown>): void {
+  for (const v of Object.values(args)) {
+    if (v && typeof v === "object" && !Array.isArray(v)) {
+      for (const [k, iv] of Object.entries(v as Record<string, unknown>))
+        if (args[k] === undefined && (typeof iv !== "object" || iv === null)) args[k] = iv;
+    }
+  }
+  for (const [canon, alts] of EDIT_ARG_ALIASES) {
+    if (args[canon] !== undefined) continue;
+    for (const a of alts) if (typeof args[a] === "string") { args[canon] = args[a]; break; }
+  }
+  if (args.path === undefined) {
+    for (const a of PATH_ARG_ALIASES) if (typeof args[a] === "string") { args.path = args[a]; break; }
+    // {"name":"x.py"} — only when it LOOKS like a file (the agent layer does
+    // the same test on the tel path; this covers content-block calls)
+    if (args.path === undefined && typeof args.name === "string" && /\.[A-Za-z0-9]{1,8}$/.test(args.name.trim()))
+      args.path = (args.name as string).trim();
+  }
+}
+
+
+function fmtRange(content: string, offset?: unknown, limit?: unknown): ToolResult {
+  const lines = content.split("\n");
+  const start = Math.max(1, Number(offset) || 1);
+  const max = Number(limit) || 2000;
+  const end = Math.min(lines.length, start - 1 + max);
+  const slice = lines.slice(start - 1, end);
+  const truncated = start > 1 || end < lines.length;
+  const out = slice
+    .map((l, i) => `${String(start + i).padStart(5)}: ${l}`)
+    .join("\n");
+  return {
+    output:
+      out +
+      (truncated ? `\n\n(showing lines ${start}-${end} of ${lines.length} total)` : ""),
+    truncated,
+  };
+}
+
+/* ── 1) Shell Interceptor: pre-execution Windows lint ────────────────────── */
+
+/** Windows-only pre-execution lint. The model fired POSIX syntax at cmd.exe
+ *  repeatedly ($(), tee, | grep, single quotes…) and every call silently
+ *  mangled or failed, burning a round each time. Rejecting BEFORE execution
+ *  returns an actionable hint in the SAME round instead. A lone `&` is NOT
+ *  rejected (&& chains and the start "" /B recipe are legit cmd).
+ *
+ *  A4 — binary rejections are now AVAILABILITY-AWARE: Git-for-Windows ships
+ *  ls/grep/head… and when its usr/bin IS on PATH those commands work fine
+ *  under cmd.exe, so a blind reject was a false rejection. Syntax-level
+ *  POSIX constructs stay unconditional (cmd.exe breaks on them regardless
+ *  of which binaries exist). Availability is probed once via `where` and
+ *  cached for the session (cold cache = reject, the old safe behavior). */
+export const unixToolCache = new Map<string, boolean>();
+let unixToolWarm: Promise<void> | null = null;
+
+const UNIX_TOOL_NAMES = ["ls", "cat", "rm", "mv", "cp", "touch", "which", "uname", "grep", "head", "tail", "tee", "xargs"];
+
+async function commandAvailable(name: string): Promise<boolean> {
+  const hit = unixToolCache.get(name);
+  if (hit !== undefined) return hit;
+  const found = await new Promise<boolean>((resolve) => {
+    execFile("where", [name], { timeout: 2000, windowsHide: true }, (err, stdout) => {
+      resolve(!err && typeof stdout === "string" && stdout.trim().length > 0);
+    });
+  });
+  unixToolCache.set(name, found);
+  return found;
+}
+
+/** One-time session probe of the known Unix tools (win32 only). Awaited
+ *  before the first bash lint; afterwards the cache answers instantly. */
+export function warmUnixToolProbe(): Promise<void> {
+  if (process.platform !== "win32") return Promise.resolve();
+  if (!unixToolWarm) {
+    unixToolWarm = Promise.all(UNIX_TOOL_NAMES.map((n) => commandAvailable(n))).then(() => {});
+  }
+  return unixToolWarm;
+}
+
+/** Pure, testable core: `avail` answers "is this binary on PATH?". */
+export function lintWindowsCommandWith(avail: (name: string) => boolean, command: string): string | null {
+  if (process.platform !== "win32") return null;
+  // strip double-quoted regions first so legitimate quoted text never trips
+  const stripped = command.replace(/"(?:[^"\\]|\\.)*"/g, '""');
+  const reject = (why: string) => {
+    const toolHint = /Unix binary/.test(why)
+      ? "\nUse the NATIVE tools instead: read/grep/list/walk/glob (faster, safer, no shell needed)."
+      : "";
+    return (
+      `ERROR: REJECTED: ${why} is POSIX syntax — this command runs under Windows cmd.exe where it fails or mangles output, so it was NOT executed.\n` +
+      "Valid cmd syntax: double quotes only, && chains, 2>&1 redirection, NUL instead of /dev/null.\n" +
+      "If the logic needs more than 2 chained steps, WRITE a small Python runner script (e.g. _runner.py using subprocess, printing labeled results) and run: python _runner.py" +
+      toolHint
+    );
+  };
+  // (1) unconditional syntax checks — cmd.exe breaks on these no matter what
+  const syntax: Array<[RegExp, string]> = [
+    [/\$\((?:[^()]*|\([^()]*\))*\)/, "command substitution $(...)"],
+    [/\$\{[^}]*\}/, "parameter expansion ${...}"],
+    [/`[^`\n]*`/, "backtick command substitution"],
+    [/'[^'\n]*'/, "single-quoted argument (cmd.exe takes double quotes only)"],
+  ];
+  for (const [re, why] of syntax) {
+    if (re.test(stripped)) return reject(why);
+  }
+  // (2) binary checks — rejected only when the binary is genuinely absent
+  const lead = /^\s*(ls|cat|rm|mv|cp|touch|which|uname)\b/.exec(stripped);
+  if (lead && !avail(lead[1])) return reject("a Unix binary (ls/cat/rm/mv/cp/touch…) — cmd.exe has none of these");
+  const binaryChecks: Array<[RegExp, string, string[]]> = [
+    [/\btee\b/, "tee", ["tee"]],
+    [/\|\s*grep\b/, "piping into grep", ["grep"]],
+    [/\bxargs\b/, "xargs", ["xargs"]],
+    [/\b(?:head|tail)\s+-\d/, "head/tail -N", ["head", "tail"]],
+  ];
+  for (const [re, why, names] of binaryChecks) {
+    if (re.test(stripped) && names.every((n) => !avail(n))) return reject(why);
+  }
+  return null;
+}
+
+export function lintWindowsCommand(command: string): string | null {
+  // cold cache = "not available" = the old safe reject; the session probe
+  // (warmUnixToolProbe) fills the cache before the first real command.
+  return lintWindowsCommandWith((n) => unixToolCache.get(n) === true, command);
+}
+
+/* ── 2) Traceback Pruner: framework-frame collapse ───────────────────────── */
+
+/** Collapse Python/pytest tracebacks: drop File-line pairs that belong to
+ *  third-party frameworks (site-packages, anyio, starlette, fastapi,
+ *  pydantic, sqlalchemy, uvicorn, pytest internals…), keeping the app's own
+ *  frames and the exception line. A 26B model reading the full traceback
+ *  drowns in framework internals — with real sessions showing 45+ blind-fix
+ *  rounds as a result. Non-traceback text (e.g. pytest compact lines) passes
+ *  through untouched. */
+export function pruneFrameworkFrames(text: string): string {
+  if (!text.includes("Traceback (most recent call last):")) return text;
+  const libRe =
+    /[/\\]?(site-packages|anyio|starlette|fastapi|pydantic|sqlalchemy|uvicorn|_pytest|pytest|pluggy|unittest)[/\\]/i;
+  const lines = text.split("\n");
+  const out: string[] = [];
+  let pruned = 0;
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    const fileM = /^\s+File "([^"]+)", line \d+/.exec(line);
+    if (!fileM) {
+      out.push(line);
+      continue;
+    }
+    const isLib = libRe.test(path.dirname(fileM[1]).toLowerCase());
+    if (!isLib) {
+      out.push(line);
+      if (i + 1 < lines.length) out.push(lines[++i]); // keep its code line
+      continue;
+    }
+    if (pruned === 0) out.push("  [third-party framework frames pruned — application frames + exception follow]");
+    pruned++;
+    i++; // skip the framework frame's code line too
+  }
+  if (pruned <= 0) return text;
+  return out.join("\n");
+}
+
+/* ── 3) Contextual Error Hints: deterministic feedback injection ─────────── */
+
+/** Return ONE actionable hint for the first matching failure signature, or
+ *  null. Appended to failing bash results so the model gets the fix vector
+ *  without wasting a round rediscovering a textbook cause. */
+export function errorHintFor(output: string): string | null {
+  const has = (s: string) => output.includes(s);
+  let hint: string | null = null;
+  // ── BENCH-PROVEN TRAPS (live booking-bench 07/11: each one burned a
+  //    full agent run — the hints name the EXACT fix vector) ──
+  if (has("Invalid args for response field!") && has("AsyncSession")) {
+    // the DI-wiring trap: a DB param annotated without its Depends default
+    let at = "";
+    let mm;
+    const frames: string[] = [];
+    while ((mm = /File "([^"]+\.py)", line (\d+)/g.exec(output))) frames.push(mm[1] + ":" + mm[2]);
+    if (frames.length) at = frames[frames.length - 1];
+    hint =
+      "FastAPI dependency-wiring bug: a parameter annotated `AsyncSession` is MISSING its Depends default (or got `= None`). " +
+      "Every DB param MUST read exactly: `db: AsyncSession = Depends(get_db)` (your own get_db/get_async_session). " +
+      (at ? "The import chain dies at " + at + " — read THAT function first. " : "") +
+      "Never annotate a DB param without its Depends default, and never write '= None # injected later'.";
+  } else if (has("'coroutine' object has no attribute")) {
+    hint =
+      "Missing `await` on an async call (SQLAlchemy async style): every `db.execute(...)` / session call MUST be awaited. " +
+      "If a HELPER function does DB work it must itself be `async def` AND every call site must await it — a sync helper calling db.execute is always wrong in async SQLAlchemy. " +
+      "Fix the function AND its call sites together, then re-run.";
+  } else if (/NameError: name '([A-Za-z_][\w]*)' is not defined/.test(output)) {
+    const nm = /NameError: name '([A-Za-z_][\w]*)' is not defined/.exec(output)?.[1] ?? "";
+    hint =
+      "NameError: '" + nm + "' is used but never imported/defined. Add the missing import (or definition) in the SAME edit — partial fixes cascade: each missing import is one more failed round.";
+  } else if (has("database is locked")) {
+    hint =
+      "SQLite is being written by another connection/transaction. In tests prefer a fresh in-memory DB per test (sqlite+aiosqlite:///:memory:); in live code call await session.commit() (or close()) before another connection touches the file.";
+  } else if (has("no such table")) {
+    hint =
+      "The schema was never created on the database the query hits — OR (the classic trap) you have TWO engines: a test fixture running create_all on ITS OWN in-memory engine while the app still queries the FILE-backed one. " +
+      "Fix by pointing BOTH at the same database: either override the app's get_db dependency to yield the fixture session (app.dependency_overrides[get_db] = ...), or run create_all on the APP's engine at startup (lifespan) and drop the fixture's own engine. " +
+      "Diagnose first: grep where the missing table's create_all runs and compare its engine URL with the one the failing query uses.";
+  } else if (/SIGTERM|timed out|TimeoutError|Execution timeout/i.test(output)) {
+    hint =
+      "A hang was killed: protect every network/socket/queue await with asyncio.wait_for(x, timeout=N) and let the whole test suite share ONE event loop (pytest-asyncio). Ping-pong servers must be reachable via 127.0.0.1 on an unoccupied port.";
+  } else if (has("UnboundLocalError")) {
+    hint =
+      "A local variable shadows/coincides with an imported module (or the assignment runs on a code path your function skipped). Rename the local or ensure it is assigned before first use.";
+  } else if (/(ModuleNotFoundError|ImportError):\s*No module named '([^']+)'/.test(output)) {
+    // sanitize BEFORE interpolation: this text can be persisted into AGENTS.md
+    // (durable learnings) — only a plain package/module identifier may pass.
+    const modRaw = /(ModuleNotFoundError|ImportError):\s*No module named '([^']+)'/.exec(output)?.[2] ?? "";
+    const mod = modRaw.replace(/[^\w.\-]/g, "").slice(0, 60);
+    hint =
+      mod
+        ? `The module '${mod}' is not importable: pip install ${mod.split(".")[0]} if third-party; if it is YOUR package, run from the project root and/or add __init__.py (check spelling against walk/list output).`
+        : "A module is not importable: install it (pip install) if third-party; if it is YOUR package, run from the project root and the package dir must have __init__.py.";
+    // BATCH DIAGNOSIS (session RCA 06/11: one ImportError chain cost 8 rounds
+    // — one import fixed per round, full pytest re-run after each). One
+    // compileall pass prints EVERY broken file+line in a single round.
+    hint +=
+      " Import chains fail as a SET: diagnose them in ONE round with `python -m compileall -q <your_src_dirs>` (prints every broken file+line), fix them in a batch, THEN run the tests — never one import per round.";
+  } else if (has("no tests ran")) {
+    hint =
+      "pytest collected ZERO test files (exit code 5): no test_*.py exists yet. WRITE your tests first (e.g. tests/test_api.py at the project root, with real assertions), then run pytest again — re-running it empty can never pass.";
+  } else if (has("got an unexpected keyword argument 'app'") || /AsyncClient\(\) got an unexpected keyword/.test(output)) {
+    hint =
+      "httpx >= 0.27 REMOVED AsyncClient(app=...) — pass an explicit ASGI transport instead: transport = httpx.ASGITransport(app=app); client = httpx.AsyncClient(transport=transport, base_url=\"http://test\"). Never create wrapper modules that shadow the httpx package itself.";
+  } else if (has("address already in use") || has("10048")) {
+    hint =
+      "The port is still held by a previous run: find the PID with netstat -ano and stop THAT exact PID (never taskkill by image name).";
+  } else if (has("PermissionError") || has("WinError 32")) {
+    hint =
+      "A file/process is held by another process: stop the holder by its exact PID, close other test runs, and never delete a directory your own code created as part of the task.";
+  }
+  return hint ? `HINT: ${hint}` : null;
+}
+
+/* ── 4) Pre-write AST validation for Python files ────────────────────────── */
+
+/** Parse a .py file's content with CPython's ast before/after saving. Returns
+ *  "line N: message" on syntax failure, null when fine — or when python is
+ *  unavailable/timed out (silent skip; never blocks the write). */
+const PY_SYNTAX_SNIPPET =
+  "import sys, ast\n" +
+  "src = sys.stdin.read()\n" +
+  "try:\n" +
+  "    ast.parse(src)\n" +
+  "except SyntaxError as e:\n" +
+  "    print('SYNTAX_ERROR|' + str(e.lineno) + '|' + str(e.msg))\n";
+
+export function pySyntaxCheck(content: string, cwd?: string): Promise<string | null> {
+  return new Promise((res) => {
+    let done = false;
+    const settle = (v: string | null) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      res(v);
+    };
+    const timer = setTimeout(() => {
+      try { child.kill(); } catch { /* already gone */ }
+      settle(null);
+    }, 3000);
+    let child: ReturnType<typeof execFile>;
+    // A5 — use the resolved interpreter (project venv wins) when a cwd is
+    // given; bare `python` remains the fallback for legacy callers.
+    void (async () => {
+      const py: PythonInfo | null = cwd ? await detectPython(cwd) : null;
+      const cmd = py?.exe ?? "python";
+      const argv = [...(py?.args ?? []), "-c", PY_SYNTAX_SNIPPET];
+      try {
+        child = execFile(cmd, argv, { maxBuffer: 64 * 1024 }, (err, stdout) => {
+          if (err && !String(stdout).includes("SYNTAX_ERROR")) settle(null);
+          else {
+            const m = /SYNTAX_ERROR\|(.*?)\|(?:\s*)?([\s\S]*)/.exec(String(stdout));
+            settle(m ? `line ${m[1]}: ${m[2].trim() || "invalid syntax"}` : null);
+          }
+        });
+        child.stdin?.end(content);
+      } catch {
+        settle(null);
+      }
+    })();
+  });
+}
+
+/* ────────────────────────────────── tools ────────────────────────────────── */
+
+const readTool: Tool = {
+  spec: {
+    name: "read",
+    description:
+      "Read a text file. Returns numbered lines (`   N: text` — the numbers are reference decoration, NEVER part of the file: do not copy them into edit oldString). Use `offset`/`limit` (units: lines) for big files. Prefer over bash `cat`.",
+    parameters: {
+      path: "File path, absolute or relative to project root",
+      offset: "1-based line number to start from (optional)",
+      limit: "max lines to show, default 2000 (optional)",
+    },
+  },
+  run: async (args, ctx) => {
+    const p = str(args, "path");
+    const abs = resolveInCwd(ctx, p);
+    let stat;
+    try {
+      stat = await fsp.stat(abs);
+    } catch {
+      throw new ToolError(`File not found: ${p}`);
+    }
+    if (stat.isDirectory()) {
+      const entries = await fsp.readdir(abs);
+      return { output: `Directory ${p} contains:\n` + entries.map((e) => `  - ${e}`).join("\n") };
+    }
+    const content = await fsp.readFile(abs, "utf8");
+    return fmtRange(content, args.offset, args.limit);
+  },
+};
+
+/** Per-path no-op write counter (see writeImpl): 1st identical rewrite is a
+ *  friendly success, a repeat is phantom work → hard rejection. */
+const noOpWrites = new Map<string, number>();
+
+/** Shared write core: save + diff + python-syntax note (used by writeTool and
+ *  the write→edit lift). */
+async function writeImpl(abs: string, p: string, content: string, cwd?: string): Promise<ToolResult> {
+  const shadow = dependencyShadowError(p);
+  if (shadow) throw new ToolError(shadow);
+  const hook = globalHookError(p);
+  if (hook) throw new ToolError(hook);
+  await fsp.mkdir(path.dirname(abs), { recursive: true });
+  const existed = fs.existsSync(abs);
+  // old content for a real OpenCode-style diff (overwrites only)
+  let oldText: string | undefined;
+  if (existed) {
+    try { oldText = await fsp.readFile(abs, "utf8"); } catch { oldText = undefined; }
+  }
+  // PHANTOM-WORK REJECTION, recalibrated (session RCA 06/11: the 9-line
+  // lecture burned context and still cost a round). FIRST identical rewrite
+  // is an honest, friendly no-op success — the model just moves on. A REPEAT
+  // (same path, still zero-change) is the phantom-work loop → hard ERROR so
+  // the failure-streak machinery engages.
+  if (existed && oldText !== undefined && oldText === content) {
+    const seen = (noOpWrites.get(abs) ?? 0) + 1;
+    noOpWrites.set(abs, seen);
+    if (seen === 1) {
+      const lines0 = content === "" ? 0 : content.split("\n").length;
+      return {
+        output: `OK — no change: ${p} already contains exactly this content (${lines0} lines). Do not rewrite this file; proceed to the NEXT concrete step.`,
+      };
+    }
+    throw new ToolError(
+      `NO-OP WRITE REJECTED (repeat #${seen}): ${p} already contains EXACTLY this content — rewriting it can never change anything. ` +
+      "If you are debugging a failing test, run the test with bash, read the REAL error it prints, and fix that error in place with edit. " +
+      "If the error is an ImportError/ModuleNotFoundError, the file content is NOT the problem — run the failing import directly as ONE bash command (`python -c \"import <module>\"`) and read the real traceback.",
+    );
+  }
+  noOpWrites.delete(abs);
+  await atomicWrite(abs, content);
+  const lines = content === "" ? 0 : content.split("\n").length;
+  let meta;
+  try { meta = diffForWrite(content, oldText); } catch { meta = undefined; }
+  let output = `${existed ? "Overwrote" : "Created"} ${p} (${lines} lines)`;
+  // Pre-write AST validation for Python: surface syntax/indentation errors
+  // IMMEDIATELY (same round) instead of letting pytest discover them later.
+  // Never blocks the save — the note tells the model when to ignore it.
+  if (p.toLowerCase().endsWith(".py")) {
+    const synErr = await pySyntaxCheck(content, cwd);
+    if (synErr)
+      output +=
+        `\nNOTE: saved, but a Python syntax check FAILED (${synErr}). ` +
+        "Fix it with edit if the file is complete; IGNORE this note if you are writing the file in split chunks (validate only after the final chunk).";
+  }
+  // B2 — silent quality gate: ruff error-only rules (py) / node --check (js)
+  try {
+    const lintNote = await postWriteLint(abs, cwd ?? path.dirname(abs));
+    if (lintNote) output += `\n${lintNote}`;
+  } catch { /* best-effort — never block a save on lint tooling */ }
+  return { output, meta };
+}
+
+/** ATOMIC WRITE (deep audit P2-12): write to a sibling temp file then rename
+ *  over the target — a crash/power-loss mid-write can no longer leave a
+ *  truncated file (the rename is atomic on the same volume; the unlink+rename
+ *  fallback covers the rare Windows EPERM case). */
+async function atomicWrite(abs: string, data: string): Promise<void> {
+  const tmp = `${abs}.cantmp`;
+  await fsp.writeFile(tmp, data, "utf8");
+  try {
+    await fsp.rename(tmp, abs);
+  } catch {
+    try { await fsp.unlink(abs); } catch { /* dest absent — fine */ }
+    await fsp.rename(tmp, abs);
+  }
+}
+
+/** Shared edit core: exact find/replace with uniqueness rules + positioned
+ *  diff (used by editTool and the write→edit lift). */
+async function editImpl(abs: string, p: string, oldStr: string, newStr: string, replaceAll: boolean): Promise<ToolResult> {
+  const shadow = dependencyShadowError(p);
+  if (shadow) throw new ToolError(shadow);
+  const hook = globalHookError(p);
+  if (hook) throw new ToolError(hook);
+  if (oldStr === newStr) throw new ToolError(
+    "EDIT NO-OP: oldString and newString are IDENTICAL — the change you are attempting is ALREADY in place in the file " +
+    "(or your edit contains no real modification). Verify with a quick read/grep, then move to your NEXT concrete step. " +
+    "If you truly intend to change something, the new text must actually differ from the old text. Your file was NOT modified.",
+  );
+  let content: string;
+  try {
+    content = await fsp.readFile(abs, "utf8");
+  } catch {
+    throw new ToolError(`File not found: ${p}`);
+  }
+  // ENCODING GUARD (deep audit P1-7): a non-UTF-8 file (CP1256 Arabic legacy,
+  // UTF-16, GBK…) decodes with U+FFFD replacements — a successful edit would
+  // then write the mojibake back as UTF-8, PERMANENTLY corrupting the file.
+  if (content.includes("�")) {
+    throw new ToolError(
+      `EDIT REFUSED: ${p} is not valid UTF-8 (it contains replacement characters). ` +
+        "A read-modify-write here would corrupt the file permanently. Convert it to UTF-8 first " +
+        "(e.g. PowerShell: Get-Content -Encoding Default | Set-Content -Encoding UTF8) and retry.",
+    );
+  }
+  // CRLF RECOVERY (deep audit P2-13): a \n-based oldString can never match a
+  // CRLF file byte-for-byte — every first edit to a CRLF file used to burn a
+  // round. Retry the match in the file's own EOL style (\n in the model's
+  // strings is rewritten to \r\n), so the replacement lands on the first try.
+  if (!content.includes(oldStr) && /\r\n/.test(content) && oldStr.includes("\n")) {
+    const crlfOld = oldStr.replace(/\r?\n/g, "\r\n");
+    if (content.includes(crlfOld)) {
+      oldStr = crlfOld;
+      newStr = newStr.replace(/\r?\n/g, "\r\n");
+    }
+  }
+  let count = 0;
+  let idx = 0;
+  while (true) {
+    const i = content.indexOf(oldStr, idx);
+    if (i === -1) break;
+    count++;
+    if (!replaceAll && count > 1) break;
+    idx = i + oldStr.length;
+  }
+  if (count === 0) {
+    // ROADMAP 1.2 — LINE-NUMBER CONTAMINATION CATCH: the read tool prefixes
+    // every line with `   N: `. When the model copies that decoration into
+    // oldString, the match can NEVER succeed — name the exact disease
+    // instead of the generic "not found" (live: repeated oldString-not-found
+    // rounds right after reads).
+    if (/^\s*\d{1,5}:\s/m.test(oldStr)) {
+      throw new ToolError(
+        `oldString not found in ${p} — AND it contains READ-OUTPUT LINE NUMBERS (\`   N: \`). ` +
+          "Those numbers are decoration from the read tool, never part of the file. " +
+          "Copy the RAW text WITHOUT the `   N: ` prefix, then retry this exact edit.",
+      );
+    }
+
+    // Whitespace / indentation / CRLF mismatch recovery
+    const norm = (s: string) => s.replace(/\r\n/g, "\n").replace(/[ \t]+/g, " ").trim();
+    const oldNorm = norm(oldStr);
+    const contentLines = content.replace(/\r\n/g, "\n").split("\n");
+    const oldLines = oldStr.replace(/\r\n/g, "\n").split("\n");
+    const oldLinesCount = oldLines.length;
+
+    let matchLineIdx = -1;
+    let wsWindow = "";
+    for (let i = 0; i <= contentLines.length - oldLinesCount; i++) {
+      const window = contentLines.slice(i, i + oldLinesCount).join("\n");
+      if (norm(window) === oldNorm) {
+        wsWindow = window;
+        matchLineIdx = i + 1;
+        break;
+      }
+    }
+
+    // WHITESPACE AUTO-APPLY (session RCA 06/11: every whitespace mismatch was
+    // an ERROR round — ~90s each — while the match itself was proven). The
+    // window EQUALS oldString modulo whitespace, so APPLY the edit against the
+    // real file lines instead of lecturing; newString is inserted verbatim.
+    if (wsWindow && matchLineIdx > 0) {
+      const normalized = content.replace(/\r\n/g, "\n");
+      const newStrN = newStr.replace(/\r\n/g, "\n");
+      const pos = normalized.indexOf(wsWindow);
+      if (pos !== -1) {
+        const updatedN = normalized.slice(0, pos) + newStrN + normalized.slice(pos + wsWindow.length);
+        // preserve the file's dominant CRLF style
+        const updated = /\r\n/.test(content) ? updatedN.replace(/\r?\n/g, "\r\n") : updatedN;
+        await atomicWrite(abs, updated);
+        let meta2;
+        try { meta2 = diffForEdit(wsWindow, newStrN, matchLineIdx, matchLineIdx); } catch { meta2 = undefined; }
+        let lintNote2: string | null = null;
+        try { lintNote2 = await postWriteLint(abs, path.dirname(abs)); } catch { /* best-effort */ }
+        return {
+          output:
+            `Edited ${p}: 1 replacement (line ${matchLineIdx}, whitespace auto-corrected — oldString had mismatched indentation/EOL).` +
+            (lintNote2 ? `\n${lintNote2}` : ""),
+          meta: meta2,
+        };
+      }
+      // indexOf failed (pathological content) → fall through to the
+      // closest-match diagnostics below rather than guessing.
+    }
+
+    // Closest matching section by first substantial line or token overlap
+    const firstNonEmpty = oldLines.map((l) => l.trim()).find((l) => l.length > 5);
+    let candidateSnippet = "";
+    let candidateLine = -1;
+
+    if (firstNonEmpty) {
+      const idx = contentLines.findIndex((l) => l.includes(firstNonEmpty));
+      if (idx !== -1) {
+        candidateLine = idx + 1;
+        const start = Math.max(0, idx - 2);
+        const end = Math.min(contentLines.length, idx + 4);
+        candidateSnippet = contentLines.slice(start, end).map((l, k) => `   ${start + k + 1}: ${l}`).join("\n");
+      }
+    }
+
+    if (!candidateSnippet) {
+      const words = oldStr.match(/\b[A-Za-z_]\w{2,}\b/g) || [];
+      if (words.length > 0) {
+        let bestLine = -1;
+        let bestScore = 0;
+        for (let i = 0; i < contentLines.length; i++) {
+          const l = contentLines[i];
+          let score = 0;
+          for (const w of words) {
+            if (l.includes(w)) score++;
+          }
+          if (score > bestScore) {
+            bestScore = score;
+            bestLine = i;
+          }
+        }
+        if (bestLine !== -1 && bestScore >= 1) {
+          candidateLine = bestLine + 1;
+          const start = Math.max(0, bestLine - 2);
+          const end = Math.min(contentLines.length, bestLine + 4);
+          candidateSnippet = contentLines.slice(start, end).map((l, k) => `   ${start + k + 1}: ${l}`).join("\n");
+        }
+      }
+    }
+
+    if (candidateSnippet) {
+      throw new ToolError(
+        `oldString not found in ${p}.\n` +
+          `Closest matching section in ${p} (near line ${candidateLine}):\n${candidateSnippet}\n` +
+          "Read the file or copy the exact raw lines above into oldString.",
+      );
+    }
+
+    throw new ToolError(`oldString not found in ${p}. Read the file again with the 'read' tool and copy the exact text (whitespace matters).`);
+  }
+  if (count > 1 && !replaceAll) {
+    // SESSION RCA 06/11: 6 failed rounds were exactly this error, and the
+    // message forced a full re-read to find the hits. Name the hit LINES so
+    // the model can disambiguate without another read round.
+    const hits: number[] = [];
+    let scan = 0;
+    while (hits.length < 3) {
+      const j = content.indexOf(oldStr, scan);
+      if (j === -1) break;
+      hits.push(content.slice(0, j).split("\n").length);
+      scan = j + oldStr.length;
+    }
+    throw new ToolError(
+      `oldString occurs ${count} times in ${p} (first ${hits.length} at line${hits.length > 1 ? "s" : ""} ${hits.join(", ")}). ` +
+        (count === 2
+          ? "Disambiguate: include 1-2 MORE surrounding lines that are unique to the occurrence you want — or set replaceAll=true if ALL occurrences must change."
+          : "Add surrounding context to make it unique, or set replaceAll=true."),
+    );
+  }
+  const updated = replaceAll
+    ? content.split(oldStr).join(newStr)
+    : content.replace(oldStr, () => newStr);
+  await atomicWrite(abs, updated);
+
+  // OpenCode-style diff of the FIRST occurrence, positioned by real file line numbers
+  let meta;
+  try {
+    const at = content.indexOf(oldStr);
+    const firstOldLine = content.slice(0, at).split("\n").length;
+    const replacedBlock = replaceAll ? newStr : newStr;
+    meta = diffForEdit(
+      oldStr,
+      replacedBlock,
+      firstOldLine,
+      firstOldLine, // old and new start on the same line
+    );
+  } catch { meta = undefined; }
+  // B2 — same silent quality gate as write (edits are how most breakage lands)
+  let lintNote: string | null = null;
+  try {
+    lintNote = await postWriteLint(abs, path.dirname(abs));
+  } catch { /* best-effort — never block an edit on lint tooling */ }
+  return {
+    output: `Edited ${p}: ${replaceAll ? count : 1} replacement${count > 1 ? "s" : ""}` + (lintNote ? `\n${lintNote}` : ""),
+    meta,
+  };
+}
+
+const writeTool: Tool = {
+  spec: {
+    name: "write",
+    description:
+      "Create a new file or completely replace an existing one. Parent directories are created automatically.",
+    parameters: { path: "File path", content: "Full file content to write" },
+    needsPermission: "write",
+  },
+  run: async (args, ctx) => {
+    rescueArgs(args);
+    // content arrived WRAPPED in an object ({"content":{"content":"…"}} or
+    // {"content":{"text":"…"}}) → unwrap the string; the intent is unambiguous
+    if (args.content && typeof args.content === "object" && !Array.isArray(args.content)) {
+      const inner = args.content as Record<string, unknown>;
+      const text = typeof inner.content === "string" ? inner.content : typeof inner.text === "string" ? inner.text : undefined;
+      if (text !== undefined) args.content = text;
+    }
+    // EDIT-SHAPED WRITE → LIFT (live session [Can_project]: 5+ rounds burned on
+    // WRITE REJECTED while the model kept sending {oldString,newString}).
+    // The model's intent is a PARTIAL modification: edit is surgical (it can
+    // never wipe a file), so CONVERTING is strictly safer than bouncing the
+    // round — same lift contract as heredoc→pyrun. Only an oldString we still
+    // cannot find after rescue refuses (nothing to match → nothing to lose).
+    if (("oldString" in args || "newString" in args) && typeof args.content !== "string") {
+      if (typeof args.oldString !== "string") {
+        throw new ToolError(
+          `WRITE REJECTED — EDIT-shaped arguments on the write tool, but "oldString" is missing, so there is nothing to match. ` +
+            `Your file was NOT modified. To modify part of an existing file: {"name":"edit","args":{"path":"…","oldString":"<exact current text>","newString":"<replacement>"}}. ` +
+            `To create a file: {"name":"write","args":{"path":"…","content":"<FULL text as a string>"}}.`,
+        );
+      }
+      const pLift = str(args, "path");
+      const absLift = await resolveMutableInCwd(ctx, pLift);
+      if (!fs.existsSync(absLift)) {
+        // target absent → the intent was CREATION with the replacement text
+        if (typeof args.newString !== "string") {
+          throw new ToolError(
+            `WRITE REJECTED — file ${pLift} does not exist and there is no content to create it with. ` +
+              `Use {"name":"write","args":{"path":"…","content":"<FULL text>"}}.`,
+          );
+        }
+        return writeImpl(absLift, pLift, args.newString, ctx.cwd);
+      }
+      return editImpl(absLift, pLift, args.oldString, typeof args.newString === "string" ? args.newString : "", args.replaceAll === true);
+    }
+    if (typeof args.content !== "string") {
+      throw new ToolError(
+        `WRITE REJECTED — "content" must be a STRING containing the FULL file text` +
+          (args.content === undefined || args.content === null
+            ? ` (it is missing entirely — write replaces the whole file, so content is REQUIRED)`
+            : ` (got ${typeof args.content})`) +
+          `. Your file was NOT modified.`,
+      );
+    }
+    const p = str(args, "path");
+    const abs = await resolveMutableInCwd(ctx, p);
+    return writeImpl(abs, p, args.content, ctx.cwd);
+  },
+};
+
+const editTool: Tool = {
+  spec: {
+    name: "edit",
+    description:
+      "Find and replace exact text inside a file. Finds `oldString` verbatim and replaces it with `newString`. " +
+      "By default it must match exactly once — include surrounding code to disambiguate, or set replaceAll=true. " +
+      "oldString must be the RAW file text — read output line numbers (`   N: `) are decoration and must not be copied.",
+    parameters: {
+      path: "File path",
+      oldString: "Exact text to find (verbatim, keep original indentation, no line-number prefixes)",
+      newString: "Replacement text",
+      replaceAll: "Optional boolean, replace every occurrence",
+    },
+    needsPermission: "edit",
+  },
+  run: async (args, ctx) => {
+    rescueArgs(args);
+    const p = str(args, "path");
+    const newStr = str(args, "newString", false);
+    const replaceAll = args.replaceAll === true;
+    const abs = await resolveMutableInCwd(ctx, p);
+    // EDIT WITHOUT oldString (live session 29/10 23:25: "Missing required
+    // parameter" burned a round the model then fixed with write). Lift the
+    // clear intent: an edit on a NON-EXISTENT file with replacement text is
+    // a CREATION — write it. On an existing file the intent is genuinely
+    // ambiguous → concise actionable error (not the long schema lecture).
+    if (args.oldString === undefined || args.oldString === null || args.oldString === "") {
+      const exists = fs.existsSync(abs);
+      if (!exists && typeof newStr === "string" && newStr.length > 0) {
+        return writeImpl(abs, p, newStr, ctx.cwd);
+      }
+      throw new ToolError(
+        exists
+          ? `EDIT REJECTED: "oldString" is missing — the edit tool replaces EXISTING text. To create/replace the whole file use the write tool with {"path":"${p}","content":"<full text>"}. Your file was NOT modified.`
+          : `EDIT REJECTED: file ${p} does not exist and there is nothing to replace. To create it use the write tool with {"path":"${p}","content":"<full text>"}.`,
+      );
+    }
+    const oldStr = str(args, "oldString");
+    return editImpl(abs, p, oldStr, newStr, replaceAll);
+  },
+};
+
+/* ── A3 — UTF-8 hardening (pure helpers, tested in utf8.test.cjs) ──
+ * Two real failure modes:
+ * 1. Python children printed in the legacy locale encoding (Arabic output
+ *    arrived as mojibake under the OEM console codepage). PYTHONUTF8=1
+ *    (+ PYTHONIOENCODING) forces Python 3.7+ into UTF-8 mode for stdio and
+ *    the filesystem regardless of the console codepage; non-python commands
+ *    ignore the variables harmlessly.
+ * 2. `out += String(chunk)` decoded UTF-8 PER CHUNK — a multi-byte character
+ *    split across two pipe chunks (64KB boundaries make this real) decayed
+ *    into U+FFFD. Accumulate Buffers and decode once, complete. */
+export function decodeUtf8(chunks: Buffer[]): string {
+  return Buffer.concat(chunks).toString("utf8");
+}
+
+/** A1/HANG-WATCH — honest kill-cause for the exit line. The model (and the
+ *  user) must see WHY a command died instead of a generic `signal SIGTERM`:
+ *  a hung-to-timeout command, a user stop, and an external kill (antivirus,
+ *  system) each need a COMPLETELY different reaction. Success and normal
+ *  failure lines keep their exact live-proven formats (guards + UI parse
+ *  them): `exit code: 0 (success)` / `exit code: N (FAILED)`. */
+export function formatKillExit(
+  exitCode: number | null,
+  exitSignal: string | null,
+  elapsedMs: number,
+  timeoutMs: number,
+  killedByStop: boolean,
+): string {
+  if (exitCode === 0) return "exit code: 0 (success)";
+  if (killedByStop) return "exit code: ? (killed: USER STOP)";
+  if (exitSignal && elapsedMs >= timeoutMs - 750)
+    return `exit code: ? (killed: TOOL TIMEOUT — the command hung ${Math.round(elapsedMs / 1000)}s with no exit)`;
+  if (exitSignal) return `exit code: ? (killed by external signal ${exitSignal} — user stop, antivirus or system)`;
+  return `exit code: ${exitCode ?? "?"} (FAILED)`;
+}
+
+export function buildBashEnv(
+  cwd: string,
+  base: NodeJS.ProcessEnv = process.env,
+  py?: { source: string; venvDir?: string } | null,
+): NodeJS.ProcessEnv {
+  // PYTHONPATH INJECTION (live Can_project: ModuleNotFoundError from tests/
+  // importing project modules burned rounds of pointless __init__.py
+  // rewrites): the project root is ALWAYS first on PYTHONPATH for every
+  // command — python/pytest pick it up; non-python commands ignore it.
+  const srcDir = path.join(cwd, "src");
+  const pythonPath = [cwd, fs.existsSync(srcDir) ? srcDir : "", base.PYTHONPATH]
+    .filter(Boolean)
+    .join(path.delimiter);
+  const env: NodeJS.ProcessEnv = {
+    ...base,
+    PYTHONPATH: pythonPath,
+    PYTHONUTF8: base.PYTHONUTF8 || "1",
+    PYTHONIOENCODING: base.PYTHONIOENCODING || "utf-8",
+  };
+  // A5 — resolved project venv behaves like `activate`: PATH prepend +
+  // VIRTUAL_ENV, so bare python/pip/pytest from the model resolve into it
+  // without any command rewriting (signatures and dedup stay stable).
+  if (py?.source === "venv" && py.venvDir) {
+    env.VIRTUAL_ENV = py.venvDir;
+    env.PATH = [venvPathDir(py.venvDir), base.PATH ?? ""].filter(Boolean).join(path.delimiter);
+  }
+  return env;
+}
+
+const bashTool: Tool = {
+  spec: {
+    name: "bash",
+    description:
+      "Run a shell command and return stdout/stderr (Windows: cmd.exe, else /bin/sh). Use for builds, tests, git, installs. " +
+      "Destructive commands will be blocked or need approval.",
+    parameters: { command: "The shell command to run", timeout: "Optional timeout in milliseconds" },
+    needsPermission: "bash",
+  },
+  run: async (args, ctx) => {
+    const command = str(args, "command");
+    const rawTimeout = Number(args.timeout);
+    // Models frequently pass timeout in seconds (e.g. 10, 30, 60) or a tiny ms
+    // value like 1000 (1s) that kills python/pytest/pip before startup finishes
+    // on Windows. Convert <=600 to seconds and enforce a 60s minimum floor.
+    // HANG-WATCH: while the environment looks stuck, the Agent caps attempts
+    // at a 30s fast-fail budget — diagnosis in seconds, not 2min per probe.
+    const normalized =
+      Number.isFinite(rawTimeout) && rawTimeout > 0
+        ? Math.min(600_000, Math.max(60_000, rawTimeout <= 600 ? rawTimeout * 1000 : rawTimeout))
+        : 120_000;
+    const timeout = ctx.bashTimeoutOverrideMs
+      ? Math.max(10_000, Math.min(normalized, ctx.bashTimeoutOverrideMs))
+      : normalized;
+
+    // Pre-execution lint: POSIX syntax at cmd.exe is rejected BEFORE running,
+    // returning the fix hint in the same round instead of a mangled failure.
+    // A4 — warm the one-time availability probe first so binaries that DO
+    // exist on PATH (Git for Windows' ls/grep/head…) are not false-rejected.
+    if (process.platform === "win32") await warmUnixToolProbe();
+    const lint = lintWindowsCommand(command);
+    if (lint) throw new ToolError(lint);
+
+    // THREE-TIER COMMAND CLASSIFIER (deep audit 2026-11-04 P0-1): deny the
+    // catastrophic, force an explicit user yes for dangerous-but-legit
+    // commands (registry HKCU, process kills, destructive git, outside-
+    // workspace writes…) even when the config permission is "allow".
+    const verdict = classifyBashCommand(command, ctx.cwd);
+    if (verdict.verdict === "deny") {
+      throw new ToolError(verdict.reason);
+    }
+    if (verdict.verdict === "ask") {
+      const approved = ctx.requestApproval
+        ? await ctx.requestApproval(verdict.reason)
+        : false; // no approval channel wired (subagent) → treat as denied
+      if (!approved) {
+        throw new ToolError(
+          "BLOCKED by safety policy — the user did not approve this command. " +
+            `Reason: ${verdict.reason}. Offer a safer alternative or explain why it is needed.`,
+        );
+      }
+    }
+
+    await ctx.approve("bash", args);
+
+    ctx.status?.(`$ ${command}`);
+    // A3/A5 — env built by the tested pure helper: PYTHONPATH + UTF-8 mode
+    // + resolved project venv (PATH prepend + VIRTUAL_ENV, no rewriting)
+    const py = await detectPython(ctx.cwd);
+    return new Promise<ToolResult>((resolve) => {
+      const runEnv = buildBashEnv(ctx.cwd, process.env, py);
+      const child =
+        process.platform === "win32"
+          ? exec(command, { cwd: ctx.cwd, timeout, windowsHide: true, maxBuffer: 8 * 1024 * 1024, env: runEnv, encoding: "buffer" })
+          : execFile("/bin/sh", ["-c", command], { cwd: ctx.cwd, timeout, maxBuffer: 8 * 1024 * 1024, env: runEnv, encoding: "buffer" });
+      // A3 — accumulate raw bytes; decode ONCE (multi-byte chars split
+      // across chunks stay intact). Defensive: exec streams may still emit
+      // strings in some backends — coerce before the Buffer.concat.
+      const outBuf: Buffer[] = [];
+      const errBuf: Buffer[] = [];
+      let settled = false;
+      let killedByStop = false;
+      let exitCode: number | null = null;
+      let exitSignal: NodeJS.Signals | null = null;
+      let graceTimer: NodeJS.Timeout | null = null;
+      const startedAt = Date.now();
+      // ROADMAP 0.2 — USER-STOP KILLS THE PROCESS TREE: plain child.kill()
+      // only terminates the direct cmd.exe child on Windows — pytest/uvicorn
+      // grandchildren keep the pipes open and the run "hangs" until the full
+      // timeout. taskkill /T /F tears down the whole tree immediately.
+      const onAbort = () => {
+        if (settled || !child.pid) return;
+        killedByStop = true;
+        if (process.platform === "win32") {
+          execFile("taskkill", ["/pid", String(child.pid), "/T", "/F"], { windowsHide: true }, () => {});
+        } else {
+          try { process.kill(-child.pid, "SIGKILL"); } catch { child.kill("SIGKILL"); }
+        }
+      };
+      // linkAbort law (same as the provider): an ALREADY-aborted signal fires
+      // NO abort event — check it upfront or the pre-aborted edge hangs a
+      // doomed command for its full timeout (caught by integration test c).
+      if (ctx.signal?.aborted) onAbort();
+      else ctx.signal?.addEventListener("abort", onAbort, { once: true });
+      const finish = () => {
+        if (settled) return;
+        settled = true;
+        ctx.signal?.removeEventListener("abort", onAbort);
+        if (graceTimer) clearTimeout(graceTimer);
+        const out = decodeUtf8(outBuf);
+        const err = decodeUtf8(errBuf);
+        let output = "";
+        if (out.trim()) output += `stdout:\n${out.trimEnd()}\n`;
+        if (err.trim()) output += `stderr:\n${err.trimEnd()}\n`;
+        if (!out.trim() && !err.trim()) output = killedByStop ? "(no output — killed by user stop)" : "(no output)";
+        // honest status — the model MUST know when a command FAILED, and
+        // HONESTLY WHY it was killed (timeout / user stop / external)
+        output += formatKillExit(exitCode, exitSignal, Date.now() - startedAt, timeout, killedByStop);
+        if (killedByStop) output += "\n(command KILLED by user stop — do not relaunch; the turn is over)";
+        output = output.trim();
+        // traceback noise collapse + one deterministic hint on failure
+        if (exitCode !== 0 && !killedByStop) {
+          output = pruneFrameworkFrames(output);
+          const hint = errorHintFor(output);
+          if (hint) output += `\n${hint}`;
+        }
+        resolve({ output });
+      };
+      const toBuf = (d: string | Buffer): Buffer => (Buffer.isBuffer(d) ? d : Buffer.from(d));
+      child.stdout?.on("data", (d) => outBuf.push(toBuf(d as string | Buffer)));
+      child.stderr?.on("data", (d) => errBuf.push(toBuf(d as string | Buffer)));
+      child.on("error", (e) => {
+        settled = true; // error path resolves directly
+        if (graceTimer) clearTimeout(graceTimer);
+        resolve({ output: `Failed to spawn: ${e.message}\nstderr:\n${decodeUtf8(errBuf)}` });
+      });
+      child.on("close", (code, signal) => {
+        if (settled) return;
+        exitCode = code;
+        exitSignal = signal;
+        finish();
+      });
+      // DETACHED-GRANDCHILD FIX: a `start "" /B ...` command makes the direct
+      // cmd child exit immediately while the background process keeps the
+      // INHERITED stdio OS handles open — the pipes never reach EOF, so exec
+      // would sit until the full timeout even though everything is fine.
+      // Once the direct child has EXITED, settle after a short grace period
+      // (collecting trailing output) instead of waiting for pipe EOF.
+      child.on("exit", (code, signal) => {
+        if (settled) return;
+        exitCode = code;
+        exitSignal = signal;
+        graceTimer = setTimeout(finish, 1500);
+      });
+    });
+  },
+};
+
+/* ── pyrun: INTERNAL tool — never advertised in any protocol prompt ──
+ * Executes a python snippet recovered from the model's own output (bare
+ * `to=python` payloads in the reasoning channel, POSIX heredocs, single-
+ * quoted `python -c`). Same risk class as bash → gated on the bash
+ * permission; implemented as write-temp + bash run so ALL bash machinery
+ * (timeout, output shaping, failure hints) applies unchanged. Live RCA:
+ * 23 bounced rounds in one session because gpt-oss kept ATTEMPTING python
+ * execution in its trained syntax and every attempt was feedback instead
+ * of execution. */
+let pyrunSeq = 0;
+/* ── B2 — post-write lint gate (silent quality) ─────────────────────────
+ * pySyntaxCheck catches SYNTAX errors; this catches the next tier cheaply:
+ * - .py: ruff with the ERROR-ONLY rule set (E9 syntax / F821 undefined
+ *   names / F70x invalid syntax classes) when ruff exists on PATH — never a
+ *   style opinion, never a block. Missing ruff → silent skip.
+ * - .js/.mjs/.cjs: `node --check` — zero-dep syntax proof.
+ * The note rides the write/edit output the same round (model self-corrects
+ * immediately); the file is NEVER blocked or reverted. */
+const lintToolCache = new Map<string, boolean>();
+let lintWarm: Promise<void> | null = null;
+function warmLintTools(): Promise<void> {
+  if (!lintWarm) {
+    lintWarm = new Promise<void>((resolve) => {
+      if (process.platform !== "win32") { resolve(); return; }
+      execFile("where", ["ruff"], { timeout: 2000, windowsHide: true }, (err, stdout) => {
+        lintToolCache.set("ruff", !err && String(stdout || "").trim().length > 0);
+        resolve();
+      });
+    });
+  }
+  return lintWarm;
+}
+
+async function postWriteLint(abs: string, cwd: string): Promise<string | null> {
+  const ext = path.extname(abs).toLowerCase();
+  await warmLintTools();
+  if (ext === ".py" && lintToolCache.get("ruff") === true) {
+    const out = await new Promise<string | null>((res) => {
+      execFile(
+        "ruff",
+        ["check", "--select", "E9,F63,F7,F82,F821", "--quiet", abs],
+        { timeout: 8000, windowsHide: true, cwd, maxBuffer: 64 * 1024 },
+        (err, stdout, stderr) => {
+          const text = String(stdout || stderr || "").trim();
+          res(err && text ? text.slice(0, 500) : null);
+        },
+      );
+    });
+    if (out)
+      return `NOTE: saved, but ruff (error-only rules) flagged this file:\n${out}\nFix these NOW with edit — undefined names and syntax slips are exactly what breaks the next test run. IGNORE if you are mid-way through split writes.`;
+    return null;
+  }
+  if (ext === ".js" || ext === ".mjs" || ext === ".cjs") {
+    const out = await new Promise<string | null>((res) => {
+      execFile(process.execPath, ["--check", abs], { timeout: 8000, windowsHide: true, maxBuffer: 64 * 1024 }, (err, stderr) => {
+        res(err ? String(stderr || err.message).trim().slice(0, 500) : null);
+      });
+    });
+    if (out)
+      return `NOTE: saved, but node --check reports a SYNTAX error:\n${out}\nFix with edit NOW — this file cannot load until it parses.`;
+    return null;
+  }
+  return null;
+}
+
+/* ── B1 — run_tests: framework detection + correct commands ─────────────
+ * Executes through the FULL bash machinery (lint, UTF-8 env, venv PATH,
+ * honest kill reporting, head+tail truncation) — never hand-rolled spawns.
+ * Targeted mode: a changed file maps to its conventional test files; the
+ * fast loop runs those first, the full suite stays one `full: true` away. */
+const runTestsTool: Tool = {
+  spec: {
+    name: "run_tests",
+    description:
+      "Detect this project's test framework (pytest/vitest/jest/npm test/go/cargo) and run its tests with the CORRECT command. " +
+      "Pass `path` = a file you just changed to run only the tests related to it first (fast loop); pass `full: true` for the entire suite.",
+    parameters: {
+      path: "optional — changed file to target its related tests",
+      full: "optional — true to always run the FULL suite",
+    },
+    needsPermission: "bash",
+  },
+  run: async (args, ctx) => {
+    const probe = {
+      exists: (rel: string) => fs.existsSync(path.join(ctx.cwd, rel)),
+      packageJson: (() => {
+        try {
+          const raw = fs.readFileSync(path.join(ctx.cwd, "package.json"), "utf8");
+          return JSON.parse(raw) as Record<string, unknown>;
+        } catch {
+          return null;
+        }
+      })(),
+    };
+    const fw = detectTestFramework(ctx.cwd, probe);
+    if (!fw) {
+      return {
+        output:
+          "NO TEST FRAMEWORK DETECTED (no pytest.ini/conftest.py/tests layout, no package.json test setup, no go.mod/Cargo.toml). " +
+          "If tests exist under an unconventional layout, run them directly via bash.",
+      };
+    }
+    let rel =
+      typeof args.path === "string" && args.full !== true
+        ? pickRelatedTests(String(args.path), ctx.cwd, (abs) => fs.existsSync(abs))
+        : [];
+    // the changed file IS itself a test file → target it directly (the
+    // conventional-candidates mapping finds nothing related to a test file)
+    if (
+      rel.length === 0 &&
+      typeof args.path === "string" &&
+      /(?:^|[/\\])(?:test_[^/\\]+\.py|[^/\\]+_test\.py|[^/\\]+\.(?:test|spec)\.[cm]?js)$/i.test(String(args.path)) &&
+      fs.existsSync(path.join(ctx.cwd, String(args.path)))
+    ) {
+      rel = [String(args.path).replace(/\\/g, "/")];
+    }
+    const command = rel.length > 0 ? fw.targetCommand(rel) : fw.fullCommand;
+    const header =
+      `[run_tests] ${fw.id} (${fw.because})\n` +
+      (rel.length > 0
+        ? `targeted: ${rel.join(", ")} — follow with ${fw.fullCommand} (or full: true) before claiming done\n`
+        : "");
+    ctx.status?.(`$ ${command}`);
+    const r = await bashTool.run({ command, timeout: 300 }, ctx);
+    return { output: header + r.output, truncated: r.truncated, meta: r.meta };
+  },
+};
+
+/* ── B4 — snap_diff: SAFE bisection (read-only) ─────────────────────────
+ * When tests go red after being green, the question is WHAT changed.
+ * Work-tree checkout bisection is too dangerous; this diffs two shadow
+ * commits READ-ONLY. Default: the last verified-GREEN batch vs the newest
+ * one — the exact edits that separate green from red. Zero work-tree
+ * surgery; the ledger (.canagent/snapshots.ledger.json) tracks verdicts. */
+const snapDiffTool: Tool = {
+  spec: {
+    name: "snap_diff",
+    description:
+      "Read-only diff between two snapshot batches (shadow-git, never touches your files). " +
+      "Use when tests were GREEN earlier and broke later: see the exact edits that separate the last green batch from the broken one.",
+    parameters: {
+      from: "optional — batch number to diff FROM (default: the last verified-green batch)",
+      to: "optional — batch number to diff TO (default: the newest batch)",
+    },
+  },
+  run: async (args, ctx) => {
+    const entries = loadLedger(ctx.cwd);
+    if (entries.length === 0) {
+      return { output: "NO SNAPSHOT LEDGER — no batches recorded yet in this workspace (.canagent/snapshots.ledger.json)." };
+    }
+    const lastGreen = findLastGreen(entries);
+    const from = Number(args.from) || lastGreen?.n || entries[0].n;
+    const to = Number(args.to) || entries[entries.length - 1].n;
+    const eFrom = entries.find((e) => e.n === from);
+    const eTo = entries.find((e) => e.n === to);
+    if (!eFrom || !eTo) {
+      return { output: `BATCH NOT FOUND — ledger has batches ${entries[0].n}..${entries[entries.length - 1].n} (asked: ${from}→${to}).` };
+    }
+    if (from === to) return { output: `SAME BATCH (${from}) — nothing to diff. Batches: ${entries.map((e) => `${e.n}${e.verdict ? ":" + e.verdict : ""}`).join(", ")}` };
+    const diff = await diffSnapshots(ctx.cwd, eFrom.hash, eTo.hash);
+    if (diff === null) return { output: "SNAPSHOT REPO UNAVAILABLE — the shadow-git layer is disabled in this workspace." };
+    const verdictLine = lastGreen
+      ? `last GREEN: batch ${lastGreen.n} (${lastGreen.subject})\n`
+      : "no GREEN batch recorded yet — verdicts appear after verification runs\n";
+    return {
+      output:
+        `[snap_diff] ${from} → ${to} (read-only)\n` +
+        verdictLine +
+        `batch ${from}: ${eFrom.subject}\nbatch ${to}: ${eTo.subject}\n\n` +
+        diff,
+    };
+  },
+};
+
+/* ── C2 — research: PARALLEL read-only fan-out ──────────────────────────
+ * Sequential explore calls cost wall-time = sum; independent questions are
+ * naturally concurrent. One research call fans out 2-4 read-only subagents
+ * AT ONCE (Promise.all over the wired explore bus), merging their summaries
+ * with per-question headers. One failing subagent never fails the batch
+ * (allSettled). Wall time = max, not sum. */
+const researchTool: Tool = {
+  spec: {
+    name: "research",
+    description:
+      "Run 2-4 INDEPENDENT read-only research questions in PARALLEL (one subagent each, at the same time) and return merged summaries. " +
+      "Use for multi-area exploration in ONE step (e.g. auth + DB models + test layout) instead of sequential explore calls. Read-only — cannot edit anything.",
+    parameters: {
+      questions: 'JSON array of 2-4 independent questions, e.g. ["how is auth implemented?", "where are the DB models defined?"]',
+    },
+  },
+  run: async (args, ctx) => {
+    if (typeof ctx.explore !== "function") {
+      return { output: "RESEARCH UNAVAILABLE — the research bus is not wired in this context." };
+    }
+    let questions = Array.isArray(args.questions)
+      ? (args.questions as unknown[]).map((q) => String(q).trim()).filter(Boolean)
+      : [];
+    if (questions.length === 0) {
+      return { output: 'ERROR: `questions` must be a JSON array of 2-4 independent research questions, e.g. ["how is auth implemented?", "where are the DB models?"].' };
+    }
+    if (questions.length > 4) questions = questions.slice(0, 4); // bounded fan-out
+    if (questions.length === 1) {
+      const r = await ctx.explore(questions[0], (m) => ctx.status?.(m), ctx.signal);
+      return { output: r.summary, meta: { rounds: r.rounds } };
+    }
+    const t0 = Date.now();
+    const settled = await Promise.allSettled(
+      questions.map((q) => ctx.explore!(q, () => {}, ctx.signal)),
+    );
+    const wall = ((Date.now() - t0) / 1000).toFixed(1);
+    const parts: string[] = [`[research] ${questions.length} parallel subagents — wall ${wall}s`];
+    let answered = 0;
+    settled.forEach((s, i) => {
+      parts.push(`── Q${i + 1}: ${questions[i]}`);
+      if (s.status === "fulfilled") {
+        answered++;
+        const text = s.value.summary.trim() || "(empty summary)";
+        parts.push(text.length > 1400 ? text.slice(0, 1400) + "\n... (summary truncated)" : text);
+      } else {
+        const reason = s as PromiseRejectedResult;
+        parts.push(`FAILED — ${String(reason.reason?.message ?? reason.reason).slice(0, 160)}`);
+      }
+    });
+    parts.push(`[research] ${answered}/${questions.length} answered in parallel — follow up with targeted read calls on what matters.`);
+    return { output: parts.join("\n\n") };
+  },
+};
+
+const pyrunTool: Tool = {
+  spec: {
+    name: "pyrun",
+    description: "Internal: execute a python snippet recovered from the model stream.",
+    parameters: { code: "python source to execute" },
+    needsPermission: "bash",
+    internal: true,
+  },
+  run: async (args, ctx) => {
+    const code = str(args, "code");
+    if (!code.trim()) throw new ToolError("pyrun: empty code payload.");
+    const tmp = `.__canagent_pyrun_${process.pid}_${++pyrunSeq}.py`;
+    const abs = resolveInCwd(ctx, tmp);
+    fs.writeFileSync(abs, code, "utf8");
+    try {
+      return await bashTool.run({ command: `python "${tmp}"` }, ctx);
+    } finally {
+      try { fs.unlinkSync(abs); } catch { /* best-effort cleanup */ }
+    }
+  },
+};
+
+const globTool: Tool = {
+  spec: {
+    name: "glob",
+    description: "Find files by glob pattern, e.g. `**/*.ts`, `src/*.{js,ts}`, `docs/**`.",
+    parameters: { pattern: "Glob pattern", path: "Optional directory to search from (default: project root)" },
+  },
+  run: async (args, ctx) => {
+    const pattern = str(args, "pattern");
+    const base = path.resolve(ctx.cwd, str(args, "path", false) || ".");
+    const abs = resolveInCwd(ctx, base);
+
+    // glob → RegExp (supports **, *, ?, {a,b})
+    const re = globToRegExp(pattern);
+    const results: string[] = [];
+    await walk(abs, abs, re, results, 0);
+    results.sort();
+    const out = results.slice(0, 500);
+    return {
+      output: out.length
+        ? out.join("\n") + (results.length > 500 ? `\n(+${results.length - 500} more)` : "")
+        : `No files matched "${pattern}"`,
+      truncated: results.length > 500,
+    };
+  },
+};
+
+const grepTool: Tool = {
+  spec: {
+    name: "grep",
+    description:
+      "Search file contents by regex (JavaScript syntax). Add `include` glob to filter files, e.g. `*.ts`.",
+    parameters: {
+      pattern: "Regular expression",
+      include: "Optional glob filter like *.py",
+      path: "Optional directory/file to search (default: project root)",
+    },
+  },
+  run: async (args, ctx) => {
+    const pattern = str(args, "pattern");
+    if (!pattern)
+      throw new ToolError(
+        "MISSING PATTERN: grep needs a regex in `pattern` (e.g. {\"pattern\":\"def test_\", \"include\":\"*.py\"}). " +
+        "If you meant to LIST files instead, use `list` (directory) or `glob` (pattern match). Your call was NOT executed.",
+      );
+    const include = str(args, "include", false);
+    const base = path.resolve(ctx.cwd, str(args, "path", false) || ".");
+    const abs = resolveInCwd(ctx, base);
+    let re: RegExp;
+    try {
+      re = new RegExp(pattern, "g");
+    } catch (e) {
+      throw new ToolError(`Invalid regex: ${(e as Error).message}`);
+    }
+    const incRe = include ? globToRegExp(include, true) : null;
+    const matches: string[] = [];
+    let skipped = 0;
+    const files = await collectFiles(abs);
+    for (const f of files) {
+      const rel = path.relative(ctx.cwd, f).replace(/\\/g, "/");
+      if (incRe && !incRe.test(rel) && !incRe.test(path.basename(f))) continue;
+      if (isProbablyBinary(f)) { skipped++; continue; }
+      let text: string;
+      try {
+        text = await fsp.readFile(f, "utf8");
+      } catch { continue; }
+      const lines = text.split("\n");
+      let fileHits = 0;
+      for (let i = 0; i < lines.length && fileHits < 50; i++) {
+        re.lastIndex = 0;
+        if (re.test(lines[i])) {
+          matches.push(`${rel}:${i + 1}: ${lines[i].trim().slice(0, 300)}`);
+          fileHits++;
+        }
+      }
+      if (matches.length >= 300) { matches.push("...results truncated"); break; }
+    }
+    if (matches.length === 0) {
+      return { output: `No matches for /${pattern}/` + (include ? ` in ${include}` : "") };
+    }
+    return { output: matches.join("\n") + (skipped ? `\n(${skipped} binary/skip files ignored)` : "") };
+  },
+};
+
+const listTool: Tool = {
+  spec: {
+    name: "list",
+    description: "List directory contents with sizes. Good first tool to explore an unknown codebase.",
+    parameters: { path: "Directory path (default: project root)" },
+  },
+  run: async (args, ctx) => {
+    const p = str(args, "path", false) || ".";
+    const abs = resolveInCwd(ctx, path.resolve(ctx.cwd, p));
+    let entries: fs.Dirent[];
+    try {
+      entries = await fsp.readdir(abs, { withFileTypes: true });
+    } catch {
+      throw new ToolError(`Cannot read directory: ${p}`);
+    }
+    if (entries.length === 0) return { output: `(empty directory: ${p})` };
+    const rows: string[] = [];
+    for (const e of entries.slice(0, 400)) {
+      if (e.isDirectory()) rows.push(`  [dir ] ${e.name}`);
+      else {
+        let size = 0;
+        try { size = (await fsp.stat(path.join(abs, e.name))).size; } catch {}
+        rows.push(`  [file] ${e.name} (${formatBytes(size)})`);
+      }
+    }
+    return { output: `${p}/\n` + rows.join("\n") };
+  },
+};
+
+const walkTool: Tool = {
+  spec: {
+    name: "walk",
+    description:
+      "Show the project tree up to `depth` levels (default 3), ignoring node_modules/.git/dist etc. "+
+      "Great for orienting in an unknown codebase.",
+    parameters: { depth: "Optional integer depth (1-6)" },
+  },
+  run: async (args, ctx) => {
+    const depth = Math.min(6, Math.max(1, Number(args.depth) || 3));
+    const root = path.resolve(ctx.cwd);
+    const skip = new Set(["node_modules", ".git", "dist", "build", "out", ".next", "target", "__pycache__", ".venv"]);
+    const lines: string[] = [];
+    let printed = 0;
+    const walk = (dir: string, level: number) => {
+      if (level > depth || printed > 600) return;
+      let entries: fs.Dirent[];
+      try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
+      entries = entries.filter((e) => !skip.has(e.name) && !e.name.startsWith("."));
+      entries.sort((a, b) => (b.isDirectory() ? 1 : 0) - (a.isDirectory() ? 1 : 0) || a.name.localeCompare(b.name));
+      for (const e of entries) {
+        if (printed++ > 600) { lines.push("  ..."); return; }
+        const rel = path.relative(root, path.join(dir, e.name)).replace(/\\/g, "/");
+        lines.push(`${"  ".repeat(level - 1)}${e.isDirectory() ? "▸" : "·"} ${rel}`);
+        if (e.isDirectory()) walk(path.join(dir, e.name), level + 1);
+      }
+    };
+    walk(root, 1);
+    return { output: lines.join("\n") || "(empty project)" };
+  },
+};
+
+/* ───────────────────────── helpers for grep/glob ───────────────────────── */
+
+function globToRegExp(glob: string, simple = false): RegExp {
+  let g = glob.replace(/[.+^$|()\\]/g, "\\$&").replace(/\*\*/g, "\u0000").replace(/\*/g, "[^/\\\\]*").replace(/\?/g, "[^/\\\\]").replace(/\u0000/g, ".*");
+  g = g.replace(/\{([^}]+)\}/g, (_m, inner) => `(?:${String(inner).split(",").join("|")})`);
+  if (simple) return new RegExp(`(?:^|[\\\\/])${g}$|(^${g}$)`, "i");
+  return new RegExp(`^${g}$`, "i");
+}
+
+async function walk(dir: string, root: string, re: RegExp, out: string[], depth: number): Promise<void> {
+  if (depth > 12 || out.length > 2000) return;
+  let entries: fs.Dirent[];
+  try {
+    entries = await fsp.readdir(dir, { withFileTypes: true });
+  } catch { return; }
+  for (const e of entries) {
+    if (e.name === "node_modules" || e.name === ".git" || e.name === "dist") continue;
+    const full = path.join(dir, e.name);
+    const rel = path.relative(root, full).replace(/\\/g, "/");
+    if (e.isDirectory()) await walk(full, root, re, out, depth + 1);
+    else if (re.test(rel) || re.test(e.name)) out.push(rel);
+  }
+}
+
+async function collectFiles(dir: string): Promise<string[]> {
+  try {
+    const st = await fsp.stat(dir);
+    if (!st.isDirectory()) return [dir];
+  } catch { return []; }
+  const out: string[] = [];
+  const skip = new Set(["node_modules", ".git", "dist", "build", "out", ".next", "target", "__pycache__", ".venv"]);
+  const rec = async (d: string, depth: number): Promise<void> => {
+    if (depth > 10) return;
+    let entries: fs.Dirent[];
+    try { entries = await fsp.readdir(d, { withFileTypes: true }); } catch { return; }
+    for (const e of entries) {
+      if (skip.has(e.name) || (e.name.startsWith(".") && e.name !== ".env")) continue;
+      const full = path.join(d, e.name);
+      if (e.isDirectory()) await rec(full, depth + 1);
+      else out.push(full);
+    }
+  };
+  await rec(dir, 0);
+  return out;
+}
+
+const BINARY_EXT = /\.(png|jpe?g|gif|bmp|ico|webp|pdf|zip|gz|tar|rar|7z|exe|dll|so|dylib|class|jar|wasm|bin|dat|db|sqlite|mp3|mp4|avi|mov|ttf|otf|woff2?|eot|psd|ai|sketch)$/i;
+function isProbablyBinary(file: string): boolean {
+  return BINARY_EXT.test(file);
+}
+
+function formatBytes(n: number): string {
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+  return `${(n / 1024 / 1024).toFixed(1)} MB`;
+}
+
+/* ───────────────────────────── registry ───────────────────────────── */
+
+/* ── plan: the model's OWN task-state tool (ROADMAP 1.1) — the structural
+ *  fix for "the model forgot where it was" (live: a 60-iteration run cycled
+ *  on one pytest error because compaction kept erasing its self-derived
+ *  plan). The model calls `plan` at every meaningful milestone; the Agent
+ *  stores the state, the server persists it beside the session file, and
+ *  the LATEST state is re-injected into every request as [TASK STATE] —
+ *  it survives compaction by construction. Handled in execToolCall (the
+ *  state lives on the Agent), so run() here is never reached. ── */
+export const planTool: Tool = {
+  spec: {
+    name: "plan",
+    description:
+      "Update YOUR task state (objective / files / next step / open issue). The latest state is always re-injected to you as [TASK STATE] and survives context compaction. Call it at every meaningful milestone: file created, tests pass/fail, decision made, next step changed.",
+    parameters: {
+      objective: "The user's goal, one line",
+      files: "Per-file status, one compact line: path: created/edited/verified/test-RED; ...",
+      next_step: "The single next concrete action",
+      open_issue: "The current blocking error (or empty string)",
+    },
+  },
+  run: async () => ({ output: "task state updated" }), // intercepted on the Agent
+};
+
+/* ROADMAP 2.3 — read-only research subagent. The loop itself lives in
+ * src/agent/subagent.ts and reaches this tool through ctx.explore (wired by
+ * the Agent) — tools/index cannot import it (cycle: subagent imports TOOLS). */
+export const exploreTool: Tool = {
+  spec: {
+    name: "explore",
+    description:
+      "Delegate multi-file exploration to a read-only research subagent with its OWN context budget. " +
+      "Give it ONE concrete question about the codebase; it investigates with read/grep/glob/list/walk " +
+      "and returns a compact factual summary (paths, names, line references). Use it instead of long " +
+      "read/grep chains when you need to map or locate things — keeps your own context clean. " +
+      "It cannot write, run commands, or see anything beyond the task text you send.",
+    parameters: {
+      task: "one concrete research question (be specific — the subagent sees ONLY this text)",
+    },
+  },
+  async run(args, ctx) {
+    const task = String(args.task ?? "").trim();
+    if (!task) throw new ToolError("explore requires a non-empty 'task' — the subagent sees ONLY this text");
+    if (!ctx.explore) throw new ToolError("explore is not wired in this context");
+    const r = await ctx.explore(task, (m) => ctx.status?.(m), ctx.signal);
+    return {
+      output: r.summary,
+      truncated: r.summary.length > 3800,
+      meta: { rounds: r.rounds, aborted: r.aborted },
+    };
+  },
+};
+
+import { workflowTools } from "./workflow-tools";
+
+export const TOOLS: Tool[] = [readTool, writeTool, editTool, listTool, globTool, grepTool, walkTool, bashTool, runTestsTool, snapDiffTool, researchTool, planTool, exploreTool, ...workflowTools];
+export { pyrunTool, researchTool };
+
+export function toolSpecifications(extra: readonly import("../types").Tool[] = []): string {
+  const render = (t: import("../types").Tool): string => {
+    // plugin tools carry a real JSON Schema — render it readably for the
+    // text protocol (the legacy <mtool> path has no native tools: array)
+    if (t.spec.jsonSchema && typeof t.spec.jsonSchema === "object") {
+      const schema = t.spec.jsonSchema as { properties?: Record<string, { type?: string; description?: string }> };
+      const params = Object.entries(schema.properties ?? {})
+        .map(([k, p]) => `       "${k}": (${p.type ?? "any"}) ${p.description ?? ""}`.trimEnd())
+        .join("\n");
+      return `• ${t.spec.name} — ${t.spec.description}\n     Parameters:\n${params || "       (no parameters)"}`;
+    }
+    const params = Object.entries(t.spec.parameters)
+      .map(([k, d]) => `       "${k}": ${d}`)
+      .join("\n");
+    return `• ${t.spec.name} — ${t.spec.description}\n     Parameters:\n${params}`;
+  };
+  return [...TOOLS, ...extra].map(render).join("\n\n");
+}

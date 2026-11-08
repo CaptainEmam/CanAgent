@@ -1,0 +1,11 @@
+{
+  "id": "E01",
+  "category": "build",
+  "taskFile": "tasks/E01.md",
+  "timeoutMin": 45,
+  "verify": [
+    { "type": "cmd", "name": "pytest-all", "cmd": "python -m pytest -q" },
+    { "type": "copyIn", "from": "verify-scripts/boot_smoke.py", "to": "boot_smoke.py" },
+    { "type": "cmd", "name": "boot-smoke", "cmd": "python boot_smoke.py" }
+  ]
+}

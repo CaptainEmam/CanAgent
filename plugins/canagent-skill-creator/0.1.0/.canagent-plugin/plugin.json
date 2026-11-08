@@ -1,0 +1,11 @@
+{
+  "name": "canagent-skill-creator",
+  "version": "0.1.0",
+  "description": "Author and iterate CanAgent skills — draft, place, verify discovery and trigger-scoring, refine until it fires reliably",
+  "author": {
+    "name": "CanAgent"
+  },
+  "license": "Proprietary — © 2026 CanAgent, all rights reserved",
+  "keywords": ["canagent", "skills", "authoring"],
+  "skills": "skills"
+}

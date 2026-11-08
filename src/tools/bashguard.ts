@@ -1,0 +1,211 @@
+/* ── BASH COMMAND CLASSIFIER (deep audit 2026-11-04, P0-1) ──────────────
+ *  The old pre-execution defense was two regexes (format/diskpart + a
+ *  flag-order-sensitive recursive-delete check). Under permissions.bash=
+ *  "allow" EVERYTHING else executed verbatim in cmd.exe: registry writes,
+ *  download-and-execute one-liners, service/task manipulation, mass kills.
+ *
+ *  This classifier gives every command a THREE-TIER verdict BEFORE exec:
+ *    "deny"  → never runs (catastrophic / machine-state destruction /
+ *              download-and-execute chains). Thrown as a ToolError.
+ *    "ask"   → runs ONLY after the user explicitly approves, even when the
+ *              config permission is "allow" (wired via ctx.requestApproval).
+ *    "allow" → unchanged behavior.
+ *
+ *  Design laws:
+ *  - Pure function, no imports from the tool layer — unit-testable.
+ *  - Scans the WHOLE command string (chained `&&` evil still matches).
+ *  - Recursive-delete keeps its proven project law ("never remove your own
+ *    work — fix forward") but becomes per-SEGMENT: the cache exemption is
+ *    evaluated on the deleting segment only (the old substring check let
+ *    `rd /s /q <workspace> && md C:\temp` through because "temp" appeared
+ *    anywhere), and an OUTSIDE-workspace delete target escalates to "ask"
+ *    instead of being lumped with the project case.
+ *  - Heuristic, not a sandbox: bash remains the powerful tool it is. This
+ *    layer turns silent catastrophes into explicit user decisions. ── */
+
+import path from "node:path";
+
+export interface BashVerdict {
+  verdict: "allow" | "ask" | "deny";
+  reason: string;
+}
+
+/* ── DENY tier: never run, regardless of any config ──────────────────── */
+const DENY_PATTERNS: Array<[RegExp, string]> = [
+  // disk / volume / filesystem destruction (old `forbidden` net, widened)
+  [/\bformat\s+[a-z]:|\bformat\s+\/|\bdiskpart\b|\bmkfs\b|\bdd\s+if=|format-volume|initialize-disk|clear-disk|cipher\s+\/w/i,
+    "destroys disk volumes or filesystems"],
+  // power / session destruction (command-position or flag-bearing shutdown/logoff —
+  // never false-positive on `findstr "shutdown" *.py` or `pytest -k test_shutdown`)
+  [/(?:^|[&|;(])\s*(?:shutdown|logoff)(?:\.exe)?(?:\s|$)|\b(?:shutdown|logoff)(?:\.exe)?\s+[-/][srlhft]\b|restart-computer|stop-computer/i,
+    "shuts down or logs out the machine"],
+  // registry hive writes (machine-wide) — HKCU is only "ask"
+  [/\breg\s+(?:add|delete|copy|restore|load|save)\s+(?:hklm|hku|hkcr|hkey_local_machine|hkey_users|hkey_classes_root)\b/i,
+    "writes to a machine-wide registry hive"],
+  // download-and-execute chains (the classic remote-compromise one-liners)
+  [/(?:\biex\b|\binvoke-expression\b)[\s\S]{0,200}?\b(?:iwr|invoke-webrequest|invoke-restmethod|curl|wget|certutil|bitsadmin|downloadstring|downloadfile|net\.webclient)\b/i,
+    "downloads and executes remote code (Invoke-Expression chain)"],
+  [/\b(?:iwr|invoke-webrequest|invoke-restmethod|curl|wget|certutil|bitsadmin|start-bitstransfer)\b[\s\S]{0,200}?(?:\|\s*)?(?:\biex\b|\binvoke-expression\b|\bsh\b|\bbash\b|\bpowershell\b|\bpwsh\b)/i,
+    "pipes a downloaded payload straight into an interpreter"],
+  [/\bmshta\b[\s\S]{0,80}https?:/i,
+    "executes a remote HTA payload"],
+  [/\bpowershell(?:\.exe)?\s+(?:-enc|-ec|-encodedcommand)\b/i,
+    "hides its intent in an encoded PowerShell command"],
+  [/\bcertutil\b[\s\S]{0,80}-urlcache/i,
+    "downloads a payload via certutil"],
+  // accounts / services / scheduled tasks (machine state)
+  [/\bnet\s+(?:user|localgroup)\b[^&|;]*\/(?:add|delete)\b|\bsc\s+(?:config|delete|create)\b|\bschtasks\s+\/(?:create|delete|change)\b|\bnew-service\b|\bremove-service\b|\bset-service\b|\bwmic\s+\w+\s+call\s+/i,
+    "manipulates machine accounts, services or scheduled tasks"],
+  // wildcard mass-kill of processes
+  [/taskkill[\s\S]{0,40}\/im\s+["']?\*|stop-process[\s\S]{0,40}-name\s+["']?\*/i,
+    "force-kills processes by wildcard"],
+];
+
+/* ── ASK tier: runs only with an explicit user approval ──────────────── */
+const ASK_PATTERNS: Array<[RegExp, string]> = [
+  [/\breg\s+(?:add|delete|copy|restore|load|save)\s+(?:hkcu|hkey_current_user|hkcu\\)/i,
+    "writes to the user registry hive (HKCU)"],
+  [/\b(?:taskkill|tskill|stop-process)\b/i,
+    "force-kills processes"],
+  [/\bgit\s+(?:-[^\s]+\s+(?:(?!(?:reset|clean|push|checkout|restore|filter-branch|reflog|gc)\b)[^\s&|;]+\s+)?)*(?:reset\s+--hard|clean\b|push\b[\s\S]{0,40}(?:--force|-f)\b|checkout\s+--\s|restore\s+(?:--staged\s+)?\.|filter-branch|reflog\s+expire|gc\s+--prune=now)/i,
+    "runs a destructive git command (may discard history or overwrite work)"],
+  [/\bnpm\s+(?:i|install)\s+(?:-g|--global)\b|\bpip\s+install\s+--user\b|\bpipx\s+install\b/i,
+    "installs a package globally outside the project"],
+  [/\b(?:icacls|takeown|cacls)\b|\battrib\s+[-+][rhs]/i,
+    "changes file permissions or attributes"],
+  [/\bsetx\b/i,
+    "persists a user/system environment variable"],
+  [/\bschtasks\b(?![^&|;]*\/query)/i,
+    "touches the Windows task scheduler"],
+  [/\bmklink\b|\bjunction\b/i,
+    "creates filesystem links/junctions (can escape the workspace via aliases)"],
+];
+
+/* Recursive delete — kept verbatim from the proven guard, now evaluated
+ * per segment (including Python shutil.rmtree / Node fs.rmSync/rmdirSync).
+ * Cache/temp cleanup stays allowed; the workspace itself is protected by
+ * the "fix forward" law; anything outside escalates to ask. */
+const RECURSIVE_DELETE =
+  /\b(?:rm\s+(?:-[a-eg-uw-zA-EG-UW-Z]*r[a-zA-Z]*|--recursive)\s|rmdir\s+\/s|rd\s+\/s|del\s[^&|;]*\/s\b|erase\s[^&|;]*\/s\b|remove-item\s+[^&;|]*-recurse)|shutil\.rmtree\s*\(|fs\.rm(?:dir)?Sync\s*\(/i;
+const CACHE_SEGMENT_RE =
+  /^(?:__pycache__|\.pytest_cache|\.mypy_cache|\.ruff_cache|\.cache|node_modules|.*\.egg-info|\.venv|dist|temp|\.tmp|coverage|\.nyc_output|\.next|build)$/i;
+
+/** Verify that EVERY target path in a recursive-delete segment resolves
+ *  strictly inside `cwd` to a genuine cache/build directory (defeats
+ *  `rm -rf node_modules/../src` and `rm -rf __pycache__ src`). */
+function isSafeCacheDeleteSegment(seg: string, cwd: string): boolean {
+  const rootAbs = path.resolve(cwd);
+  const targets: string[] = [];
+  if (/\b(?:shutil\.rmtree|fs\.rm(?:dir)?Sync)\s*\(/i.test(seg)) {
+    for (const m of seg.matchAll(/(?:shutil\.rmtree|fs\.rm(?:dir)?Sync)\s*\(\s*(['"])([^'"]+)\1/gi)) {
+      if (m[2]) targets.push(m[2]);
+    }
+  } else {
+    const stripped = seg
+      .trim()
+      .replace(/^(?:rm|rmdir|rd|del|erase|remove-item)\b/i, "")
+      .trim();
+    for (const tok of stripped.match(/(?:"[^"]+"|'[^']+'|\S+)/g) ?? []) {
+      const clean = tok.replace(/^['"]|['"]$/g, "").trim();
+      if (!clean) continue;
+      if (/^-[a-zA-Z-]+$/.test(clean) || /^\/[a-zA-Z?]+$/.test(clean)) continue;
+      targets.push(clean);
+    }
+  }
+  if (!targets.length) return false;
+  return targets.every((t) => {
+    let resolved: string;
+    try { resolved = path.resolve(rootAbs, t); } catch { return false; }
+    const rel = path.relative(rootAbs, resolved).replace(/\\/g, "/");
+    if (!rel || rel === "." || rel.startsWith("..") || path.isAbsolute(rel)) return false;
+    return rel.split("/").some((part) => CACHE_SEGMENT_RE.test(part));
+  });
+}
+const WRITE_VERBS =
+  /(^|[\s&|;(])(?:>|>>|\bdel\b|\berase\b|\brd\b|\brmdir\b|\bmove\b|\bcopy\b|\bxcopy\b|\brobocopy\b|\bsetx\b|\breg\s+add\b|\bmklink\b|\bicacls\b|\btakeown\b|\battrib\b|\bout-file\b|\bset-content\b|\badd-content\b|\bnew-item\b|\bremove-item\b|\bmv\b|\bcp\b|\btouch\b|\btee\b)/i;
+/** The agent's own persistent memory — writes go through an approval. */
+const AGENTS_MEMORY = /(^|[\s\\/"'])AGENTS\.md\b/i;
+/** The agent's own state (.canagent / .sessions) — never model-mutable via bash. */
+const PROTECTED_AGENT_STATE = /(^|[\s\\/"'])\.(?:canagent|sessions)(?:[\\/"'\s]|$)/i;
+
+/* Path scanner: Windows drive paths, UNC paths, env-var rooted paths (%VAR%\...), POSIX absolute roots, and parent-traversal paths (..\ or ../). */
+const ENV_ROOT_RE = /^%(?:userprofile|appdata|localappdata|homepath|homedrive|systemroot|windir|programfiles(?:\(x86\))?|programdata)%[\\/]/i;
+const ABS_PATH_RE = /(?:\\\\[^\s"&|<>;\\]+[\\/][^\s"&|<>;]*)|(?:%(?:userprofile|appdata|localappdata|homepath|homedrive|systemroot|windir|programfiles(?:\(x86\))?|programdata)%[\\/][^\s"&|<>;]*)|(?:[a-z]:[\\/][^\s"&|<>;]+)|(?:\/(?:users|home|windows|program(?:\s+files)?(?:\s+\(x86\))?|etc|usr|var|opt|root)[^\s"&|<>;]*)|(?:[^\s"&|<>;]*\.\.[\\/][^\s"&|<>;]*)|(?:[^\s"&|<>;]+[\\/]\.\.)/gi;
+const TRAILING_JUNK = /[)\]}.',:]+$/
+
+function outsidePaths(cmd: string, cwd: string): string[] {
+  const out: string[] = [];
+  for (const m of cmd.matchAll(ABS_PATH_RE)) {
+    const raw = m[0].replace(TRAILING_JUNK, "");
+    if (/%(?:temp|tmp)%/i.test(raw)) continue;
+    if (/^\\\\/.test(raw) || ENV_ROOT_RE.test(raw)) {
+      out.push(raw);
+      continue;
+    }
+    let resolved: string;
+    try { resolved = path.resolve(cwd, raw); } catch { continue; }
+    if (/(\\AppData\\Local\\Temp(?:\\|$)|\\Temp\\|\/tmp\/)/i.test(resolved)) continue;
+    const rel = path.relative(cwd, resolved);
+    if (rel.startsWith("..") || path.isAbsolute(rel)) out.push(resolved);
+  }
+  return out;
+}
+
+/** Classify one bash command BEFORE execution. */
+export function classifyBashCommand(command: string, cwd: string): BashVerdict {
+  if (!command || !command.trim()) return { verdict: "allow", reason: "" };
+
+  for (const [re, why] of DENY_PATTERNS) {
+    if (re.test(command)) return { verdict: "deny", reason: `refused by safety policy — the command ${why}.` };
+  }
+
+  // protect the agent's own undo/session state from bash writes/deletes
+  if (PROTECTED_AGENT_STATE.test(command) && (WRITE_VERBS.test(command) || RECURSIVE_DELETE.test(command))) {
+    return {
+      verdict: "deny",
+      reason: "refused by safety policy — targets the agent's protected state (.canagent / .sessions).",
+    };
+  }
+
+  // recursive delete, per deleting segment (fixes the flag-order bypass AND
+  // the substring cache-exemption hole in one move)
+  for (const seg of command.split(/&&|\|\||\||;|&/)) {
+    if (!RECURSIVE_DELETE.test(seg)) continue;
+    const outside = outsidePaths(seg, cwd);
+    if (outside.length) {
+      return {
+        verdict: "ask",
+        reason: `recursive delete targeting OUTSIDE the workspace (${outside[0]}) — approve only if you recognize it`,
+      };
+    }
+    if (isSafeCacheDeleteSegment(seg, cwd)) continue; // resolved cache/temp cleanup stays allowed
+    return {
+      verdict: "deny",
+      reason:
+        "SAFETY POLICY: deleting project directories is blocked. Never remove your own work — " +
+        "fix forward with edit/write instead. If genuine cleanup is required, ask the user to delete the folder manually.",
+    };
+  }
+
+  // writes to the agent's own persistent memory — always an explicit decision
+  if (AGENTS_MEMORY.test(command) && WRITE_VERBS.test(command)) {
+    return { verdict: "ask", reason: "this command writes to AGENTS.md — the agent's persistent memory injected into every future session" };
+  }
+
+  for (const [re, why] of ASK_PATTERNS) {
+    if (re.test(command)) return { verdict: "ask", reason: `the command ${why}` };
+  }
+
+  // any write/delete/redirect aimed at an absolute path outside the workspace
+  if (WRITE_VERBS.test(command)) {
+    const outside = outsidePaths(command, cwd);
+    if (outside.length) {
+      return {
+        verdict: "ask",
+        reason: `writes to a path outside the workspace (${outside[0]}) — approve only if you recognize it`,
+      };
+    }
+  }
+
+  return { verdict: "allow", reason: "" };
+}

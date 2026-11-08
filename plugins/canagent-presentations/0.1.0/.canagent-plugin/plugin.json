@@ -1,0 +1,14 @@
+{
+  "name": "canagent-presentations",
+  "version": "0.1.0",
+  "description": "Slide-deck workbench — create and restyle .pptx decks with layouts, speaker notes and rendered-image QA",
+  "author": {
+    "name": "CanAgent"
+  },
+  "license": "Proprietary — © 2026 CanAgent, all rights reserved",
+  "keywords": [
+    "canagent",
+    "pptx",
+    "presentations"
+  ]
+}

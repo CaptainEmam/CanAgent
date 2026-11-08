@@ -1,0 +1,8 @@
+{
+  "name": "canagent-skills-dev",
+  "version": "0.1.0",
+  "description": "Author skills and commands for CanAgent: the SKILL.md format, discovery and search order, size caps, frontmatter rules, and a tested authoring checklist.",
+  "author": { "name": "CanAgent" },
+  "license": "Proprietary — © 2026 CanAgent, all rights reserved",
+  "keywords": ["canagent", "skills", "authoring"]
+}

@@ -1,0 +1,12 @@
+{
+  "id": "E10",
+  "category": "build",
+  "taskFile": "tasks/E10.md",
+  "timeoutMin": 40,
+  "verify": [
+    { "type": "copyIn", "from": "verify-scripts/oracle_orders.py", "to": "tests/test_oracle_orders.py" },
+    { "type": "cmd", "name": "pytest-with-oracle", "cmd": "python -m pytest tests -q" },
+    { "type": "copyIn", "from": "verify-scripts/boot_smoke.py", "to": "boot_smoke.py" },
+    { "type": "cmd", "name": "boot-smoke", "cmd": "python boot_smoke.py" }
+  ]
+}

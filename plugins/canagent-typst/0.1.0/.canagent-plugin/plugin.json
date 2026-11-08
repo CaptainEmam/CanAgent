@@ -1,0 +1,11 @@
+{
+  "name": "canagent-typst",
+  "version": "0.1.0",
+  "description": "Technical typesetting via the Typst engine — compile documents, fix compile errors, and render pages for visual checks",
+  "author": {
+    "name": "CanAgent"
+  },
+  "license": "Proprietary — © 2026 CanAgent, all rights reserved",
+  "keywords": ["canagent", "typst", "typesetting"],
+  "skills": "skills"
+}

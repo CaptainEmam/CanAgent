@@ -1,0 +1,3527 @@
+import { TOOLS, pyrunTool, errorHintFor } from "../tools";
+import { PluginHost } from "../plugins";
+import { configPath } from "../config";
+import { appendLearnings } from "../learnings";
+import { recordSnapshot, markVerdict } from "../snapledger";
+import { systemPrompt, HARMONY_PLAN_SECTION } from "./prompt";
+import { nativeSystemPrompt } from "./native_prompt";
+import { gemmaSystemPrompt, GEMMA_THOUGHT_TAIL } from "./gemma_prompt";
+import { extractGemmaToolCalls, isGemmaModel } from "../gemma";
+import { OpenAIProvider, ProviderError, softOffToken, type ChatMessage, type NativeToolCall } from "../providers/openai";
+import type { Config } from "../config";
+import type { Tool, ToolContext } from "../types";
+import { getCwd } from "../runtime";
+import { probeSystemEnv, formatSysEnv, type SysEnv } from "../sysprobe";
+import { extractSpawnPorts, teardownSpawned } from "./teardown";
+import { commitSnapshot, lastSnapshotHash } from "../snapshot";
+import { estimateMessagesTokens, estimateTokens } from "../tokens";
+import { createSubagent } from "./subagent";
+import { createRescuer, rescueEnabled, type RescuePayload, type Rescuer } from "./rescue";
+import {
+  CommandLoopGuard,
+  HangGuard,
+  RoundFailureGuard,
+  ChurnBreaker,
+  DupStreakGuard,
+  MalformedGuard,
+  RefusalChallengeGuard,
+  AdvisoryGuard,
+  EchoBreaker,
+  STRUCTURAL_EDIT_FEEDBACK,
+  CROSS_FILE_CHURN_FEEDBACK,
+  CHAT_ONLY_RE,
+} from "./guards";
+// ROADMAP 2.3: the <mtool> parser family moved verbatim to toolparse.ts (pure
+// module, shared with the read-only subagent). Re-exported for every existing
+// importer (tests included) — zero behavior change.
+import {
+  TOOL_BLOCK_RE,
+  extractToolCalls,
+  extractQwenDrift,
+  parseOneTool,
+  type ParsedToolCall,
+} from "./toolparse";
+export {
+  TOOL_BLOCK_RE,
+  extractToolCalls,
+  parseOneTool,
+  normalizeBadEscapes,
+  salvageTrailingArgs,
+  rescueDoubleEscapedWrite,
+  type ParsedToolCall,
+} from "./toolparse";
+import fs from "node:fs";
+import path from "node:path";
+
+/* ── ROADMAP 1.3 — PROJECT MEMORY (AGENTS.md): durable per-workspace knowledge
+ *  (working commands, quirks, conventions) written by the agent itself with
+ *  the write/edit tools, and auto-injected into the SYSTEM prompt — which
+ *  fitToBudget never compacts, so the memory survives by construction.
+ *  Capped hard: a runaway memory file must not eat the context. ── */
+const AGENTS_MEMORY_CAP = 4000;
+function readAgentsMemory(cwd: string): string {
+  try {
+    const p = path.join(cwd, "AGENTS.md");
+    if (!fs.existsSync(p) || !fs.statSync(p).isFile()) return "";
+    let text = fs.readFileSync(p, "utf8").trim();
+    if (!text) return "";
+    if (text.length > AGENTS_MEMORY_CAP) text = text.slice(0, AGENTS_MEMORY_CAP) + "\n…(truncated — keep AGENTS.md under ~100 lines)";
+    return `\n\n# PROJECT MEMORY (AGENTS.md — auto-injected from the workspace root; update it with write/edit when you learn something durable)\n${text}`;
+  } catch {
+    return "";
+  }
+}
+
+/* ── ROADMAP 1.4 — WORKSPACE MAP: a compact tree + one-line signatures
+ *  (imports / defs / exports) injected into the system prompt and REBUILT
+ *  every round — the model sees the structure (including files it just
+ *  created) WITHOUT spending read/walk rounds on exploration. Capped hard:
+ *  6k chars, depth 6, 120 signatures; dependencies/caches excluded. ── */
+const WMAP_MAX_CHARS = 6000;
+const WMAP_MAX_DEPTH = 6;
+const WMAP_MAX_SIGS = 120;
+const WMAP_EXCLUDES = new Set([
+  "node_modules", "__pycache__", ".venv", "venv", ".git", ".canagent", ".sessions",
+  ".pytest_cache", ".mypy_cache", ".history", ".trash", "dist", "build", ".idea", ".vscode", ".run",
+]);
+const WMAP_CODE_EXT = /\.(py|ts|tsx|js|jsx|mjs|cjs|go|rs|java|rb|php|cs)$/i;
+
+/** One signature line for a code file, from its first 8KB. */
+function wmapSignature(dir: string, name: string): string {
+  try {
+    const p = path.join(dir, name);
+    if (fs.statSync(p).size > 200_000) return ""; // huge → no signature
+    const fd = fs.openSync(p, "r");
+    const buf = Buffer.alloc(8192);
+    const n = fs.readSync(fd, buf, 0, 8192, 0);
+    fs.closeSync(fd);
+    const head = buf.toString("utf8", 0, n);
+    const imports: string[] = [];
+    const defs: string[] = [];
+    const isPy = /\.py$/i.test(name);
+    for (const line of head.split("\n")) {
+      const t = line.trim();
+      if (isPy) {
+        let m = /^from\s+([\w.]+)/.exec(t) || /^import\s+([\w.]+)/.exec(t);
+        if (m && imports.length < 3) imports.push(m[1].split(".")[0]);
+        m = /^(?:async\s+)?def\s+(\w+)/.exec(t) || /^class\s+(\w+)/.exec(t);
+        if (m && defs.length < 8) defs.push(m[1]);
+      } else {
+        let m = /^import\s+.*from\s+['"]([^'"]+)/.exec(t) || /^const\s+.*=\s*require\(['"]([^'"]+)/.exec(t);
+        if (m && imports.length < 3) imports.push(m[1].split("/").pop()!.replace(/\W/g, ""));
+        m = /^export\s+(?:default\s+)?(?:class|function|const|async function)\s+(\w+)/.exec(t);
+        if (m && defs.length < 8) defs.push(m[1]);
+      }
+      if (imports.length >= 3 && defs.length >= 8) break;
+    }
+    const parts: string[] = [];
+    if (imports.length) parts.push(`imports: ${imports.join(",")}`);
+    if (defs.length) parts.push(`${isPy ? "defs" : "exports"}: ${defs.join(",")}`);
+    if (!parts.length) return "";
+    const sig = ` — ${parts.join(" | ")}`;
+    return sig.length > 180 ? sig.slice(0, 177) + "…" : sig;
+  } catch {
+    return "";
+  }
+}
+
+function buildWorkspaceMap(cwd: string, sessionFiles?: ReadonlyMap<string, "created" | "edited">): string {
+  let outLen = 0;
+  let truncated = false;
+  let sigBudget = WMAP_MAX_SIGS;
+  let hasPreExistingCode = false;
+  const hasSessionScope = Boolean(sessionFiles && sessionFiles.size > 0);
+  const lines: string[] = [];
+  const push = (line: string): boolean => {
+    if (outLen + line.length > WMAP_MAX_CHARS) { truncated = true; return false; }
+    lines.push(line);
+    outLen += line.length + 1;
+    return true;
+  };
+  const walk = (dir: string, prefix: string, depth: number): void => {
+    if (depth > WMAP_MAX_DEPTH) { truncated = true; return; }
+    let entries: fs.Dirent[];
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true })
+        .sort((a, b) => Number(b.isDirectory()) - Number(a.isDirectory()) || a.name.localeCompare(b.name));
+    } catch { return; }
+    for (const e of entries) {
+      if (e.isDirectory()) {
+        if (WMAP_EXCLUDES.has(e.name)) continue;
+        if (!push(`${prefix}${e.name}/`)) return;
+        walk(path.join(dir, e.name), `${prefix}  `, depth + 1);
+        if (truncated && outLen > WMAP_MAX_CHARS - 200) return;
+      } else if (e.isFile()) {
+        if (e.name.endsWith(".bak") || /\.task$/.test(e.name) || /^__canagent_pyrun_/.test(e.name)) continue;
+        const rel = path.relative(cwd, path.join(dir, e.name)).replace(/\\/g, "/");
+        const inSession = hasSessionScope && sessionFiles!.has(rel);
+        if (hasSessionScope && !inSession && WMAP_CODE_EXT.test(e.name)) hasPreExistingCode = true;
+        const tag = inSession ? " [this session]" : "";
+        let sig = "";
+        if (sigBudget > 0 && WMAP_CODE_EXT.test(e.name) && !/\.min\.|package-lock/.test(e.name)) {
+          sig = wmapSignature(dir, e.name);
+          if (sig) sigBudget--;
+        }
+        if (!push(`${prefix}${e.name}${tag}${sig}`)) return;
+      }
+    }
+  };
+  walk(cwd, "", 0);
+  if (!lines.length) return "\n\n# WORKSPACE MAP\n(empty workspace — no files yet)";
+  let out = lines.join("\n");
+  if (truncated) out += "\n(+ entries beyond the map cap — use list/walk for the full detail)";
+  const scopeNote = hasSessionScope && hasPreExistingCode
+    ? "; files tagged [this session] belong to your current task — ignore untagged leftover files/tests from older projects"
+    : "";
+  return `\n\n# WORKSPACE MAP (auto-generated THIS round — structure ground truth; for file CONTENT use read${scopeNote})\n${out}`;
+}
+
+/* ParsedToolCall lives in ./toolparse (imported + re-exported above). */
+
+/** A tool output deferred until the assistant message is fully assembled. */
+interface DeferredResult {
+  name: string;
+  output: string;
+  /** bash command was a test-suite run → head+tail truncation at push time */
+  test?: boolean;
+  /** present when the call came from the NATIVE tool_calls protocol (harmony) */
+  native?: NativeToolCall;
+}
+
+export interface AgentUi {
+  assistantStreamStart(): { onDelta(delta: string): void; end(): void };
+  toolStarted(name: string, args: Record<string, unknown>): void;
+  toolStatus(msg: string): void;
+  toolDone(name: string, args: Record<string, unknown>, truncated: boolean, meta?: object): void;
+  toolError(name: string, message: string): void;
+  warn(msg: string): void;
+  approveTool(kind: "bash" | "write" | "edit" | "browser" | "computer" | "workflow", call: ParsedToolCall): Promise<boolean>;
+  renderMarkdown(text: string): void;
+  /** Optional: the FINAL CLEAN text of an assistant round (protocol noise
+   *  stripped server-side). Streaming UIs use it to replace their accumulated
+   *  raw deltas — tel leaks/channel words never stay on screen. thinking =
+   *  the harmony reasoning channel of this round (capped), for the collapsible
+   *  🧠 Thought block. */
+  assistantRound?(text: string, thinking?: string): void;
+  /** Optional: a new agent loop iteration is about to call the model. */
+  roundStart?(): void;
+  /** Optional: live reasoning-channel delta from a streaming native round —
+   *  feeds the 🧠 thought card so long rounds are never silent. */
+  thinkingDelta?(text: string): void;
+}
+
+/* TOOL_BLOCK_RE lives in ./toolparse (imported above). */
+
+/** Patterns that mean the model ATTEMPTED a tool call but botched the syntax.
+ *  NOTE: marker 4 matches JSON with ESCAPED quotes only (\"name\":\"write\") —
+ *  the raw `{"name":...}` form appears in every normal tool block and must
+ *  never be treated as malformed. */
+const MALFORMED_MARKERS: RegExp[] = [
+  /<call\s*:/i,                                  // <call:CanAgent:mtool> etc.
+  /<\/?(tool_call|function_call|claim)\b/i,      // foreign tags leaked from training data
+  /<mtool>(?![\s\S]*<\/mtool>)/,                 // unclosed <mtool> block
+  /\{[^\n]{0,120}\\"name\\"[^\n]{0,60}\\"(read|write|edit|bash|glob|grep|list|walk|explore)\\"/,
+];
+
+function looksLikeMalformedToolCall(text: string): boolean {
+  return MALFORMED_MARKERS.some((re) => re.test(text));
+}
+
+// A1-5/A1-6: MALFORMED_FEEDBACK / malformedFeedbackWith / STRUCTURAL_EDIT_FEEDBACK
+// and COMPLETION_CLAIM_RE / CHAT_ONLY_RE / GIVE_UP_RE moved verbatim to
+// agent/guards.ts (owned by the tested MalformedGuard / RefusalChallengeGuard).
+
+/** Injected when the model repeated the SAME call many times in ONE message.
+ *  Real-world failure seen: 29 identical failing edit calls in a single reply —
+ *  every one of them hit the same wall ("oldString not found" / "File not
+ *  found"). Repeating an identical call can never change the outcome. */
+const DUPLICATE_FEEDBACK =
+  "ERROR: you just issued the SAME tool call that already failed in this same reply (blocked automatically).\n" +
+  "Repeating an identical call can NEVER succeed. Change strategy NOW:\n" +
+  "- \"oldString not found\" → the text you gave is not in the file. READ the exact region first, then make the edit on a SMALLER unique snippet.\n" +
+  "- \"oldString and newString are identical\" → your edit does nothing; you must write ACTUAL different new text.\n" +
+  "- \"File not found\" → the PATH is wrong. Run a listing first (e.g. `dir /s /b *.py`) and use the real path from its output.\n" +
+  "Do not re-issue the same call. Different approach, or stop and ask the user.";
+
+/** Injected when the model repeats an identical call that ALREADY SUCCEEDED —
+ *  the pip-install×49 case: installs are idempotent, re-running them is churn. */
+const DUPLICATE_SUCCESS_FEEDBACK =
+  "ERROR: you just issued the SAME tool call that ALREADY RAN and SUCCEEDED earlier (blocked automatically).\n" +
+  "Repeating a successful call adds nothing:\n" +
+  "- pip install → packages are already installed; go straight to writing the code files and running the tests.\n" +
+  "- read/list/walk → you already have the previous output above; use THAT information instead of re-reading.\n" +
+  "Proceed with the NEXT uncompleted step of your plan.";
+
+// A1-3: REPEAT_FEEDBACK / PERSISTENT_FAILURE_FEEDBACK moved verbatim to
+// agent/guards.ts (owned by the tested RoundFailureGuard).
+
+/** Edit-churn circuit breaker: fires after 3 CONSECUTIVE rounds of
+ *  writing/editing the SAME file with no passing verification run in between —
+ *  covers BOTH blind-fixing (failing edits) AND phantom polishing (rewrites
+ *  that "succeed" but change nothing meaningful, live: 20+ per finished file). */
+/** The last REAL user message (skips <mresult> tool results and injected
+ *  protocol/nudge messages) — used to detect an unanswered direct question. */
+function lastRealUserText(history: Array<{ role: string; content: string }>): string {
+  for (let i = history.length - 1; i >= 0; i--) {
+    const m = history[i];
+    if (m.role !== "user") continue;
+    const c = m.content;
+    if (c.startsWith("<mresult") || c.startsWith("[")) continue;
+    return c;
+  }
+  return "";
+}
+
+/** Language mirror tail appended to every system-injected nudge. RADICAL FIX
+ *  (live 30/10 14:54): the tail HARDCODED "(Arabic here)" from the early
+ *  Arabic-language era — every nudge literally told the model "the user's
+ *  language is Arabic" even when the user wrote ENGLISH, so refusals and
+ *  summaries came out in Arabic. Now DYNAMIC: the law is derived from the
+ *  user's own last message each time it is injected. */
+function langTail(history: Array<{ role: string; content: string }>): string {
+  const last = lastRealUserText(history);
+  const arabic = /[\u0600-\u06FF]/.test(last);
+  return arabic
+    ? "\n\n[language law] Your reply to the user must be in ARABIC — the user's last real message is Arabic. English system nudges never change your reply language."
+    : "\n\n[language law] Your reply to the user must be in ENGLISH ONLY — the user's last real message is English. Arabic replies are FORBIDDEN. Arabic system text never changes your reply language.";
+}
+
+const CHURN_PAUSE = (file: string): string =>
+  "PAUSE: your last 3 write/edit rounds on \"" + file + "\" ran WITHOUT a passing verification in between — writes \"succeeding\" is not progress.\n" +
+  "Run ONE decisive diagnostic NOW (bash): python -c \"import <your.entry.module>\" or pytest -x --tb=long -q, and READ its real output. " +
+  "If it passes, the task is DONE — reply with your final summary instead of writing again. " +
+  "The next edit must target the exact file:line:field that diagnostic names — any further unchanged-strategy edit is churn.";
+
+/* ── SESSION COMPACTION (two tiers, request-time only — history is never
+ *    mutated, so a restart restores everything and the summary recomputes) ──
+ *
+ * TIER 1 (deterministic, zero risk): old tool RESULTS are the fat of a long
+ *   transcript (file dumps, command output). Once a result is older than the
+ *   verbatim window and large, keep head+tail and mark the omitted middle.
+ *
+ * TIER 2 (LLM ledger): if the transcript STILL exceeds the budget, the
+ *   dropped head is summarized ONCE into a structured state ledger
+ *   (objective / files / decisions / open issues / next step) and sits in
+ *   the request as an anchor. The user's ORIGINAL task message is PINNED
+ *   either way — the model must never forget what it was asked to do.
+ *
+ * Live rationale: fitToBudget's hard cut silently dropped the objective in
+ * long sessions — the model kept working from the last ~6 messages only. */
+
+const COMPACT_SYSTEM =
+  "You compact a coding-agent transcript into a compact STATE LEDGER that a future agent instance will continue from.\n" +
+  "Output EXACTLY these five sections, one line each (max 3 lines for FILES), written in the SAME language the END USER wrote in (Arabic if the user wrote Arabic — section labels stay English):\n" +
+  "OBJECTIVE: <what the user originally asked for>\n" +
+  "FILES: <each file path + its state: created/edited/verified/test-RED>\n" +
+  "DECISIONS: <firm choices: architecture, commands that work, constraints>\n" +
+  "OPEN ISSUES: <the latest error and what was being attempted>\n" +
+  "NEXT STEP: <the single next concrete action>\n" +
+  "Hard limits: under 1500 characters total. NEVER invent facts absent from the transcript. No preamble, no closing remarks — the ledger only.";
+
+/** Compress one OLD tool-result message deterministically (head + tail +
+ *  omission marker). Error-bearing tails are preserved — the exit-code line
+ *  and test summaries live at the END of outputs. */
+const TOOL_RESULT_KEEP = 1100; // chars kept for a compressed tool result
+function compressToolMsg(content: string): string {
+  if (content.length <= TOOL_RESULT_KEEP * 2) return content;
+  const head = content.slice(0, TOOL_RESULT_KEEP);
+  const tail = content.slice(-Math.floor(TOOL_RESULT_KEEP / 2));
+  const omitted = content.length - TOOL_RESULT_KEEP - Math.floor(TOOL_RESULT_KEEP / 2);
+  return head + `\n…(${omitted} chars of this old tool output compressed — re-run the tool if you need it again…)\n` + tail;
+}
+
+/** Transcript fed to the Tier-2 summarizer: bounded per message and overall. */
+function droppedTranscript(dropped: ChatMessage[]): string {
+  const parts: string[] = [];
+  let total = 0;
+  for (const m of dropped) {
+    let line = `[${m.role}] ` + m.content.replace(/\s+/g, " ").trim();
+    if (line.length > 300) line = line.slice(0, 300) + "…";
+    total += line.length;
+    if (total > 12_000) { parts.push("(transcript truncated)"); break; }
+    parts.push(line);
+  }
+  return parts.join("\n");
+}
+
+
+/** Bash commands that ARE test suites — their summaries live at the END of
+ *  the output, so truncation must keep head + tail, not head only. */
+const TEST_CMD_RE =
+  /\b(pytest|py\.test|unittest|nose2|tox|vitest|jest|mocha|playwright test|npm (run |ci )?test|yarn test|node --test|cargo test|go test|gradle test|mvn test|dotnet test|make test)\b|\bnode\s+\S*test\S*/;
+
+/** Commands whose SUCCESS constitutes real verification of written code —
+ *  test suites (TEST_CMD_RE) plus compile/parse checks. An arbitrary script
+ *  run (`python _runner.py` printing diagnostics) is NOT verification: the
+ *  live session locked finished files as "verified" after such a diagnostic
+ *  passed while the test suite was RED, blocking the actual fix. */
+const VERIFICATION_CMD_RE =
+  /\b(pytest|py\.test|unittest|nose2|tox|vitest|jest|mocha|playwright test|npm (run |ci )?test|yarn test|node --test|cargo test|go test|gradle test|mvn test|dotnet test|make test|compileall|py_compile|tsc|ruff check|npm run (?:typecheck|check|lint))\b|\bnode\s+\S*test\S*/;
+
+/** Repeat-detection signature for a tool call. For edit/write it is targeted —
+ *  a repeated `edit` with the SAME path+oldString is the observed failure mode
+ *  (29× in one real message), even when `newString` jitters between tries. */
+function callSignature(call: ParsedToolCall): string {
+  const a = call.args ?? {};
+  switch (call.name) {
+    case "edit":
+      return `edit\u0000${String(a.path ?? "")}\u0000${String(a.oldString ?? "")}`;
+    case "write":
+      return `write\u0000${String(a.path ?? "")}\u0000${String(a.content ?? "")}`;
+    case "bash":
+      return `bash\u0000${String(a.command ?? "")}`;
+    default:
+      return `${call.name}\u0000${JSON.stringify(a)}`;
+  }
+}
+
+function normPath(p: string): string {
+  return p.replace(/\\/g, "/").replace(/^\.\//, "").trim();
+}
+
+/** gpt-oss's TRAINED built-in apply_patch format (seen live): it calls
+ *  `apply_patch` with {"patch": "*** Begin Patch…*** Update File: x
+ *  @@\n-old\n+new\n*** End Patch"} instead of our edit/write. Lift it onto
+ *  real tools so the model's work actually lands on disk. */
+function parseApplyPatch(patch: string): ParsedToolCall[] {
+  const calls: ParsedToolCall[] = [];
+  const flush = (mode: "add" | "update" | null, file: string, addBuf: string[], oldBuf: string[], newBuf: string[]) => {
+    if (mode === "add" && file && addBuf.length) calls.push({ name: "write", args: { path: file, content: addBuf.join("\n") } });
+    else if (mode === "update" && file && oldBuf.length && oldBuf.join("\n") !== newBuf.join("\n"))
+      calls.push({ name: "edit", args: { path: file, oldString: oldBuf.join("\n"), newString: newBuf.join("\n") } });
+  };
+  let mode: "add" | "update" | null = null;
+  let file = "";
+  let addBuf: string[] = [];
+  let oldBuf: string[] = [];
+  let newBuf: string[] = [];
+  for (const ln of patch.split(/\r?\n/)) {
+    const t = ln.trim();
+    let m: RegExpMatchArray | null;
+    if ((m = t.match(/^\*\*\* Update File: (.+)$/))) { flush(mode, file, addBuf, oldBuf, newBuf); addBuf = []; oldBuf = []; newBuf = []; mode = "update"; file = m[1].trim(); continue; }
+    if ((m = t.match(/^\*\*\* Add File: (.+)$/))) { flush(mode, file, addBuf, oldBuf, newBuf); addBuf = []; oldBuf = []; newBuf = []; mode = "add"; file = m[1].trim(); continue; }
+    if (/^\*\*\*/.test(t)) { // End Patch / Delete File / Move to …
+      const d = t.match(/^\*\*\* Delete File: (.+)$/);
+      if (d) calls.push({ name: "write", args: { path: d[1].trim(), content: "" } });
+      flush(mode, file, addBuf, oldBuf, newBuf); addBuf = []; oldBuf = []; newBuf = [];
+      continue;
+    }
+    if (/^@@/.test(t)) {
+      if (mode === "update" && file && oldBuf.length && oldBuf.join("\n") !== newBuf.join("\n")) {
+        calls.push({ name: "edit", args: { path: file, oldString: oldBuf.join("\n"), newString: newBuf.join("\n") } });
+        oldBuf = []; newBuf = [];
+      }
+      continue; // hunk divider
+    }
+    if (mode === "add") { if (ln.startsWith("+")) addBuf.push(ln.slice(1)); continue; }
+    if (mode === "update") {
+      if (ln.startsWith("-")) oldBuf.push(ln.slice(1));
+      else if (ln.startsWith("+")) newBuf.push(ln.slice(1));
+      // context lines ignored (not needed for an exact-match edit)
+      continue;
+    }
+  }
+  flush(mode, file, addBuf, oldBuf, newBuf);
+  return calls;
+}
+
+/** Recover tool calls that Kobold FAILED to convert natively: gpt-oss speaks
+ *  its commentary tool-call syntax AS TEXT (`to=functions.write… code{…}`),
+ *  with channel markers stripped, glued, or intact. Scanner: find every
+ *  `to=…<name>` anchor, then the FIRST brace-balanced JSON object after it. */
+export function extractHarmonyTel(
+  raw: string,
+  validNames: Set<string>,
+): Array<ParsedToolCall & { native: NativeToolCall }> {
+  if (!raw || (raw.indexOf("to=") < 0 && raw.indexOf("tool=") < 0)) return [];
+  const out: Array<ParsedToolCall & { native: NativeToolCall }> = [];
+  // "tool=" anchor (live Can_project): gpt-oss leaks its tool attempt into the
+  // FINAL text as `assistanttool=write\n{"path":…}` — a real call in prose
+  // clothing, channel name GLUED to the word (no word boundary!) — hence the
+  // optional "assistant" INSIDE the match. Lift it like the trained to= syntax.
+  const ANCHOR = /\b(?:assistant)?(?:to|tool)\s*=\s*(?:functions\.)?([A-Za-z_][\w.]*)/g;  let m: RegExpExecArray | null;
+  while ((m = ANCHOR.exec(raw)) !== null) {
+    // skip prose like "refer to=file.txt"; the caller context is a harmony
+    // dump — but a glued channel name is normal here (writecommentary).
+    // Channel prefixes seen live: `functions.write` AND `tool.bash` (session
+    // 2026-10-28 Can_project: 11× `to=tool.X` — the tool. form was NOT lifted
+    // and burned a nudge+re-emit round every time it appeared).
+    let name = m[1]
+      .replace(/^functions\./i, "")
+      .replace(/^tools?\./i, "")
+      .replace(/(commentary|analysis)$/i, "");
+    // TRAINED-ENV TOOL NAMESPACE (radical fix, live session 29/10 21:23):
+    // gpt-oss invents tools from its training environment — `to=repo_browser.bash`
+    // means OUR bash. When the dotted name is not a real tool, its LAST
+    // segment often is: repo_browser.bash → bash. Only lifts onto real tools.
+    if (name.includes(".") && !validNames.has(name)) {
+      const seg = name.split(".").pop() ?? "";
+      const segAliased = aliasNativeName(seg);
+      if (validNames.has(seg) || validNames.has(segAliased)) name = segAliased;
+    }
+    const from = raw.slice(m.index + m[0].length, m.index + m[0].length + 3000);
+    const brace = from.indexOf("{");
+    if (brace < 0) {
+      // BARE-payload recovery (live-probed, 3 shapes in one session): Kobold
+      // STOPS generation right after the trained tool syntax when the payload
+      // is NOT JSON and dumps it into reasoning with finish=stop —
+      //   `to=bash code<|message|>python calculator.py`        (bare command)
+      //   `to=python bash code<|message|>python calculator.py` (garbled target)
+      // The braces never arrive, so the JSON path below is never reached and
+      // the round came up EMPTY (nudge → "Model returned an empty response").
+      const bare = bareTelPayload(from, name);
+      if (bare) {
+        if (bare.kind === "py") {
+          out.push({
+            name: "pyrun",
+            args: { code: bare.code },
+            native: { id: `tel_${m.index}_bare_py`, name: "pyrun", args: { code: bare.code } },
+          });
+        } else {
+          out.push({
+            name: "bash",
+            args: { command: bare.command },
+            native: { id: `tel_${m.index}_bare_bash`, name: "bash", args: { command: bare.command } },
+          });
+        }
+      }
+      ANCHOR.lastIndex = m.index + m[0].length;
+      continue;
+    }
+    const json = balancedJsonFrom(from, brace);
+    if (!json) { ANCHOR.lastIndex = m.index + m[0].length; continue; }
+    ANCHOR.lastIndex = m.index + m[0].length + brace + json.length;
+    let args: Record<string, unknown>;
+    try { args = JSON.parse(json) as Record<string, unknown>; } catch { continue; }
+    // LIVE-probed payload shapes (KoboldCpp gpt-oss):
+    //  a) {"name":"write","args":{…}} — full call spec → unwrap .args
+    //  b) {"name":"hello.py","content":…} — bare args with a FILENAME in
+    //     `name` (write/edit missing `path`) → lift name → path
+    let toolName = name;
+    let toolArgs = args;
+    if (
+      args && typeof args.name === "string" &&
+      args.args && typeof args.args === "object" && !Array.isArray(args.args)
+    ) {
+      toolArgs = args.args as Record<string, unknown>;
+      if (!validNames.has(toolName) && !validNames.has(aliasNativeName(toolName)))
+        toolName = aliasNativeName(String(args.name));
+    }
+    if (
+      (toolName === "write" || toolName === "edit") &&
+      toolArgs.path === undefined &&
+      typeof toolArgs.name === "string" &&
+      /\.[A-Za-z0-9]{1,8}$/.test(toolArgs.name.trim())
+    ) {
+      toolArgs = { ...toolArgs, path: toolArgs.name.trim() };
+    }
+    // gpt-oss TRAINED built-in tool (live probe, round 2): shell work is
+    // routed to its own container — `to=container.exec` with
+    // {"cmd":["bash","-lc","python - <<'PY'…"]} — instead of our bash tool.
+    // Lift cmd ARRAYS to a real bash command string.
+    if (Array.isArray(toolArgs.cmd)) {
+      const parts = (toolArgs.cmd as unknown[]).map((x) => String(x));
+      const command =
+        /^(bash|sh)$/.test(parts[0] ?? "") && /^-lc?$/.test(parts[1] ?? "")
+          ? parts.slice(2).join(" ")
+          : parts.join(" ");
+      if (command.trim()) {
+        // a POSIX heredoc inside the argv → execute its BODY via pyrun
+        const heredocBody = pythonHeredocBody(command);
+        if (heredocBody) {
+          out.push({
+            name: "pyrun",
+            args: { code: heredocBody },
+            native: { id: `tel_${m.index}_pyrun`, name: "pyrun", args: { code: heredocBody } },
+          });
+          continue;
+        }
+        toolName = "bash";
+        toolArgs = { command };
+      }
+    }
+    if (validNames.has(toolName)) {
+      out.push({ name: toolName, args: toolArgs, native: { id: `tel_${m.index}_${toolName}`, name: toolName, args: toolArgs } });
+      continue;
+    }
+    // foreign trained vocabulary (live: `to=functions.search` with query args)
+    // — remap ONLY when the target is a real tool, else keep the skip gate
+    let aliased = aliasNativeName(toolName);
+    if (validNames.has(aliased)) {
+      out.push({ name: aliased, args: toolArgs, native: { id: `tel_${m.index}_${aliased}`, name: aliased, args: toolArgs } });
+      continue;
+    }
+    // LIVE-PROVEN hallucinated shape: `to=assistant code<|message|>
+    // {"path":"chaos_cluster/cluster_manager.py","line_start":1,"line_end":400}`
+    // — the model aimed a call at its own channel instead of a function. The
+    // payload {path, line_start, line_end} is a READ spec → lift it to real
+    // `read` args (offset/limit, lines). Anything else is not recoverable.
+    if ((toolName === "assistant" || toolName === "assistantcode") && typeof toolArgs.path === "string") {
+      const start = Number(toolArgs.line_start) || 1;
+      const end = Number(toolArgs.line_end) || 0;
+      const rargs: Record<string, unknown> = { path: toolArgs.path };
+      if (end > start) { rargs.offset = start; rargs.limit = end - start + 1; }
+      out.push({ name: "read", args: rargs, native: { id: `tel_${m.index}_read`, name: "read", args: rargs } });
+    }
+  }
+  return out;
+}
+
+/** Recover Gemma tool calls (`<|tool_call>call:NAME{…}<tool_call|>` or
+ *  `call:NAME{…}`) if a backend fails to convert them into native `tool_calls`.
+ *  Cleanly separated from Harmony (`extractHarmonyTel`), while applying the
+ *  same tool-name aliasing, filename lifting, and POSIX heredoc recovery. */
+export function extractGemmaTel(
+  raw: string,
+  validNames: Set<string>,
+): Array<ParsedToolCall & { native: NativeToolCall }> {
+  const candidates = extractGemmaToolCalls(raw);
+  if (!candidates.length) return [];
+  const out: Array<ParsedToolCall & { native: NativeToolCall }> = [];
+  for (let i = 0; i < candidates.length; i++) {
+    const c = candidates[i];
+    let toolName = c.name;
+    let toolArgs: Record<string, unknown> = { ...c.args };
+    if (toolName.includes(".") && !validNames.has(toolName)) {
+      const seg = toolName.split(".").pop() ?? "";
+      const segAliased = aliasNativeName(seg);
+      if (validNames.has(seg) || validNames.has(segAliased)) toolName = segAliased;
+    }
+    if (
+      (toolName === "write" || toolName === "edit") &&
+      toolArgs.path === undefined &&
+      typeof toolArgs.name === "string" &&
+      /\.[A-Za-z0-9]{1,8}$/.test(toolArgs.name.trim())
+    ) {
+      toolArgs = { ...toolArgs, path: toolArgs.name.trim() };
+    }
+    if (Array.isArray(toolArgs.cmd)) {
+      const parts = (toolArgs.cmd as unknown[]).map((x) => String(x));
+      const command =
+        /^(bash|sh)$/.test(parts[0] ?? "") && /^-lc?$/.test(parts[1] ?? "")
+          ? parts.slice(2).join(" ")
+          : parts.join(" ");
+      if (command.trim()) {
+        const heredocBody = pythonHeredocBody(command);
+        if (heredocBody) {
+          out.push({
+            name: "pyrun",
+            args: { code: heredocBody },
+            native: { id: `gtel_${i}_pyrun`, name: "pyrun", args: { code: heredocBody } },
+          });
+          continue;
+        }
+        toolName = "bash";
+        toolArgs = { command };
+      }
+    }
+    if (validNames.has(toolName)) {
+      out.push({ name: toolName, args: toolArgs, native: { id: `gtel_${i}_${toolName}`, name: toolName, args: toolArgs } });
+      continue;
+    }
+    const aliased = aliasNativeName(toolName);
+    if (validNames.has(aliased)) {
+      out.push({ name: aliased, args: toolArgs, native: { id: `gtel_${i}_${aliased}`, name: aliased, args: toolArgs } });
+    }
+  }
+  return out;
+}
+
+/** gpt-oss speaks its OWN trained tool vocabulary (live-proven on a real
+ *  chaos-cluster session: `to=functions.search code{"path":…,"query":"async
+ *  def ingest","max_results":20}` died ENTIRELY because "search" is not one
+ *  of our tools). Remap common foreign names/args to real CanAgent tools. */
+const NAME_ALIASES: Record<string, string> = {
+  search: "grep", find: "grep", search_files: "grep", search_file_contents: "grep",
+  cat: "read", view: "read", open: "read", open_file: "read", view_file: "read",
+  create: "write", create_file: "write", save: "write", save_file: "write",
+  ls: "list", dir: "list", list_dir: "list", list_directory: "list",
+  tree: "walk", walk_tree: "walk",
+};
+
+/** Tool-name remap used ONLY when it lands on a real tool (prose like
+ *  "refer to=file.txt" must still be skipped by the tel scanner). */
+function aliasNativeName(name: string): string {
+  return NAME_ALIASES[name] ?? name;
+}
+
+/** BARE (non-JSON) tel payload — live-probed KoboldCpp gpt-oss: generation
+ *  stops right after `to=<target> … code<|message|><RAW PAYLOAD>` when the
+ *  payload is not JSON, so it never reaches the agent. Classify the payload:
+ *  - "py"  → POSIX heredoc (`python - <<'PY' … PY`, body extracted — cmd.exe
+ *            can never run a heredoc), single-quoted `python -c '…'`, or
+ *            python source after a python target (`import …` / `print(…`).
+ *            Execute via the internal pyrun tool — bouncing these rounds as
+ *            "malformed" feedback burned 23 rounds in one live session.
+ *  - "bash" → real shell intent (target mentions bash/shell/exec/container,
+ *            or the payload's first word is a shell command); cmd.exe cannot
+ *            run multiline raw commands, so keep the first line. */
+const SHELL_FIRST_WORD_RE =
+  /^(python3?|py|pip3?|pytest|node|npm|npx|git|cmd|powershell|dir|cd|type|echo|where|tasklist|taskkill|mkdir|rmdir|del|move|copy|xcopy|robocopy|bash|sh)\b/;
+
+/** POSIX python heredoc (`python - <<'PY' … PY`) → the python BODY to execute
+ *  via the internal pyrun tool; null when the command is not a python heredoc.
+ *  cmd.exe can never run a heredoc, so these are lifted, not run as-is. Shared
+ *  by the bare-payload classifier and the JSON argv (container.exec) lift. */
+function pythonHeredocBody(cmd: string): string | null {
+  const nl = cmd.indexOf("\n");
+  if (nl < 0) return null;
+  const first = cmd.slice(0, nl).trim();
+  const hd = /^(?:python3?|py)\s+-\s*<<\s*-?\s*'?([A-Za-z_]\w*)'?[ \t]*$/.exec(first);
+  if (!hd) return null;
+  const bodyLines = cmd.slice(nl + 1).split(/\r?\n/);
+  const end = bodyLines.findIndex((l) => l.trim() === hd[1]);
+  const body = (end >= 0 ? bodyLines.slice(0, end) : bodyLines).join("\n").trim();
+  return body || null;
+}
+
+/** Explicit NOT-executed result for a write/edit call held back by the
+ *  batching law — the model must NEVER believe a held call landed. */
+function batchHeldNote(call: ParsedToolCall): string {
+  return (
+    `[batching law] This ${call.name} call was NOT executed this round (at most 2 file writes/edits run per round). ` +
+    `The file was NOT created or modified by this call. Work in small verified batches: ` +
+    `re-issue the remaining calls in the NEXT round, and run the tests (or a quick python -c import check) between batches. ` +
+    `Held call: ${call.name} ${JSON.stringify(call.args?.path ?? "")}`
+  );
+}
+
+type BareTel = { kind: "bash"; command: string } | { kind: "py"; code: string };
+function bareTelPayload(from: string, name: string): BareTel | null {
+  // the payload follows the FULL marker normally — but Kobold also cuts
+  // generation INSIDE the marker (`… code<|message` then nothing/partial,
+  // live session 29/10 21:23). Treat a bare `<|message` prefix as the
+  // boundary too: everything after it is the payload fragment.
+  let msgAt = from.indexOf("<|message|>");
+  if (msgAt < 0) msgAt = from.indexOf("<|message");
+  const rest = (msgAt >= 0 ? from.slice(msgAt + "<|message".length) : from)
+    .replace(/^\|>/, ""); // cut-marker residue: the tail of the partial token
+  // strip a leading `code` token when the message marker was decoded away
+  const payload = rest.replace(/^(?:\s*code\b)?\s*/, "").split(/<\|/)[0].trim();
+  if (!payload) return null;
+  const gap = msgAt >= 0 ? from.slice(0, msgAt) : "";
+  const firstLine = payload.split(/\r?\n/, 1)[0].trim();
+  // POSIX heredoc: `python - <<'PY'` + body + `PY` (or a cut body — Kobold
+  // stops generation right after, so an unterminated body still lifts)
+  const heredoc = /^python3?\s+-\s*<<\s*-?\s*'?([A-Za-z_]\w*)'?[ \t]*$/.exec(firstLine);
+  if (heredoc && payload.includes("\n")) {
+    const delim = heredoc[1];
+    const lines = payload.split(/\r?\n/).slice(1);
+    const end = lines.findIndex((l) => l.trim() === delim);
+    const body = (end >= 0 ? lines.slice(0, end) : lines).join("\n").trim();
+    if (body) return { kind: "py", code: body };
+  }
+  // single-quoted `python -c 'code'` (single-line payloads only)
+  if (!payload.includes("\n")) {
+    const dashC = /^python3?\s+-c\s+'([^']*)'\s*$/.exec(payload);
+    if (dashC && dashC[1].trim()) return { kind: "py", code: dashC[1] };
+  }
+  // SINGLE-LINE junk gate (live-probed twice in one session): a bare import
+  // PREAMBLE ("import subprocess, textwrap, json, os, sys, pathlib, shlex, json,
+  // re" — 9 modules, generation cut right after the line) executed as an empty
+  // no-op "success", and a newline-flattened two-statement line ("import
+  // app.main print('import ok')") that can only SyntaxError. Accept ONLY
+  // genuinely executable single-line shapes; other single-line python-ish
+  // payloads fall through to null (the empty-round nudge then asks for a
+  // proper <mtool> call — strictly better than executing garbage).
+  if (!payload.includes("\n")) {
+    // Semicolon compounds (`import sys; print('x')` — the classic quick env
+    // probe, case 47 RCA) are genuinely executable statements; prose and the
+    // junk shapes below NEVER contain a `;`. Exempt them from the gate.
+    const semicolonCompound = /^(?:import|from)\b[^;]*;/.test(payload);
+    const oneLineImport = /^import\s+[\w.]+(?:\s*,\s*[\w.]+)?$/.test(payload); // 1–2 modules
+    const oneLinePrint = /^print\s*\([^)]*\)\s*$/.test(payload);
+    const oneLineAssign = /^[A-Za-z_][\w.]*\s*=[^=]/.test(payload);
+    const strongPy1 =
+      /^(?:import\b|from\b|print\s*\(|def\b|class\b|try\b|except\b|with\b|(?:sys|os)\.[a-z])/i.test(payload);
+    if (strongPy1 && !semicolonCompound && !oneLineImport && !oneLinePrint && !oneLineAssign) return null;
+  }
+  // UNAMBIGUOUS python source (import/from/print(/def/class/try/with/except,
+  // dotted sys./os. calls) — never valid cmd.exe, so python execution wins
+  // even when the target said bash (live: `to=bash … import casio` junk)
+  const strongPy =
+    /^(?:import\b|from\b|print\s*\(|def\b|class\b|try\b|except\b|with\b|(?:sys|os)\.[a-z])/i.test(payload);
+  if (strongPy) return { kind: "py", code: payload };
+  const shellIntent = /bash|shell|exec|container/i.test(`${name} ${gap}`);
+  if (shellIntent || SHELL_FIRST_WORD_RE.test(payload)) {
+    // cmd.exe cannot run multiline raw commands — Kobold cuts after one line
+    return { kind: "bash", command: firstLine };
+  }
+  // python target + assignment-style source (`calc = Calculator()`) → execute
+  if (/^to\s*=\s*python/i.test(gap) || /\bpython\b/i.test(name)) {
+    if (/^[A-Za-z_][\w.]*\s*=[^=]/.test(payload)) return { kind: "py", code: payload };
+  }
+  return null;
+}
+
+/** Scan from an opening brace to its matching CLOSE (string/escape aware). */
+function balancedJsonFrom(s: string, openIdx: number): string | null {
+  let depth = 0, inStr = false, esc = false;
+  for (let i = openIdx; i < s.length; i++) {
+    const ch = s[i];
+    if (esc) { esc = false; continue; }
+    if (ch === "\\") { esc = true; continue; }
+    if (inStr) { if (ch === '"') inStr = false; continue; }
+    if (ch === '"') { inStr = true; continue; }
+    if (ch === "{") depth++;
+    else if (ch === "}") { depth--; if (depth === 0) return s.slice(openIdx, i + 1); }
+  }
+  return null;
+}
+
+/** First meaningful error block from a failed command output — injected into
+ *  command-loop feedback so a blind-guessing model fixes the REAL error
+ *  (live: pytest failed 6+ rounds while the model never read the output). */
+function firstErrorExcerpt(output: string): string {
+  const lines = (output || "").split("\n");
+  let start = lines.findIndex((l) => /Traceback|assert|FAILED|Error|error|Exception/i.test(l));
+  if (start < 0) start = 0;
+  return lines.slice(start, start + 6).join("\n").trim().slice(0, 700) || "(no output captured)";
+}
+void firstErrorExcerpt; // A1: canonical copy lives in agent/guards.ts (kept for any legacy importers)
+
+/* ── HARMONY TEXT-CHANNEL leak cleanup (display/history ONLY — the raw text
+ *    is always scanned for tool-call recovery FIRST; this runs after, so the
+ *    recovered calls still execute while the junk never reaches the user).
+ *    Live shapes from session 2026-10-28 Can_project (11 occurrences):
+ *      "نقوم الآن بتشغيل الاختبارات.assistantanalysis to=tool.bash code={…}"
+ *      "…</mtool>assistant <mtool>…"   (channel word glued between blocks)
+ *      trailing "assis" fragments (generation cut mid channel word). */
+const TEL_NARRATION_RE = new RegExp(
+  "(?:assistant)?(?:analysis|commentary)?\\s*(?:to|tool)\\s*=\\s*[A-Za-z_][\\w.]*\\s*(?:code\\b)?[\\s\\S]*?(?=\\n?<mtool>|\\n?$)",
+  "gi",
+);
+
+function stripTelNarration(s: string): string {
+  let out = s.replace(TEL_NARRATION_RE, "");
+  // channel word glued between/around tool blocks + cut-off fragments
+  out = out.replace(/<\/mtool>\s*(?:assistant\s*)+(?=<mtool>|$)/gi, "</mtool>\n");
+  out = out.replace(/(?:^|\n)\s*(?:assistant\s*)+(?=<mtool>|$)/gi, "\n");
+  out = out.replace(/\s*assist?(?:ant)?\s*$/i, "");
+  return out;
+}
+
+export class Agent {
+  private history: ChatMessage[] = [];
+  private provider: OpenAIProvider;
+  private tools: Map<string, Tool>;
+  /** PLUGIN SYSTEM (ROADMAP C5 + plugins pilot): MCP tools + skills, loaded
+   *  lazily at the first run() so the constructor stays sync. */
+  private pluginHost: PluginHost;
+  private pluginsLoaded = false;
+  /** Names registered by the LAST plugin load — reloadPlugins() removes
+   *  exactly these (mcp__* tools and the native browser/computer tools). */
+  private pluginToolNames = new Set<string>();
+  // A1-5: malformed-protocol tracking moved to the tested MalformedGuard
+  // (src/agent/guards.ts) — shared streak across BOTH malformed sites.
+
+  /** Native path: bash command repeat & failure tracking (A1: extracted to
+   *  the tested CommandLoopGuard — pipeline guard #1, src/agent/guards.ts) */
+  private cmdLoop = new CommandLoopGuard();
+  /** HANG-WATCH (A1): consecutive bash timeout-kills → fast-fail + honest
+   *  environment-stalled outcome instead of a 30-round misdiagnosis spiral. */
+  private hangGuard = new HangGuard();
+  /** 30s cap for the NEXT bash attempts while a hang is suspected (null off) */
+  private pendingBashTimeoutCap: number | null = null;
+  /** B3 — failed bash outputs this turn (capped); verified turns persist
+   *  their deterministic hints into AGENTS.md at teardown */
+  private turnFailedBashOutputs: string[] = [];
+  /** Native path: force write tool after identical string edit failure */
+  private forceWriteOnlyForFile = "";
+
+  /** PHANTOM-POLISH lock (per turn): files already written AND verified by a
+   *  passing bash run THIS TURN. Re-writing them with NO active failure is
+   *  phantom work (live: 20+ cosmetic rewrites of a finished 10-line file,
+   *  then hopping to duplicate files — the task was done after 2 rounds). */
+  private verifiedFiles = new Set<string>();
+  private filesWrittenTurn = new Set<string>();
+  private phantomPolishBlocks = 0;
+  private phantomStop = false;
+  /** Mirror of the round-loop's lastRoundHadError — readable in execToolCall
+   *  so error-driven edits to a verified file are NEVER blocked. */
+  private lastRoundFailed = false;
+
+  /** Process lifecycle registry: ports this run SPAWNED via bash (start ""
+   *  /B recipe, uvicorn, http.server…). Cleared at the start of every turn;
+   *  still-listening owners are force-stopped at the end of the turn. */
+  private spawnedPorts = new Set<number>();
+
+  /** Turn-level redundant-call ledger: callSignature → how many times that
+   *  EXACT call already SUCCEEDED this turn. Identical re-runs after 2
+   *  successes are blocked (pip install×49 churn seen live). */
+  private successSig = new Map<string, number>();
+
+  /** SHADOW-GIT snapshot ledger (ROADMAP 0.1): mutating calls whose results
+   *  LANDED are recorded here and flushed as ONE post-batch commit at the
+   *  next round start (or turn teardown). Post-batch beats pre-batch: a
+   *  commit always has content (even batch #1 on a clean workspace), and
+   *  undo = `reset HEAD~1` back to exactly the pre-batch state. */
+  private pendingSnapshotPaths: string[] = [];
+
+  /** WIRE-PROTOCOL flag: native OpenAI tool_calls (non-streaming + tools:
+   *  array) vs the proven <mtool> TEXT protocol. OPT-IN ONLY via config
+   *  ("nativeTools": true) — gpt-oss now runs the SAME gemma architecture
+   *  (text protocol, streaming, same system prompt) by user decision: the
+   *  gemma architecture succeeded end-to-end, the native experiment kept
+   *  clashing with KoboldCpp (leaks, parse failures, analysis burn). */
+  private nativeTools: boolean;
+
+  /** Model-TRAIT flag (gpt-oss/harmony family name): arms harmony-specific
+   *  BEHAVIORAL guards — empty-round nudges, give-up challenges, advisory
+   *  interception, verification enforcement, leak recovery, marker cleanup —
+   *  in BOTH wire protocols. */
+  private harmonyModel: boolean;
+
+  /** Dedicated Gemma-family flag (Gemma 4 / Gemma 3): cleanly separated from
+   *  harmonyModel while sharing the full autonomous supervisor guard suite. */
+  private gemmaModel: boolean;
+
+  /** Guard gate: native wire mode or harmony-family model. Cleanly separated from gemma. */
+  private get harmonyFamily(): boolean {
+    return (this.nativeTools || this.harmonyModel) && !this.gemmaModel;
+  }
+
+  /** Dedicated Gemma family getter (used for Gemma-specific prompt & channel decoding). */
+  private get gemmaFamily(): boolean {
+    return this.gemmaModel;
+  }
+
+  /** Unified autonomous supervisor guards — BEHAVIORAL layer (batching law,
+   *  empty-round nudges, refusal challenges, advisory interceptor, verification
+   *  enforcement, degenerate-write guards). DEEP AUDIT 2026-11-04 P1-1: these
+   *  used to be gated to the harmony/gemma families, silently disarming the
+   *  entire supervisor for the text-protocol flagship (Qwen) and explaining
+   *  three of the four E2E residual gaps. Wire-PROTOCOL specifics (tel-syntax
+   *  recovery, channel decoding) stay family-gated elsewhere — this layer is
+   *  model-agnostic and now runs for every local model. */
+  private get supervisorGuards(): boolean {
+    return true;
+  }
+
+  /** How the LAST run() turn actually ended. The UI reports it honestly
+   *  instead of a blanket "task completed" (live 18:45: the model died on an
+   *  empty response mid-edit — file written, verification never ran — and the
+   *  screen still said ✔ completed). Set on every early-return path in run(). */
+  turnOutcome: "completed" | "empty-response" | "protocol-collapsed" | "unverified" | "max-iterations" | "fatal" | "environment-stalled" = "completed";
+
+  /* ── REALITY-ANCHORED COLLAPSE (E2E 02/11 lesson) ─────────────────────
+   * R2 locked protocol-collapsed (the model kept claiming "done" and the
+   * challenge budget ran out) while pytest on disk was 2/2 GREEN — the
+   * decisive fix had landed BEFORE the collapse. The honest outcome is the
+   * disk's, not the model's behavior: when a verification-class run PASSED
+   * and NOTHING successfully mutated after it, a collapse at the end is a
+   * summary failure, not a work failure → report completed (warned).
+   * Failing ATTEMPTS don't invalidate the anchor (they never touched the
+   * disk); only SUCCESSFUL write/edit calls do. */
+  private roundCounter = 0;
+  private lastGreenVerificationStep = -1;
+  private editsAfterLastGreen = 0;
+
+  /** The single lock point for protocol-collapsed — applies the reality
+   *  upgrade when the verified state still reflects the disk. */
+  private lockCollapsed(): void {
+    if (this.lastGreenVerificationStep >= 0 && this.editsAfterLastGreen === 0) {
+      this.turnOutcome = "completed";
+      this.ui.warn(
+        "⚠ protocol collapsed at the end — but the work was VERIFIED GREEN on disk (no changes after the passing run). Reported as completed.",
+      );
+      return;
+    }
+    this.turnOutcome = "protocol-collapsed";
+  }
+
+  /** set once the generation-cap probe has run (see probeGenerationCap) */
+  private capProbed = false;
+
+  /** REAL server context in tokens (from llama.cpp /props at boot, or parsed
+   *  from a 400 exceed_context error). null = unknown → config char budget.
+   *  RADICAL RCA (live 30/10 13:12): the agent budgeted 200k CHARS (~50k
+   *  tokens) while the server had 16384 — compaction never engaged, the
+   *  prompt grew to 18582 tokens and the server 400-killed a NEARLY DONE
+   *  task (8 files written, tests passing). Token-aware budget fixes it. */
+  private serverCtxTokens: number | null = null;
+  private ctxBudgetWarned = false;
+  /** ROADMAP 0.4/0.5 — estimator self-calibration: real prompt tokens (usage
+   *  chunk) ÷ estimate, EMA-smoothed. Starts at 1; converges within a couple
+   *  of rounds on any model/template. Clamped [0.5..4]. */
+  /** Budget-correction factor: budget = (n_ctx − reserve) / tokCorrection.
+   *  DEEP RCA (session1 13:55 fatal): the estimator UNDER-counted code/JSON
+   *  transcripts by 20-30% (est 26k vs real 35k) — the session died on a 400
+   *  before any usage sample could calibrate it. Start at 1.25 (assume the
+   *  estimate is ~25% low, the code-heavy worst case: compaction firing early
+   *  is always cheaper than a 400 mid-task); the live EMA below then steers
+   *  this toward the server's REAL prompt counts. */
+  private tokCorrection = 1.25;
+  /** token estimate of the request about to be sent (set at the call site) */
+  private lastEstTokens = 0;
+
+  /** ROADMAP 1.1 — TASK STATE (the model's own plan-tool output). Stored on
+   *  the Agent, persisted by the server beside the session file, and
+   *  re-injected as [TASK STATE] into EVERY request after compaction — the
+   *  structural fix for "the model forgot where it was". */
+  taskState: { objective: string; files: string; nextStep: string; openIssue: string } | null = null;
+  /** Session-scoped ground-truth ledger of files created/edited in THIS session
+   *  (prevents post-compaction amnesia and isolates current-session files from
+   *  unrelated leftover files in the workspace). */
+  private sessionFiles = new Map<string, "created" | "edited">();
+  /** Immutable summary of the user's primary task for this session — prevents
+   *  a mid-session `plan` call on a sub-bug from erasing the real objective. */
+  private primaryObjective = "";
+
+  /** The [TASK STATE] anchor injected into every request ("" when unset). */
+  private taskStateAnchor(): string {
+    const s = this.taskState;
+    if (!s || (!s.objective && !s.nextStep)) return "";
+    const sessionFilesList =
+      this.sessionFiles.size > 0
+        ? `\nSESSION FILES ON DISK (do not recreate from scratch): ${[...this.sessionFiles.entries()].map(([f, st]) => `${f} (${st})`).join(", ")}`
+        : "";
+    const primaryNote =
+      this.primaryObjective &&
+      s.objective &&
+      !this.primaryObjective.toLowerCase().includes(s.objective.toLowerCase().slice(0, 24)) &&
+      !s.objective.toLowerCase().includes(this.primaryObjective.toLowerCase().slice(0, 24))
+        ? `\nPRIMARY USER OBJECTIVE (must be fulfilled — never abandon this for unrelated files): ${this.primaryObjective}`
+        : "";
+    return (
+      "[TASK STATE — maintained by your own plan tool; always align your next step with the user's primary task]\n" +
+      `OBJECTIVE: ${s.objective}${primaryNote}\nFILES: ${s.files || "(none recorded)"}${sessionFilesList}\n` +
+      `NEXT STEP: ${s.nextStep || "(not set — decide now)"}\nOPEN ISSUE: ${s.openIssue || "(none)"}`
+    );
+  }
+
+  getTaskState() {
+    return this.taskState;
+  }
+
+  /* ── ROADMAP 2.4 — cloud rescue (opt-in, advice-mode) ─────────────
+   * Called at the dead-round give-up sites. Max ONE per turn; any failure
+   * returns null and the honest give-up proceeds untouched. The payload is
+   * COMPACT by design: task + task state + symptom + last two error lines —
+   * never the full conversation, never file contents. */
+  private rescueUsed = false;
+  /** Swappable for tests (same pattern as provider/spawnSubagent). */
+  rescuer: Rescuer | null = null;
+  private async tryCloudRescue(symptom: string): Promise<string | null> {
+    if (this.rescueUsed || !rescueEnabled(this.cfg)) return null;
+    this.rescueUsed = true;
+    const round = this.history.filter((m) => m.role === "user" && !m.content.startsWith("[")).length;
+    const recentErrors = this.history
+      .slice(-8)
+      .filter((m) => typeof m.content === "string" && (m.content.includes("ERROR:") || m.content.includes("<mresult tool=\"protocol\">")))
+      .map((m) => m.content.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim())
+      .filter((c) => c.length > 10)
+      .slice(-2);
+    const payload: RescuePayload = {
+      task: this.turnUserText,
+      taskState: this.taskState
+        ? `objective: ${this.taskState.objective ?? ""} | next: ${this.taskState.nextStep ?? ""} | issue: ${this.taskState.openIssue ?? ""}`
+        : "",
+      symptom,
+      recentErrors,
+    };
+    const rescuer = this.rescuer ?? createRescuer(this.cfg);
+    const advice = await rescuer.rescue(payload, undefined);
+    if (!advice) {
+      this.ui.warn("☁ cloud rescue failed (offline / bad key?) — the turn will end honestly instead.");
+      return null;
+    }
+    if (/^GIVE-UP:/i.test(advice)) {
+      this.ui.warn("☁ cloud rescue verdict: " + advice.slice(0, 200));
+      return null;
+    }
+    this.ui.warn(`☁ cloud rescue used (round ${round}) — model: ${this.cfg.fallback?.model} — continuing locally with its directive`);
+    this.history.push({
+      role: "user",
+      content: `[cloud rescue — advisory from ${this.cfg.fallback?.model}] ${advice} ` +
+        "Apply this directive NOW with a real tool call. Do not thank, quote, or discuss it." + langTail(this.history),
+    });
+    return advice;
+  }
+
+  setTaskState(s: { objective?: string; files?: string; nextStep?: string; openIssue?: string } | null): void {
+    this.taskState = s && (s.objective || s.nextStep) ? { objective: s.objective ?? "", files: s.files ?? "", nextStep: s.nextStep ?? "", openIssue: s.openIssue ?? "" } : null;
+  }
+  clearTaskState(): void {
+    this.taskState = null;
+  }
+  /** ROADMAP 1.1 — PLAN GATE state (see execToolCall) */
+  private planGateBlocks = 0;
+  private planGateOpen = false;
+  private turnUserText = "";
+  /** FULL-SUITE THROTTLE (T4): untargeted test-suite bash runs this turn —
+   *  the 2nd+ run appends a targeted-iteration economy note to the result. */
+  private fullSuiteRuns = 0;
+
+  /** ROADMAP 1.5 — AGENT MODE (OpenCode pattern): "build" = full access,
+   *  "plan" = read-only exploration (writes/edits/pyrun blocked, bash always
+   *  asks). Session-scoped; defaults to build for a safer boot. */
+  mode: "build" | "plan" = "build";
+  setMode(m: "build" | "plan"): void {
+    this.mode = m === "plan" ? "plan" : "build";
+  }
+
+  /** Prompt budget in TOKENS (ROADMAP 0.4): the server's REAL n_ctx minus a
+   *  generation reserve. The reserve = requested max generation capped at 30%
+   *  of the context — Kobold clamps generation to the remaining space, but
+   *  its "max_length near max_context_length" warning (and prompt truncation)
+   *  fires when prompt+max_tokens nears n_ctx, so the room must be REAL. */
+  private tokenBudget(): number {
+    if (!this.serverCtxTokens) {
+      // no ctx knowledge yet → approximate the config char limit (latinish 4)
+      return Math.max(1024, Math.floor(this.cfg.contextCharLimit / 4));
+    }
+    // static margin: the chat-template framing + native tools schema are NOT
+    // in any message content — the estimator cannot see them (~1.2k tokens).
+    // DEEP AUDIT P2-2: the reserve must cover the REAL generation cap of the
+    // WORST round type — max(maxTokens, min(maxTokens, nativeMaxTokens ?? 8192))
+    // — not nativeMaxTokens alone (a 8192 native gen on a 16k ctx overflowed
+    // n_ctx: converged prompt + 8192 > 16384). Clamped to half the context so
+    // a pathological maxTokens can never fully starve the prompt side.
+    const genCap = Math.max(
+      this.cfg.maxTokens ?? 0,
+      Math.min(this.cfg.maxTokens ?? Number.POSITIVE_INFINITY, this.cfg.nativeMaxTokens ?? 8192),
+    );
+    const reserve = Math.max(1024, Math.min(genCap, Math.floor(this.serverCtxTokens * 0.5))) + 1200;
+    // SELF-CALIBRATION (live 31/10: the estimator under-counted the template
+    // + schema overhead and a 400 still killed a fat session) — every round
+    // compares the REAL prompt_tokens (usage chunk) against the estimate and
+    // steers an EMA correction: budget = raw / correction.
+    return Math.max(1024, Math.floor((this.serverCtxTokens - reserve) / this.tokCorrection));
+  }
+
+  /** Boot probe (llama.cpp `/props` + KoboldCpp `/api/extra/true_max_context_length`):
+   *  discovers the server's real `n_ctx` at boot so token budgeting is accurate
+   *  from round 1 without waiting for a 400 context-exceed error. */
+  probeServerContext(): void {
+    void (async () => {
+      const base = this.cfg.baseURL.replace(/\/+$/, "");
+      const root = base.replace(/\/v1$/i, "");
+      const applyCtx = (nctx: number) => {
+        if (nctx >= 1024 && !this.serverCtxTokens) {
+          this.serverCtxTokens = nctx;
+          if (nctx < 20000)
+            this.ui.warn(`⚠ server context = ${nctx} tokens — prompts are auto-budgeted to fit (compaction active). For large projects raise the server's context size (-c).`);
+          return true;
+        }
+        return false;
+      };
+      // 1. Try KoboldCpp's `/api/extra/true_max_context_length`
+      try {
+        const ctl = new AbortController();
+        const timer = setTimeout(() => ctl.abort(), 8000);
+        const r = await fetch(root + "/api/extra/true_max_context_length", { signal: ctl.signal });
+        clearTimeout(timer);
+        if (r.ok) {
+          const j = (await r.json()) as { value?: number };
+          if (applyCtx(Number(j?.value) || 0)) return;
+        }
+      } catch { /* not KoboldCpp — try llama.cpp /props */ }
+      // 2. Try llama.cpp `/props` (both root and /v1-prefixed)
+      for (const url of [root + "/props", base + "/props"]) {
+        try {
+          const ctl = new AbortController();
+          const timer = setTimeout(() => ctl.abort(), 8000);
+          const r = await fetch(url, { signal: ctl.signal });
+          clearTimeout(timer);
+          if (!r.ok) continue;
+          const j = (await r.json()) as { default_generation_settings?: { n_ctx?: number }; model?: { n_ctx_train?: number } };
+          const nctx = Number(j?.default_generation_settings?.n_ctx) || Number(j?.model?.n_ctx_train) || 0;
+          if (applyCtx(nctx)) return;
+        } catch { /* unreachable — budget falls back to config */ }
+      }
+    })();
+  }
+
+  /** Generation-cap probe (radical RCA, live-proven 29/10 21:5x): KoboldCpp's
+   *  OpenAI adapter clamps generation to the REMAINING context space. Two
+   *  live-proven causes: (a) UI "defaultgenamt"/Max-Tokens below ~1200 —
+   *  starves gpt-oss's analysis; (b) a LONG-RUNNING server whose internal
+   *  context filled up (4h of agent work on 24576 → only ~867 tokens left
+   *  for new generation, shrinking further). Probe measures the real cap;
+   *  called at server boot and on the first length-cut. */
+  probeGenerationCap(): void {
+    if (this.capProbed) return;
+    this.capProbed = true;
+    void (async () => {
+      try {
+        const ctl = new AbortController();
+        const timer = setTimeout(() => ctl.abort(), 150_000);
+        const choice = await new OpenAIProvider(this.cfg).chat(
+          [{ role: "user", content: "Count from 1 to 400, one number per line, nothing else." }],
+          ctl.signal,
+        );
+        clearTimeout(timer);
+        const nums = (choice.content.match(/(\d+)/g) || []).map(Number);
+        const last = nums.length ? nums[nums.length - 1] : 0;
+        if (last > 0 && last < 250) {
+          const est = Math.round(last * 4.2); // 208 reached ≈ 876 tokens (live ratio)
+          this.ui.warn(
+            `🚨 direct measurement: server allows only ~${est} generation tokens (model reached number ${last} of 400). ` +
+            `Likely causes: Kobold's internal context filled after hours of work — or Max Tokens/Default Gen Amt below 4096. ` +
+            `Fix: restart KoboldCpp (resets context). If it recurs fast: raise --contextsize or defaultgenamt.`,
+          );
+        }
+      } catch { /* probe failed — never disturb the running turn */ }
+    })();
+  }
+
+  constructor(private cfg: Config, private ui: AgentUi) {
+    this.provider = new OpenAIProvider(cfg);
+    this.tools = new Map(TOOLS.map((t) => [t.spec.name, t]));
+    // internal dispatch target for recovered model attempts (never advertised)
+    this.tools.set(pyrunTool.spec.name, pyrunTool);
+    this.pluginHost = new PluginHost(path.dirname(configPath()));
+    this.harmonyModel = /\b(gpt-oss|harmony)\b/i.test(cfg.model);
+    this.gemmaModel = isGemmaModel(cfg.model);
+    this.nativeTools = Agent.resolveWireMode(cfg, this.harmonyModel, this.gemmaModel);
+    if (!this.harmonyModel && !this.gemmaModel && cfg.nativeTools === true) {
+      this.ui.warn("⚠ nativeTools=true ignored: the native wire mode is harmony/gemma-family (gpt-oss / gemma) only — " + cfg.model + " runs the proven text protocol.");
+    }
+    this.resetHistory();
+    // A2 — fire the system-env probe NOW so it overlaps the user's first
+    // typing time; the first round's await hits the in-flight/cached promise.
+    void this.ensureSysEnv();
+  }
+
+  /** A2 — cached per workspace: probes once, re-probes only when the
+   *  workspace root changes. Never throws. */
+  private sysEnv: SysEnv | null = null;
+  private sysEnvCwd = "";
+  private async ensureSysEnv(): Promise<SysEnv | null> {
+    const cwd = getCwd();
+    if (this.sysEnv && this.sysEnvCwd === cwd) return this.sysEnv;
+    try {
+      this.sysEnv = await probeSystemEnv(cwd);
+      this.sysEnvCwd = cwd;
+    } catch {
+      this.sysEnv = null; // environment awareness is best-effort, never fatal
+    }
+    return this.sysEnv;
+  }
+
+  /** PLUGIN SYSTEM — one-shot load of MCP plugin tools + skills before the
+   *  first round. Registered into the SAME tool registry as the built-ins,
+   *  so execToolCall guards/permissions/snapshots apply unchanged. Lazy
+   *  (called at the top of run()) because the MCP handshake is async and
+   *  the constructor must stay sync. Best-effort: a plugin failure never
+   *  blocks a turn — the agent continues with built-ins only.
+   *  EXPLICIT OPT-IN: production configs always carry `plugins` (loadConfig
+   *  deep-merges the defaults). A bare cfg — unit tests build the Agent
+   *  from partial objects — must behave EXACTLY like the pre-plugin engine:
+   *  no MCP children, no extra tools, no prompt changes. */
+  /** PANEL/BOOT LOADER (2026-11-05): the plugin host used to start lazily on
+   *  the first run() — so the side-panel browser (and any plugin tool) was
+   *  DEAD until the user sent the first task. The server now calls this at
+   *  boot. Idempotent; safe under the busy guard. */
+  async loadPluginsNow(): Promise<void> {
+    await this.ensurePlugins();
+  }
+
+  private async ensurePlugins(): Promise<void> {
+    if (this.pluginsLoaded) return;
+    this.pluginsLoaded = true;
+    const pcfg = this.cfg.plugins;
+    if (!pcfg) return;
+    try {
+      await this.pluginHost.start(pcfg, getCwd(), (m) => this.ui.warn(m), this.cfg);
+      for (const t of this.pluginHost.tools) {
+        if (!this.tools.has(t.spec.name)) this.tools.set(t.spec.name, t);
+        this.pluginToolNames.add(t.spec.name);
+      }
+    } catch (err) {
+      this.ui.warn(`⚠ plugins: load failed (continuing without) — ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+
+  /** Live plugin reload (settings panel): kill MCP children, drop every
+   *  plugin-registered tool, and re-arm lazy loading — the next run()
+   *  re-ensures and the per-round system-prompt rebuild picks the change up
+   *  with ZERO restarts. The server 409-busy-guards before calling this. */
+  async reloadPlugins(): Promise<void> {
+    const old = this.pluginHost;
+    this.pluginHost = new PluginHost(path.dirname(configPath()));
+    for (const n of this.pluginToolNames) this.tools.delete(n);
+    this.pluginToolNames.clear();
+    this.pluginsLoaded = false;
+    try {
+      await old.shutdown();
+    } catch { /* children may already be gone */ }
+  }
+
+  /** WIRE-MODE RESOLUTION:
+   *  native tool_calls wire ⟺ harmony-family (gpt-oss) OR gemma-family (Gemma 4 / 3).
+   *  Other models (e.g. qwen / legacy gemma-2) run the <mtool> text protocol by default. */
+  static resolveWireMode(cfg: Config, harmonyModel: boolean, gemmaModel = false): boolean {
+    if (harmonyModel || gemmaModel) return cfg.nativeTools !== false;
+    return false;
+  }
+
+  setConfig(cfg: Config) {
+    this.cfg = cfg;
+    this.provider = new OpenAIProvider(cfg);
+    const wasNative = this.nativeTools;
+    this.harmonyModel = /\b(gpt-oss|harmony)\b/i.test(cfg.model);
+    this.gemmaModel = isGemmaModel(cfg.model);
+    this.nativeTools = Agent.resolveWireMode(cfg, this.harmonyModel, this.gemmaModel);
+    if (!this.harmonyModel && !this.gemmaModel && cfg.nativeTools === true) {
+      this.ui.warn("⚠ nativeTools=true ignored: the native wire mode is harmony/gemma-family (gpt-oss / gemma) only — " + cfg.model + " runs the proven text protocol.");
+    }
+    if (wasNative !== this.nativeTools && this.history[0]?.role === "system") {
+      this.history[0].content = this.buildSystemPrompt();
+    }
+  }
+
+  /** System prompt builder — dedicated Gemma prompt for Gemma family,
+   *  Harmony prompt + scratchpad for Harmony family, or classic text prompt,
+   *  + the workspace's AGENTS.md project memory (ROADMAP 1.3) + the live
+   *  WORKSPACE MAP (ROADMAP 1.4). */
+  private buildSystemPrompt(): string {
+    const memory = readAgentsMemory(getCwd());
+    const map = buildWorkspaceMap(getCwd(), this.sessionFiles);
+    // A2 — probed system environment (OS/shell/python/git): the first round
+    // knows the platform instead of failing into it. Empty until the probe
+    // resolves (best-effort, never blocks a round for long).
+    const envSection = this.sysEnv ? formatSysEnv(this.sysEnv) : "";
+    // ROADMAP 1.5: the mode contract rides INSIDE the system prompt — the
+    // model must know it cannot mutate anything in plan mode.
+    const modeSection =
+      this.mode === "plan"
+        ? "\n\n# MODE: PLAN (READ-ONLY)\nYou are in PLAN mode: file writes/edits and command execution are DISABLED. " +
+          "Explore, read, analyze and update your task state with the plan tool; produce an implementation plan for the user. " +
+          "Do not attempt write/edit/bash/pyrun calls — they are blocked and waste the user's time."
+        : "";
+    // PLUGIN SYSTEM: skill discovery rides with the prompt (name + one-line
+    // description only — the full SKILL.md loads on demand via the `skill`
+    // tool); plugin MCP tools join the legacy text prompt's tool list (the
+    // native wire carries them through the API `tools` array instead).
+    const skillsSection = this.pluginHost.skills.discoveryLine();
+    const pluginTools = [...this.pluginHost.tools];
+    if (this.gemmaFamily) {
+      const base = this.nativeTools
+        ? gemmaSystemPrompt(getCwd(), new Date().toDateString())
+        : systemPrompt(getCwd(), new Date().toDateString(), pluginTools);
+      return base + envSection + memory + map + skillsSection + modeSection + GEMMA_THOUGHT_TAIL;
+    }
+    const base = this.nativeTools
+      ? nativeSystemPrompt(getCwd(), new Date().toDateString())
+      : systemPrompt(getCwd(), new Date().toDateString(), pluginTools);
+    return this.harmonyFamily
+      ? base + HARMONY_PLAN_SECTION + envSection + memory + map + skillsSection + modeSection
+      : base + envSection + memory + map + skillsSection + modeSection;
+  }
+
+  /** OpenAI `tools:` array generated from the real tool specs, so harmony
+   *  models call tools BY NAME with the right argument schema. */
+  /** ROADMAP 2.3 — spawn the read-only research subagent for the explore
+   *  tool. Instance method so tests can script it without a real model. */
+  spawnSubagent(task: string, status?: (msg: string) => void, signal?: AbortSignal) {
+    return createSubagent({ cfg: this.cfg, task, cwd: getCwd(), signal, onStatus: status }).run();
+  }
+
+  private toolSchemas(): object[] {
+    const argType = (k: string) =>
+      /depth|offset|limit|timeout/i.test(k) ? "integer" : /replaceAll/i.test(k) ? "boolean" : "string";
+    return [...this.tools.values()]
+      .filter((t) => !t.spec.internal)
+      .map((t) => ({
+      type: "function",
+      function: {
+        name: t.spec.name,
+        description: t.spec.description,
+        // plugin (MCP) tools carry the REAL JSON Schema from the plugin
+        // server — forwarded raw; built-ins keep the derived schema
+        parameters: t.spec.jsonSchema
+          ? t.spec.jsonSchema
+          : {
+          type: "object",
+          properties: Object.fromEntries(
+            Object.entries(t.spec.parameters).map(([k, desc]) => [k, { type: argType(k), description: desc }]),
+          ),
+          // only non-optional spec params are required (marking optional params
+          // like bash `timeout` or edit `replaceAll` as required forces strict
+          // tool-call models like Gemma 4 to invent values like timeout:10)
+          required: Object.entries(t.spec.parameters)
+            .filter(([, desc]) => !/\boptional\b/i.test(desc))
+            .map(([k]) => k),
+        },
+      },
+    }));
+  }
+
+  /** gpt-oss wages its OWN trained tool vocabulary (live-observed): names glued
+   *  to channel tokens ("functions.writecommentary", "writecommentary"),
+   *  a unix-flavored bash shape ({"cmd":["bash","-lc","pytest -q"]}), and the
+   *  built-in apply_patch format. Normalize EVERYTHING we can before executing
+   *  so the model's work lands — the model also IGNORES our error feedback on
+   *  raw arg-name mismatches, so fixing at THIS layer beats another warning. */
+  private normalizeNativeCall(tc: NativeToolCall): Array<{ call: ParsedToolCall; native: NativeToolCall }> {
+    let name = (tc.name || "")
+      .replace(/^functions\./i, "")
+      .replace(/^tools?\./i, "")
+      .replace(/(commentary|analysis)$/i, "")
+      .trim();
+    // trained-env namespace (see extractHarmonyTel): repo_browser.bash → bash
+    if (name.includes(".") && !this.tools.has(name)) {
+      const seg = name.split(".").pop() ?? "";
+      const segAliased = aliasNativeName(seg);
+      if (this.tools.has(seg) || this.tools.has(segAliased)) name = segAliased;
+    }
+    const args: Record<string, unknown> = { ...(tc.args ?? {}) };
+    // foreign tool vocabulary → real tools (live: `functions.search` …)
+    name = aliasNativeName(name);
+    const aliases: Array<[string, string]> = [
+      ["cmd", "command"], ["script", "command"], ["command_line", "command"],
+      ["file_path", "path"], ["filename", "path"], ["file", "path"], ["target", "path"],
+      ["query", "pattern"], ["regex", "pattern"], ["needle", "pattern"],
+      ["glob", "include"],
+    ];
+    for (const [from, to] of aliases)
+      if (args[from] !== undefined && args[to] === undefined) args[to] = args[from];
+    // argv-style command (["bash","-lc","…"]) → the inner command string
+    // (CanAgent runs commands under Windows cmd.exe directly — no bash prefix)
+    if (Array.isArray(args.command)) {
+      const parts = (args.command as unknown[]).map(String);
+      const inner =
+        parts.length >= 3 && /^(bash|sh|zsh|fish)$/i.test(parts[0]) && /^(-lc|-c)$/i.test(parts[1])
+          ? parts.slice(2).join(" ")
+          : parts.join(" ");
+      // POSIX heredoc riding INSIDE the argv (native wire mode path) — same
+      // lift contract as the tel JSON path above.
+      const heredocBody = pythonHeredocBody(inner);
+      if (heredocBody) {
+        return [
+          {
+            call: { name: "pyrun", args: { code: heredocBody } },
+            native: { ...tc, name: "pyrun", args: { code: heredocBody } },
+          },
+        ];
+      }
+      args.command = inner;
+    }
+    // built-in apply_patch → lift to real write/edit calls (it also arrives
+    // mislabeled: {"name":"write","args":{"path"…,"patch":"*** Begin Patch…"}})
+    if (name === "apply_patch" || name === "apply-patch" || name === "patch" ||
+        (typeof args.patch === "string" && String(args.patch).includes("Begin Patch") && args.content === undefined)) {
+      if (typeof args.patch === "string") {
+        const lifted = parseApplyPatch(String(args.patch));
+        if (lifted.length) return lifted.map((call, i) => ({
+          call,
+          native: i === 0 ? tc : { ...tc, id: `${tc.id}_x${i}` },
+        }));
+        name = "apply_patch"; // unparseable → unknown-tool feedback path
+      } else name = "apply_patch";
+    }
+    return [{ call: { name: name || "unknown", args }, native: tc }];
+  }
+
+  resetHistory() {
+    this.sessionFiles.clear();
+    this.primaryObjective = "";
+    this.history = [{ role: "system", content: this.buildSystemPrompt() }];
+  }
+
+  /** Restore a saved session (without the system prompt) and reconstruct the
+   *  session-scoped file ledger + primary objective from the saved messages. */
+  loadMessages(messages: Array<{ role: "user" | "assistant" | "system" | "tool"; content: string; tool_call_id?: string; toolCalls?: NativeToolCall[]; thinking?: string }>) {
+    this.sessionFiles.clear();
+    this.primaryObjective = "";
+    const nonSys = messages.filter((m) => m.role !== "system");
+    const firstUser = nonSys.find(
+      (m) => m.role === "user" && !m.content.startsWith("<mresult") && !m.content.startsWith("["),
+    );
+    if (firstUser && firstUser.content.trim().length > 20) {
+      this.primaryObjective = firstUser.content.trim().replace(/\s+/g, " ").slice(0, 240);
+    }
+    for (const m of nonSys) {
+      const re = /\b(Created|Overwrote|Edited)\s+([^\s(\n\r]+)\s+\(/g;
+      let match: RegExpExecArray | null;
+      while ((match = re.exec(m.content || "")) !== null) {
+        const kind = match[1] === "Created" ? "created" : "edited";
+        const p = normPath(match[2]);
+        if (p) this.sessionFiles.set(p, this.sessionFiles.get(p) === "created" ? "created" : kind);
+      }
+    }
+    this.history = [
+      { role: "system", content: this.buildSystemPrompt() },
+      ...nonSys,
+    ];
+  }
+
+  /** Compact conversation for display / persistence inspection. */
+  visibleMessages(): Array<{ role: string; content: string; toolCalls?: NativeToolCall[]; thinking?: string }> {
+    return this.history.filter((m) => m.role !== "system").map((m) => ({
+      role: m.role, content: m.content,
+      ...(m.toolCalls ? { toolCalls: m.toolCalls } : {}),
+      ...((m as { thinking?: string }).thinking ? { thinking: (m as { thinking?: string }).thinking } : {}),
+    }));
+  }
+
+  /** One user turn → agent loop until a plain (tool-free) assistant reply. */
+  async run(userText: string, signal?: AbortSignal, images?: string[]): Promise<void> {
+    this.turnOutcome = "completed"; // honest turn-end reporting (overridden below on stop paths)
+    this.rescueUsed = false; // ROADMAP 2.4: max ONE cloud rescue per turn
+    this.fullSuiteRuns = 0; // FULL-SUITE THROTTLE: per-turn counter (T4 economy)
+    // PLUGIN SYSTEM: load MCP tools + skills once, before the first round —
+    // the round loop rebuilds the system prompt every round, so round 1
+    // already advertises them (best-effort; never blocks the turn).
+    await this.ensurePlugins();
+    // REASONING CONTROLLER — prompt-side OFF switch (table-driven: qwen →
+    // /no_think today; future models = one table row in openai.ts)
+    if ((this.cfg.reasoning?.level ?? this.cfg.reasoningEffort) === "off") {
+      const tok = softOffToken(this.cfg.model);
+      if (tok) userText += "\n" + tok;
+    }
+    if (
+      !this.primaryObjective &&
+      userText.trim().length > 20 &&
+      !/^(?:continue|كمل|اكمل|أكمل|تابع)$/i.test(userText.trim())
+    ) {
+      this.primaryObjective = userText.trim().replace(/\s+/g, " ").slice(0, 240);
+    }
+    // VISION: image attachments ride the message object; the wire builder
+    // sends them only on the LAST imaged message and later rounds degrade
+    // to the bracket note (no megabyte re-uploads per round).
+    this.history.push({
+      role: "user",
+      content: userText + (images?.length ? `\n[attached image(s): ${images.length}]` : ""),
+      ...(images?.length ? { images } : {}),
+    });
+    // SKILL AUTO-INJECTION (deep audit 2026-11-04 §6 — the strategic fix):
+    // the E2E proved a mid-size local model NEVER calls the `skill` tool on
+    // its own (0 calls in 42 rounds with the tool fully available). Match the
+    // task against skill triggers ONCE per turn and inline the best skill's
+    // body as a harness notice — mechanical, zero model cooperation needed.
+    // The model can still load others explicitly via the `skill` tool.
+    try {
+      const matched = this.pluginHost.skills.matchForTask(userText);
+      if (matched) {
+        const cap = (this.pluginHost as unknown as { skillCap?: number }).skillCap ?? 12_000;
+        const rendered = this.pluginHost.skills.render(matched.name, cap);
+        if (rendered) {
+          this.history.push({
+            role: "user",
+            content:
+              `[system harness notice: auto-loaded skill, NOT user text] The task matches the "${matched.name}" skill ` +
+              `(${matched.description}). Its full workflow follows — apply it for this task:\n\n${rendered.text}` +
+              (rendered.truncated ? "\n…(skill body capped)" : ""),
+          });
+          this.ui.warn(`📚 skill "${matched.name}" auto-loaded for this task`);
+        }
+      }
+    } catch { /* skill matching is best-effort — never blocks the turn */ }
+    // A1-3 — round-level failure pattern guards (extracted to agent/guards.ts):
+    // identical-failing-round repeats + all-failing-round streaks
+    const roundGuard = new RoundFailureGuard();
+    // A1-4 — consecutive duplicate-call messages (extracted to agent/guards.ts)
+    const dupStreakGuard = new DupStreakGuard();
+    // A1-5 — malformed-protocol guards (extracted to agent/guards.ts): the
+    // streak is SHARED by the tel-dump and broken-block sites; the turn-total
+    // cap never resets (junk✓→junk→junk→✓… used to defeat streak caps)
+    const malformedGuard = new MalformedGuard();
+    // Native path: empty rounds (analysis ate the whole budget → no text, no
+    // tool calls) get a bounded number of continuation nudges before giving up.
+    let emptyNudges = 0;
+    // NARRATION GUARD budget (live 07/11 hard-bench: the model answered a
+    // big workspace task with a one-line "→ creating X…" announcement and
+    // the turn ended "complete" with ZERO tool calls — twice in a row).
+    let narrationNudges = 0;
+    // USER-VISIBLE warn budgets moved INTO MalformedGuard (telDumpWarns /
+    // malformedWarns) with their state. Feedback to the model continues
+    // regardless; only the chat noise is capped.
+    // consecutive generation-cut rounds (finish_reason "length" + nothing
+    // produced) — reset the moment the model produces anything at all
+    let lengthStreak = 0;
+    // context-exceed auto-shrinks this turn (bounded: 2 self-heals max)
+    let ctxShrinks = 0;
+    let emergencyWindow = false;
+    // A1-6 — refusal/claim challenge budget moved to RefusalChallengeGuard
+    // Native path: unverified success reports — the model ANSWERED "done"
+    // without executing a single tool call this turn (seen live). Bounded
+    // completion challenges force actual verification instead.
+    let turnToolCalls = 0;
+    // A1-6 — RefusalChallengeGuard owns the challenge budgets
+    const refusalGuard = new RefusalChallengeGuard();
+    // Native path: autonomous pipeline state
+    let lastRoundHadError = false;
+    let hadPriorFailure = false;
+    let pendingVerification = false;
+    // A1-7 — advisory-mode budget moved to AdvisoryGuard (agent/guards.ts)
+    const advisoryGuard = new AdvisoryGuard();
+    // EchoBreaker — an identical plain-text round after a redirect ends the
+    // turn instead of paying for another identical round (live 07/11: the
+    // model re-sent the same diagnosis twice after two "action required"
+    // notices; the second notice re-anchored the loop it was meant to break).
+    const echoBreaker = new EchoBreaker();
+    let verificationNudges = 0;
+    let unverifiedConcludeNudges = 0;
+    let verifiedExecutionSuccess = false;
+    // EDIT-CHURN circuit breaker state (per-file, reset by any passing run)
+    // A1-2 — edit-churn circuit breaker (extracted to agent/guards.ts)
+    const churn = new ChurnBreaker();
+    this.spawnedPorts.clear();
+    this.successSig.clear();
+    this.cmdLoop.reset();
+    this.hangGuard.reset();
+    this.pendingBashTimeoutCap = null;
+    this.turnFailedBashOutputs = [];
+    // reality-anchor reset (lockCollapsed) — DEEP AUDIT P3: roundCounter was
+    // reset and read but NEVER incremented (the anchor was a boolean in
+    // disguise); the round loop increments it now.
+    this.roundCounter = 0;
+    this.lastGreenVerificationStep = -1;
+    this.editsAfterLastGreen = 0;
+    this.forceWriteOnlyForFile = "";
+    this.verifiedFiles.clear();
+    this.filesWrittenTurn.clear();
+    this.phantomPolishBlocks = 0;
+    this.phantomStop = false;
+    this.lastRoundFailed = false;
+    this.planGateBlocks = 0;
+    this.planGateOpen = false;
+    this.turnUserText = userText;
+    try {
+    for (let step = 0; step < this.cfg.maxIterations; step++) {
+      // UX 2.0 STOP HARDENING: check the abort signal at the TOP of every
+      // round. Between rounds the loop runs tools/guards/nudges that may not
+      // observe the signal — without this check a user Stop could keep the
+      // turn spinning for many more rounds (live 01/11: 29 rounds past stop).
+      if (signal?.aborted) {
+        this.ui.warn("stopped");
+        return;
+      }
+      // round-start telemetry: the UI arms its live 🧠 Thinking timer for the
+      // model round about to start (request latency = visible thinking time)
+      if (typeof (this.ui as AgentUi).roundStart === "function") (this.ui as AgentUi).roundStart!();
+      this.roundCounter++; // audit P3: real step counter for the reality anchor
+      // WORKSPACE MAP refresh (ROADMAP 1.4): rebuild the system prompt every
+      // round — files the model just created appear in its own map instantly.
+      // A2 — sysprobe lands before the rebuild so round 1 already carries it.
+      await this.ensureSysEnv();
+      if (this.history[0]?.role === "system") this.history[0].content = this.buildSystemPrompt();
+      await this.flushPendingSnapshot(); // ROADMAP 0.1: land last round's batch as one snapshot
+      const base = (() => {
+        if (!emergencyWindow) return null;
+        const sys = this.history.filter((m) => m.role === "system");
+        const rest2 = this.history.filter((m) => m.role !== "system");
+        const firstTask = rest2.find((m) => m.role === "user" && !m.content.startsWith("<mresult") && !m.content.startsWith("["));
+        const tail = this.sanitizeToolPairs(rest2.slice(-4)).map((m) =>
+          m.role === "tool" || (m.role === "user" && m.content.startsWith("<mresult"))
+            ? { ...m, content: compressToolMsg(m.content) }
+            : m,
+        );
+        return [...sys, ...(firstTask && !tail.includes(firstTask) ? [firstTask] : []), ...tail];
+      })() ?? this.sanitizeToolPairs(await this.fitToBudget(this.history, this.tokenBudget()));
+      // TASK STATE ANCHOR (ROADMAP 1.1): injected AFTER compaction, right
+      // under the system prompt — the model can never lose its place, even
+      // in a fully compacted request.
+      const anchor = this.taskStateAnchor();
+      if (anchor) {
+        base.splice(base[0]?.role === "system" ? 1 : 0, 0, { role: "user", content: anchor });
+      } else if (this.sessionFiles.size > 0 && base.length < this.history.length) {
+        // Even if the model hasn't called `plan` yet, never let compaction
+        // erase its knowledge of which files it already created in this session.
+        base.splice(base[0]?.role === "system" ? 1 : 0, 0, {
+          role: "user",
+          content:
+            "[SESSION FILES ON DISK — already created/edited in this session; do NOT recreate them from scratch]\n" +
+            [...this.sessionFiles.entries()].map(([f, st]) => `${f} (${st})`).join(", "),
+        });
+      }
+      // PLAN COMPLIANCE (live 31/10: gpt-oss charged into fixes and ignored
+      // the plan-first instruction): a short standing note in the anchor slot
+      // until the model records its state ONCE. It vanishes the moment the
+      // plan tool fires — same enforcement shape as [verification required].
+      if (!this.taskState && turnToolCalls > 0) {
+        base.splice(base[0]?.role === "system" ? 1 : 0, 0, {
+          role: "user",
+          content:
+            "[plan required] You have executed tool calls but recorded NO task state. Call the plan tool THIS round " +
+            "(objective / per-file statuses / next step / open issue), then continue working. The state is what keeps you oriented after compaction.",
+        });
+      }
+      this.lastEstTokens = estimateMessagesTokens(base);
+
+      const stream = this.ui.assistantStreamStart();
+      // LIVE EXECUTION: as soon as a <mtool>…</mtool> block CLOSES inside the
+      // stream, run that tool immediately — cards appear one by one while the
+      // model is still writing its plan. Tool results are parked in `collect`
+      // and pushed to history after the assistant message, preserving order.
+      const collect: DeferredResult[] = [];
+      const failedBlocks: string[] = []; // closed blocks the strict parse rejected
+      const roundCalls: ParsedToolCall[] = []; // every call executed this round (for the repeat guard)
+      const roundOutputs: string[] = [];       // every output produced this round
+      // Intra-message repeat guard: the round-level guard only compares whole
+      // rounds — identical failing calls repeated WITHIN one streamed message
+      // are invisible to it (real case: 29 identical failing edits in ONE
+      // reply). Cap identical (tool + targeted signature) calls at 2 per
+      // assistant message; further duplicates are NOT executed.
+      const dupSeen = new Map<string, number>();
+      let dupSkipped = false;
+      // BATCHING LAW counter — SHARED between the live scanner and the final
+      // pass (both execute calls for this round).
+      let mutatingExecuted = 0;
+      let mutatingHeld = 0;
+      const dupGate = (call: ParsedToolCall): boolean => {
+        const key = callSignature(call);
+        const n = dupSeen.get(key) ?? 0;
+        if (n >= 2) return false;
+        dupSeen.set(key, n + 1);
+        return true;
+      };
+      let acc = "";
+      let scanPos = 0;
+      let execQueue: Promise<void> = Promise.resolve();
+      // harmony: Kobold decodes the FINAL channel WITHOUT markers — the reply
+      // can arrive GLUED to the channel word ("finalتم إنشاء…"). Strip that
+      // head from the live display (acc keeps raw text; scanning unaffected).
+      let headStripDone = !this.harmonyFamily || this.gemmaFamily;
+      const onDelta = (d: string): void => {
+        // harmony/gemma models may leak channel markers into streamed text — hide
+        // them from the LIVE display only; acc keeps the raw text for scanning
+        let dd = this.gemmaFamily
+          ? d
+              .replace(/<\|?(?:turn|think|tool|tool_call|tool_response|channel|")\|?>/gi, "")
+              .replace(/<\/html\s*>/gi, "")
+          : this.harmonyFamily
+            ? d.replace(/<\|[^|>\n]{1,40}\|>/g, "")
+            : d;
+        if (!headStripDone && dd) {
+          dd = dd.replace(/^(?:assistant)?final(?=[A-Za-z\u0600-\u06FF])/, "");
+          if (dd) headStripDone = true;
+        }
+        stream.onDelta(dd);
+        acc += d;
+        while (true) {
+          const open = acc.indexOf("<mtool>", scanPos);
+          if (open === -1) break;
+          const close = acc.indexOf("</mtool>", open + 7);
+          if (close === -1) break; // block still streaming — wait for its end
+          const inner = acc.slice(open + 7, close);
+          scanPos = close + 8;
+          const call = parseOneTool(inner);
+          if (call) {
+            if (!dupGate(call)) {
+              dupSkipped = true; // not executed, not pushed — feedback comes once at the end
+              continue;
+            }
+            // BATCHING LAW (live scanner path): cap mutating calls at 2/round —
+            // held calls get an explicit NOT-executed result in their position.
+            const mutScan = call.name === "write" || call.name === "edit";
+            if (this.supervisorGuards && mutScan && mutatingExecuted >= 2) {
+              mutatingHeld++;
+              execQueue = execQueue
+                .then(() => { collect.push({ name: call.name, output: batchHeldNote(call) }); })
+                .catch(() => {});
+              continue;
+            }
+            if (mutScan) mutatingExecuted++;
+            roundCalls.push(call);
+            turnToolCalls++;
+            execQueue = execQueue
+              .then(() => this.execToolCall(call, collect, roundOutputs, undefined, signal))
+              .catch(() => {}); // execToolCall reports its own errors
+          } else {
+            // unparsable block — DO NOT let it vanish: the final pass below
+            // can still repair it (or send protocol feedback about it).
+            failedBlocks.push(inner);
+          }
+        }
+      };
+
+      let choice: Awaited<ReturnType<typeof this.provider.chatAuto>> | undefined;
+      try {
+        if (this.nativeTools) {
+          // harmony model: STREAMING request with a real tools: array —
+          // content deltas stream as live narration, reasoning deltas stream
+          // into the 🧠 thought card, and llama.cpp delivers tool_calls as
+          // accumulated fragments. ANY failure falls back to the blocking
+          // chatTools call (Kobold parses tool_calls only non-streaming).
+          try {
+            choice = await this.provider.chatToolsStream(
+              base, this.toolSchemas(), onDelta,
+              (d) => (this.ui as AgentUi).thinkingDelta?.(d),
+              signal,
+            );
+          } catch (streamErr) {
+            if (signal?.aborted) throw streamErr;
+            choice = await this.provider.chatTools(base, this.toolSchemas(), signal);
+            if (choice.content) onDelta(choice.content);
+          }
+        } else {
+          choice = await this.provider.chatAuto(
+            base,
+            onDelta,
+            signal,
+            (d) => (this.ui as AgentUi).thinkingDelta?.(d),
+          );
+        }
+      } catch (err) {
+        if (signal?.aborted) {
+          this.history = this.history.slice(0, -1); // drop interrupted user turn
+          this.ui.warn("stopped");
+          return;
+        }
+        // CONTEXT-EXCEED SELF-HEALING (radical RCA 30/10 13:12: a request of
+        // 18582 tokens hit "exceeds the available context size (16384)" and
+        // 400-killed a nearly-DONE task). Parse the real context out of the
+        // server's own error, shrink the budget, and RETRY the round — the
+        // next fitToBudget compacts aggressively and the task survives.
+        if (err instanceof ProviderError && err.status === 400 && ctxShrinks < 2) {
+          const msg = err.message;
+          const nctxMatch =
+            /(?:n_ctx|max_context_length|available context size|context (?:size|length))[:=\s]*\(?(\d+)/i.exec(msg) ||
+            /\((\d+)\s*tokens?\)[^\d]*$/i.exec(msg);
+          const reqMatch = /request \((\d+) tokens?\)/i.exec(msg);
+          const rawNctx = nctxMatch ? Number(nctxMatch[1]) : 0;
+          const rawReq = reqMatch ? Number(reqMatch[1]) : 0;
+          let parsed = rawNctx
+            ? rawNctx
+            : rawReq
+              ? Math.max(4096, Math.floor(rawReq * 0.72))
+              : 0;
+          if (ctxShrinks === 1 && parsed > 0) {
+            parsed = Math.max(4096, Math.floor(Math.min(this.serverCtxTokens ?? parsed, parsed) * 0.75));
+          }
+          if (parsed >= 2048 && /exceeds|context size|too (large|long)|maximum context/i.test(msg)) {
+            this.serverCtxTokens = parsed;
+            ctxShrinks++;
+            if (!this.ctxBudgetWarned) {
+              this.ctxBudgetWarned = true;
+              this.ui.warn(`⚠ server context exceeded (${parsed} tokens) — prompt auto-compacted to fit; continuing the task`);
+            }
+            continue; // same round, freshly budgeted
+          }
+        }
+        // NON-DESTRUCTIVE EMERGENCY WINDOW (last resort before death): after 2
+        // shrink attempts still exceeding — switch the REQUEST window (`base`)
+        // to the minimal slice (system + pinned task + session files + last 4
+        // compressed messages) WITHOUT wiping `this.history`.
+        const isCtxError =
+          err instanceof ProviderError &&
+          err.status === 400 &&
+          /exceeds|context size|too (large|long)|maximum context/i.test(err.message);
+        if (isCtxError && ctxShrinks < 3) {
+          ctxShrinks = 3;
+          emergencyWindow = true;
+          this.compactSummary = null; // force a fresh Tier-2 ledger
+          this.serverCtxTokens = Math.max(4096, Math.floor((this.serverCtxTokens ?? 12288) * 0.65));
+          this.ui.warn("⚠ context still overflowing after compaction — emergency truncation applied, task continues");
+          continue;
+        }
+        throw err;
+      } finally {
+        stream.end();
+      }
+
+      // wait for any tool execution still in flight when the stream ended
+      await execQueue;
+
+      // SELF-CALIBRATION (ROADMAP 0.4/0.5): steer the budget correction with
+      // the server's REAL prompt count for THIS request (usage chunk).
+      // Initial value 1.25 = the code/JSON safety margin from the deep RCA;
+      // every sample EMA-blends the real measurement on top of that prior.
+      if (choice?.promptTokens && this.lastEstTokens > 100) {
+        const f = Math.min(4, Math.max(0.5, choice.promptTokens / this.lastEstTokens));
+        this.tokCorrection = Math.min(4, Math.max(0.5, this.tokCorrection * 0.7 + f * 0.3));
+      }
+
+      const nativeMeta = (() => {
+        let src = choice?.toolCalls ?? [];
+        if (!src.length && choice?.rawContent) {
+          if (this.gemmaFamily) {
+            const gtel = extractGemmaTel(choice.rawContent, new Set(this.tools.keys()));
+            if (gtel.length) src = gtel.map((t) => t.native);
+          } else {
+            // Kobold failed to convert the model's commentary tool-call → recover
+            // it FROM THE LEAK TEXT itself (to=functions.write… code{JSON})
+            const tel = extractHarmonyTel(choice.rawContent, new Set(this.tools.keys()));
+            if (tel.length) src = tel.map((t) => t.native);
+          }
+        }
+        if (!src.length && this.gemmaFamily && choice?.reasoning) {
+          const gtel = extractGemmaTel(choice.reasoning, new Set(this.tools.keys()));
+          if (gtel.length) src = gtel.map((t) => t.native);
+        }
+        // DEEP AUDIT P1-9 (harmony twin of the gemma arm above): on KoboldCpp
+        // gpt-oss the model's trained tool-call syntax lands in the REASONING
+        // channel while content stays empty — but only rawContent was scanned,
+        // so a fully-formed native call was silently dropped into an
+        // empty-round nudge loop. Scan the reasoning channel too.
+        if (!src.length && this.harmonyFamily && !this.gemmaFamily && choice?.reasoning) {
+          const htel = extractHarmonyTel(choice.reasoning, new Set(this.tools.keys()));
+          if (htel.length) src = htel.map((t) => t.native);
+        }
+        return src;
+      })();
+      const text = choice?.content ?? acc;
+      // Harmony REASONING channel (live-probed on KoboldCpp gpt-oss): the
+      // model's analysis AND its trained tool-call syntax
+      // (`…<|channel|>commentary to=write <|constrain|>json<|message|>{…}`)
+      // are routed to `delta.reasoning_content` while `content` stays EMPTY —
+      // a fully-formed write call sat in reasoning with finish=stop and
+      // content "". Scan it for tool calls; NEVER display or store it (it is
+      // the model's thinking, not the reply).
+      const reasoningText = choice?.reasoning ?? "";
+      // Tolerant pass over blocks the live scanner did NOT execute:
+      //  a) leftovers after scanPos (e.g. an unclosed final block cut by max-tokens)
+      //  b) closed-but-unparsable blocks captured during scanning (repair attempt)
+      const calls = extractToolCalls(text.slice(scanPos));
+      for (const body of failedBlocks) {
+        for (const c of extractToolCalls(`<mtool>${body}</mtool>`)) calls.push(c);
+      }
+      // Calls recovered POST-stream (tel syntax / reasoning channel) — they are
+      // NOT part of the assistant's stored <mtool> text, so the turn's history
+      // content gets them synthesized as real <mtool> blocks (protocol coherence).
+      const recoveredNoBlock: ParsedToolCall[] = [];
+      const seenRecovered = new Set([...roundCalls, ...calls].map((c) => callSignature(c)));
+      const pushRecovered = (c: ParsedToolCall): void => {
+        const k = callSignature(c);
+        if (seenRecovered.has(k)) return; // same call also arrived via content/blocks
+        seenRecovered.add(k);
+        calls.push(c);
+        recoveredNoBlock.push(c);
+      };
+      // TEXT-protocol harmony recovery (gpt-oss on the gemma architecture):
+      // the model sometimes speaks its TRAINED tool-call syntax as plain text
+      // (to=functions.X code{…}) instead of <mtool> blocks — recover those
+      // calls from the raw text. Gemma output never contains that shape →
+      // this never fires for it (gated on harmonyFamily).
+      if (!this.nativeTools && this.gemmaFamily) {
+        if (text.includes("call:") || text.includes("<|tool_call")) {
+          for (const t of extractGemmaTel(text, new Set(this.tools.keys())))
+            for (const n of this.normalizeNativeCall(t.native)) pushRecovered(n.call);
+        }
+        if (reasoningText) {
+          for (const c of extractToolCalls(reasoningText)) pushRecovered(c);
+          if (reasoningText.includes("call:") || reasoningText.includes("<|tool_call")) {
+            for (const t of extractGemmaTel(reasoningText, new Set(this.tools.keys())))
+              for (const n of this.normalizeNativeCall(t.native)) pushRecovered(n.call);
+          }
+        }
+      } else if (!this.nativeTools && this.harmonyFamily && (text.includes("to=") || text.includes("tool="))) {
+        for (const t of extractHarmonyTel(text, new Set(this.tools.keys())))
+          for (const n of this.normalizeNativeCall(t.native)) pushRecovered(n.call);
+      }
+      if (!this.nativeTools && this.harmonyFamily && !this.gemmaFamily && reasoningText) {
+        // <mtool> blocks the model wrote inside its analysis channel
+        for (const c of extractToolCalls(reasoningText)) pushRecovered(c);
+        // trained tel syntax inside the reasoning/analysis channel
+        if (reasoningText.includes("to=") || reasoningText.includes("tool=")) {
+          for (const t of extractHarmonyTel(reasoningText, new Set(this.tools.keys())))
+            for (const n of this.normalizeNativeCall(t.native)) pushRecovered(n.call);
+        }
+      }
+      // QWEN DRIFT RECOVERY (deep RCA session1 14:22-14:24: under KV stress the
+      // model drifts from <mtool> to its PRE-TRAINED <tool_call>/<function=>
+      // syntax; each drift round burned the malformed budget → 4-strike
+      // protocol collapse). Recover the trained shapes into real calls — they
+      // are synthesized into the stored turn as proper <mtool> blocks — and
+      // strip the drift spans from the kept text so history never re-teaches
+      // the drifted shape. Unparsable drift (the `{"tool>` garbage) yields no
+      // call → the MalformedGuard still teaches that one.
+      let driftStripped = text;
+      if (!this.nativeTools && !this.harmonyFamily && !this.gemmaFamily) {
+        const drift = extractQwenDrift(text, new Set(this.tools.keys()));
+        for (const c of drift.calls) pushRecovered(c);
+        if (drift.calls.length) {
+          for (const s of drift.spans) driftStripped = driftStripped.replace(s, "");
+        }
+        if (reasoningText) {
+          const driftR = extractQwenDrift(reasoningText, new Set(this.tools.keys()));
+          for (const c of driftR.calls) pushRecovered(c);
+        }
+      }
+      // FENCED / BARE-JSON recovery (harmony text protocol): the tool call
+      // arrives WITHOUT any <mtool> tags — wrapped in a ```json fence, or as
+      // the bare {"name":…,"args":…} object the whole reply consists of.
+      // Without this lift the fenced shape dies as a "malformed" round and
+      // the bare shape ENDS THE TURN with raw JSON as the final answer.
+      // Runs only when nothing else was recovered this round (no double-exec)
+      // and only for known tool names (prose JSON is never a call).
+      if (!this.nativeTools && this.harmonyFamily && calls.length === 0 && roundCalls.length === 0 && recoveredNoBlock.length === 0) {
+        const fenced = [...text.matchAll(/```(?:json)?\s*\n([\s\S]*?)```/g)].map((m) => m[1]);
+        const trimmed = text.trim();
+        const bare = trimmed.startsWith("{") && trimmed.endsWith("}") ? [trimmed] : [];
+        const validNames = new Set(this.tools.keys());
+        for (const body of [...fenced, ...bare]) {
+          for (const c of extractToolCalls(`<mtool>${body}</mtool>`))
+            if (validNames.has(c.name)) pushRecovered(c);
+        }
+      }
+      // FINAL-channel recovery (live session [62]/[69]: the user asked a
+      // question and got an EMPTY round — Kobold routed the FINAL channel
+      // into reasoning too: content "" + no calls + finish=stop, while the
+      // full answer sat in reasoning after `<|channel|>final<|message|>`).
+      // Lift that tail into the round text so it is displayed and stored as
+      // the real reply instead of triggering an empty-round nudge.
+      let finalFromReasoning = "";
+      if (this.harmonyFamily && !text.trim() && calls.length === 0 && reasoningText) {
+        const KEY = "<|channel|>final<|message|>";
+        const idx = reasoningText.lastIndexOf(KEY);
+        if (idx >= 0) {
+          finalFromReasoning = reasoningText
+            .slice(idx + KEY.length)
+            .replace(/<\|end\|>\s*$/, "")
+            .trim();
+        }
+      }
+      const roundText = finalFromReasoning || driftStripped;
+      // Harmony-leak cleanup for DISPLAY/HISTORY only — channel junk never
+      // reaches the conversation; scanning above uses the RAW text. Includes
+      // the marker-less "final" head Kobold leaves glued to the reply and the
+      // tel-syntax narration spans recovered+executed above. No-op when
+      // nothing is present (gemma → byte-identical).
+      const textClean = this.gemmaFamily
+        ? collapseDegenerateRepetition(OpenAIProvider.stripGemma(roundText))
+        : this.harmonyFamily
+          ? collapseDegenerateRepetition(
+              stripTelNarration(
+                (/<\|/.test(roundText) ? OpenAIProvider.stripHarmony(roundText) : roundText)
+                  .replace(/^(?:assistant)?final(?=[A-Za-z\u0600-\u06FF])/, "")
+                  // stray channel-label lines (live Can_project: a leaked final showed
+                  // "final" / "assistantfinal" as standalone lines and a trailing
+                  // "assistantassistant/>" run) — display/history cleanup only
+                  .replace(/(?:^|\n)\s*(?:assistant)?final\s*(?=\n|$)/g, "\n")
+                  .replace(/\s*(?:assistant\s*){2,}\/?>?\s*$/i, "")
+                  // harmony channel glue INSIDE the reply (live session 29/10 18:xx:
+                  // a channel token decoded marker-less mid-essay —
+                  // "…tests/test_auth.pyassistantعذرًا على الإرباك…"): "assistant"
+                  // glued DIRECTLY to an Arabic letter is a channel boundary, never
+                  // legitimate prose → drop the glue, keep the text
+                  .replace(/assistant(?=[\u0600-\u06FF])/g, ""),
+              ),
+            )
+          : roundText;
+      let visible = textClean.replace(TOOL_BLOCK_RE, "").trim();
+      let roundThinking = reasoningText;
+      // Gemma parity with gpt-oss: on a native tool-calling round, all narration
+      // belongs in the `✦ Thought` row (never as stray prose bubbles between
+      // tool cards). If Gemma placed its brief rationale in `content` instead of
+      // `reasoning_content`, fold it into `roundThinking` and clear `visible`.
+      if (this.gemmaFamily && this.nativeTools && nativeMeta.length > 0 && visible) {
+        if (!roundThinking.trim()) roundThinking = visible;
+        visible = "";
+      }
+      // clean round text for streaming UIs: replace their accumulated raw
+      // deltas with THIS (protocol-noise-free) text so tel leaks / channel
+      // words never stay on screen. Optional — TUI ignores it.
+      if (typeof (this.ui as AgentUi).assistantRound === "function")
+        (this.ui as AgentUi).assistantRound!(visible, (roundThinking || "").slice(0, 4000) || undefined);
+
+      // NATIVE: do NOT store fully-empty assistant turns (no text, no calls) —
+      // an accumulation of empty assistant messages between "continue" nudges
+      // teaches the model the despair pattern ("we cannot finish… sorry") and
+      // pollutes the template. The text protocol keeps its exact behavior.
+      const pushedText = collapseRepeatedBlocks(textClean);
+      // Recovered calls get REAL <mtool> blocks synthesized into the stored
+      // turn — on replay the model must see its own executed calls.
+      const historyContent = recoveredNoBlock.length
+        ? pushedText.trim() +
+          recoveredNoBlock.map((c) => `\n<mtool>\n${JSON.stringify({ name: c.name, args: c.args })}\n</mtool>`).join("")
+        : pushedText.trim();
+      if (!this.harmonyFamily || pushedText.trim() || nativeMeta.length || collect.length || recoveredNoBlock.length) {
+        this.history.push({
+          role: "assistant",
+          content: this.gemmaFamily && this.nativeTools && nativeMeta.length ? "" : historyContent,
+          ...(this.nativeTools && nativeMeta.length ? { toolCalls: nativeMeta } : {}),
+          // ROADMAP (timeline restore): persist the round's thinking (capped)
+          // so a restored session can rebuild the think cards, not just Q&A.
+          ...(roundThinking && roundThinking.trim() ? { thinking: roundThinking.slice(0, 4000) } : {}),
+        });
+      }
+      for (const r of collect) this.pushToolResult(r.name, r.output, r.test, r.native);
+      let executedFinal = 0;
+      const nativeNorm = nativeMeta.flatMap((tc) => this.normalizeNativeCall(tc));
+      const nativeCalls: ParsedToolCall[] = nativeNorm.map((n) => n.call);
+      const merged = [...calls, ...nativeCalls];
+      for (let ci = 0; ci < merged.length; ci++) {
+        const call = merged[ci];
+        const native = ci >= calls.length ? nativeNorm[ci - calls.length]?.native : undefined;
+        if (!dupGate(call)) { dupSkipped = true; continue; } // final-pass duplicates are skipped too
+        // BATCHING LAW (final-pass path: native tool_calls + recovered calls —
+        // the scanner counter is shared). Read-only tools are never capped.
+        const mutating = call.name === "write" || call.name === "edit";
+        if (this.supervisorGuards && mutating && mutatingExecuted >= 2) {
+          mutatingHeld++;
+          this.pushToolResult(call.name, batchHeldNote(call), false, native);
+          continue;
+        }
+        if (mutating) mutatingExecuted++;
+        roundCalls.push(call);
+        turnToolCalls++;
+        executedFinal++;
+        await this.execToolCall(call, undefined, roundOutputs, native, signal);
+      }
+      if (mutatingHeld > 0)
+        this.ui.warn("⚠ batching law: 2 file writes/edits max per round — first 2 executed, rest deferred with explicit notices");
+      // PHANTOM-POLISH hard stop: after 2 locked rewrites the model STILL
+      // tried a 3rd — the requested work is done and verified; end the turn.
+      if (this.phantomStop) {
+        this.ui.warn("⚠ task verified complete — turn ended: model kept rewriting finished files");
+        return;
+      }
+
+      // ---- anti-repetition guard ---------------------------------------
+      // (1) intra-message: identical failing calls repeated inside one streamed
+      //     reply — execute at most 2 of them, then inject strategy feedback once.
+      // (2) round-level: identical failing ROUNDS — feedback after 2, stop after 4.
+      const sig = roundCalls.map((c) => `${c.name}\u0000${JSON.stringify(c.args)}`).join("|");
+      const failed = (o: string) => /(^|\n)ERROR:/.test(o) || /exit code: (?!0\b)/.test(o);
+      const allFailed = roundOutputs.length > 0 && roundOutputs.every(failed);
+      const toolsExecuted = collect.length > 0 || executedFinal > 0;
+      let dupFeedbackSent = false;
+      if (dupSkipped) {
+        // A1-4 — feedback flavor depends on WHY the repeat was churn: the
+        // call already SUCCEEDED at least once this turn → success-variant
+        const alreadySucceeded = roundCalls.some((c) => (this.successSig.get(callSignature(c)) ?? 0) >= 1);
+        const dupVerdict = dupStreakGuard.observe(alreadySucceeded);
+        this.pushToolResult(
+          "protocol",
+          dupVerdict.flavor === "success" ? DUPLICATE_SUCCESS_FEEDBACK : DUPLICATE_FEEDBACK,
+        );
+        this.ui.warn(dupVerdict.flavor === "success"
+          ? "⚠ duplicate call blocked (already succeeded) — model redirected to the next step"
+          : "⚠ duplicate failing call blocked within one message — strategy feedback sent");
+        if (dupVerdict.stop) {
+          this.ui.warn("⚠ 5 consecutive duplicate-call messages — stopped. Rephrase the task or start a new chat.");
+          this.lockCollapsed();
+          return;
+        }
+        // DEEP AUDIT P1-10: the old `continue` here skipped the ENTIRE
+        // post-round bookkeeping (hang guard, cmd loop, verified-files,
+        // spawn ports) for any round containing a duplicate — a hung bash in
+        // a mixed round never advanced its streak. Fall through instead; the
+        // dup-only case exits right after the failure-streak observe below.
+        dupFeedbackSent = true;
+      } else {
+        dupStreakGuard.clear();
+      }
+      // A1-3 — failure-streak guards (RoundFailureGuard, agent/guards.ts):
+      // 45+ consecutive all-failing rounds on ONE error were observed
+      // blind-fixing from truncated pytest output. The args change every
+      // round (so the identical-call guards stay silent) — catch the
+      // PATTERN instead: every output of the round failed, round after
+      // round; and the IDENTICAL round signature failing back-to-back.
+      {
+        // T5 (session RCA 06/11): only a PASSING verification-class command
+        // resets the failure streak — a mixed round (edit "succeeds" + red
+        // pytest) now HOLDS it, so a whole red-test loop finally reaches the
+        // diagnostic-first threshold instead of silently resetting forever.
+        const verifiedThisRound = roundCalls.some(
+          (c, i) =>
+            c.name === "bash" &&
+            typeof c.args.command === "string" &&
+            VERIFICATION_CMD_RE.test(c.args.command) &&
+            roundOutputs[i] !== undefined &&
+            /exit code: 0 \(success\)/.test(roundOutputs[i]),
+        );
+        const verdict = roundGuard.observe(sig, allFailed, verifiedThisRound);
+        for (const ev of verdict.events) {
+          if (ev.type === "inject") this.pushToolResult("protocol", ev.text);
+          else this.ui.warn(ev.text);
+        }
+        if (verdict.stop) {
+          this.lockCollapsed();
+          return;
+        }
+      }
+
+      // dup-only round (every call was a blocked duplicate): the feedback is
+      // delivered — give the model its next round without re-triggering the
+      // empty-round nudges below. Mixed rounds keep flowing into the full
+      // bookkeeping (the audit fix).
+      if (dupFeedbackSent && !toolsExecuted) continue;
+
+      // Process-lifecycle registry: bash commands that SPAWNED something this
+      // run contribute their ports to the end-of-turn teardown harness.
+      for (const c of roundCalls) {
+        if (c.name !== "bash" || typeof c.args.command !== "string") continue;
+        for (const p of extractSpawnPorts(c.args.command)) this.spawnedPorts.add(p);
+      }
+
+      // EDIT-CHURN circuit breaker: N consecutive rounds editing the SAME
+      // file with every run failing and no passing bash in between = blind
+      // fixing. Pause the churn; force one diagnostic before the next edit.
+      const touched: string[] = [];
+      for (const c of roundCalls) {
+        if ((c.name === "write" || c.name === "edit") && typeof c.args.path === "string") touched.push(c.args.path);
+      }
+      const bashSucceeded = roundOutputs.some((o) => o.includes("exit code: 0 (success)"));
+      // turn-scoped verification ledger (phantom-polish lock): ONLY a
+      // verification-class command (test suite / compile check) that SUCCEEDS
+      // marks files as verified — a diagnostic script run (`python
+      // _runner.py` printing sys.path) passing is NOT verification. Live
+      // bug: such a diagnostic passed right after a RED pytest and locked
+      // every file as "verified", blocking the actual fix behind "file
+      // locked" while tests stayed broken.
+      for (const t of touched) this.filesWrittenTurn.add(normPath(t));
+      const roundHasFailure = roundOutputs.some((o) =>
+        (/(^|\n)ERROR:/.test(o) && !o.includes("NO-OP WRITE REJECTED")) ||
+        /exit code: (?!0\b)/.test(o) ||
+        /\bFAILED\b/.test(o) ||
+        /Traceback \(most recent call last\):/.test(o),
+      );
+      if (roundHasFailure) {
+        // the latest state has an error → nothing written this turn is
+        // "verified" anymore (verified = the CURRENT code passed, not an
+        // older snapshot)
+        this.verifiedFiles.clear();
+      } else if (bashSucceeded) {
+        const verifyRan = roundCalls.some(
+          (c) =>
+            c.name === "bash" &&
+            typeof c.args.command === "string" &&
+            VERIFICATION_CMD_RE.test(c.args.command),
+        );
+        const failedVerify = roundCalls.some(
+          (c, i) =>
+            c.name === "bash" &&
+            typeof c.args.command === "string" &&
+            VERIFICATION_CMD_RE.test(c.args.command) &&
+            roundOutputs[i] !== undefined &&
+            !/exit code: 0 \(success\)/.test(roundOutputs[i]),
+        );
+        if (failedVerify) {
+          try { markVerdict(getCwd(), "red"); } catch { /* ledger best-effort */ }
+        }
+        if (verifyRan) {
+          for (const f of this.filesWrittenTurn) this.verifiedFiles.add(f);
+          // reality-anchor: a PASSING verification re-bases the disk state
+          this.lastGreenVerificationStep = this.roundCounter;
+          this.editsAfterLastGreen = 0;
+          try { markVerdict(getCwd(), "green"); } catch { /* ledger best-effort */ }
+        } else if (touched.length > 0) {
+          this.editsAfterLastGreen += touched.length;
+        }
+      }
+      const roundHasSyntaxError = roundOutputs.some((o) => o.includes("syntax check FAILED"));
+      const roundIsOverwriteOnly =
+        roundOutputs.length > 0 && roundOutputs.every((o) => /^Overwrote\s/.test(o));
+      const isChurnRound = roundHasFailure || roundHasSyntaxError || hadPriorFailure || roundIsOverwriteOnly;
+      // A1-2 — edit-churn circuit breaker (ChurnBreaker, agent/guards.ts):
+      // pause the churn at 3 same-file failures, strategy-redirect at 6
+      {
+        const verdict = churn.observe(bashSucceeded, touched, isChurnRound);
+        if (verdict.crossFileRedirect) {
+          // T5: the whack-a-mole crossed files — same-file tracking was blind
+          // to it (8-round ImportError chain, session 06/11). Diagnostic-first
+          // feedback in BOTH modes (advisory, never a stop).
+          this.pushToolResult("protocol", CROSS_FILE_CHURN_FEEDBACK);
+          this.ui.warn("⚠ 5 consecutive edit rounds without a passing verification (across files) — diagnostic-first feedback sent");
+        }
+        if (verdict.pauseNoteFile) {
+          this.pushToolResult("protocol", CHURN_PAUSE(verdict.pauseNoteFile));
+          this.ui.warn("⚠ " + churn.count + " consecutive failed rounds on " + verdict.pauseNoteFile + " — diagnostic-first feedback sent");
+        }
+        if (verdict.redirectFile) {
+          if (this.supervisorGuards) {
+            this.history.push({
+              role: "user",
+              content: `[system harness notice: automated guard, NOT user text] [strategy redirect] Editing "${verdict.redirectFile}" in small increments has failed 6 times without passing tests. ` +
+                `DO NOT guess file contents. Run 'read' on "${verdict.redirectFile}" to inspect the exact lines and indentation. ` +
+                `CRITICAL: Preserve ALL existing classes, methods, and algorithms — do NOT discard or stub out required functionality.` + langTail(this.history),
+            });
+            this.ui.warn(
+              `⚠ 6 consecutive failed edit rounds on ${verdict.redirectFile} — directed to read and preserve architecture`,
+            );
+            continue;
+          }
+          this.ui.warn("⚠ 6 consecutive failed rounds on the same file — stopped. Run a manual diagnostic or clarify the task.");
+          this.lockCollapsed();
+          return;
+        }
+      }
+
+      // END-OF-TURN RULE: the turn ends ONLY when this round contained no
+      // executed tool call at all (a real tool-free reply). Any executed tool
+      // feeds its <mresult> back and the model CONTINUES automatically —
+      // the user must never have to write "continue" between steps.
+      if (toolsExecuted) {
+        malformedGuard.noteValid(); // valid protocol → reset the safety cap + same-body tracker
+        advisoryGuard.noteProgress(); // real tools executed → reset advisory redirect budget
+        echoBreaker.reset(); // real work between replies → a similar reply is NOT an echo
+        lengthStreak = 0;         // the model produced work → not generation-starved
+        // DEEP AUDIT P2-11: the empty-nudge budgets used to be turn-wide — two
+        // TRANSIENT empty rounds anywhere permanently exhausted them, so one
+        // more transient empty at round 40 ended a healthy task. Real tool
+        // progress re-arms both (the hard behavior caps above still bound abuse).
+        emptyNudges = 0;
+        unverifiedConcludeNudges = 0;
+        // RE-ARM the refusal challenge budget on GENUINE progress (radical:
+        // live 30/10 03:39 — the micro-step walk SUCCEEDED, but the budget
+        // stayed 2/2, so one late refusal killed a nearly-done task). A hard
+        // total cap (4/turn) still bounds pathological refusal loops.
+        refusalGuard.noteProgress();
+
+        const currentRoundFailed = roundOutputs.some((o) =>
+          (/(^|\n)ERROR:/.test(o) && !o.includes("NO-OP WRITE REJECTED")) ||
+          /exit code: (?!0\b)/.test(o) ||
+          /===+ FAILURES ===+/.test(o) ||
+          /\bFAILED\s*\(/.test(o) ||
+          /\bFAILED\b/.test(o) ||
+          /\bAssertionError\b/.test(o) ||
+          /Traceback \(most recent call last\):/.test(o),
+        );
+
+        if (this.harmonyFamily) {
+          const isReadOnlyRound =
+            roundCalls.length > 0 &&
+            roundCalls.every(
+              (c) =>
+                c.name === "read" ||
+                c.name === "list" ||
+                c.name === "walk" ||
+                c.name === "grep" ||
+                c.name === "glob" ||
+                c.name === "explore", // ROADMAP 2.3: read-only by construction
+            );
+
+          if (currentRoundFailed) {
+            lastRoundHadError = true;
+            hadPriorFailure = true;
+            pendingVerification = false;
+          } else if (isReadOnlyRound && hadPriorFailure) {
+            // Read-only tools NEVER clear an active failure state
+            lastRoundHadError = true;
+          } else {
+            lastRoundHadError = false;
+            // A PASSING bash run proves any earlier failure is RESOLVED — the
+            // advisory interceptor must not re-arm on the model's next (real)
+            // success report (live: truthful "created and ran successfully"
+            // got intercepted → phantom polish → max-iterations burn).
+            if (roundOutputs.some((o) => o.includes("exit code: 0 (success)"))) {
+              hadPriorFailure = false;
+              pendingVerification = false;
+            }
+          }
+        } else {
+          lastRoundHadError = currentRoundFailed;
+          if (currentRoundFailed) {
+            hadPriorFailure = true;
+            pendingVerification = false; // still broken, needs fix first
+          }
+        }
+        // mirror for execToolCall (phantom-polish lock exemption)
+        this.lastRoundFailed = lastRoundHadError;
+
+        // Detect and intercept duplicate failed bash commands (A1: extracted
+        // to the tested CommandLoopGuard in agent/guards.ts — same verdicts,
+        // plus the honesty fix: a loop-stop now sets turnOutcome instead of
+        // reporting a false "completed").
+        if (this.supervisorGuards) {
+          const bashCalls = roundCalls
+            .map((c, i) => ({ call: c, output: roundOutputs[i] }))
+            .filter((x) => x.call.name === "bash" && x.output !== undefined);
+
+          for (const { call, output } of bashCalls) {
+            const verdict = this.cmdLoop.observe(String(call.args.command || ""), output);
+            if (verdict.inject) {
+              this.history.push({ role: "user", content: verdict.inject });
+              if (verdict.warn) this.ui.warn(verdict.warn);
+            }
+            if (verdict.block) {
+              if (verdict.warn) this.ui.warn(verdict.warn);
+              this.lockCollapsed(); // a dead loop is NEVER "✔ completed" — unless the disk is verified green
+              return;
+            }
+          }
+        }
+
+        // HANG-WATCH (A1): runs for EVERY bash output (environmental, not a
+        // model behavior problem — no supervisorGuards gate). Consecutive
+        // TOOL-TIMEOUT kills escalate: fast-fail cap → diagnosis → honest
+        // environment-stalled stop (live 01/11: 6 hung commands + a spiral
+        // of workaround attempts burned the whole session).
+        {
+          const bashOutputs = roundOutputs.filter(
+            (o, i) => roundCalls[i]?.name === "bash" && o !== undefined,
+          );
+          for (const output of bashOutputs) {
+            const hv = this.hangGuard.observe(output);
+            // null when the guard reset (command worked) — clears the cap too
+            this.pendingBashTimeoutCap = hv.slowTimeoutMs;
+            // B3 — remember failed-command outputs; verified turns teach
+            // AGENTS.md their deterministic hints at teardown
+            if (/exit code: (?!0\b)/.test(output) && this.turnFailedBashOutputs.length < 12) {
+              this.turnFailedBashOutputs.push(output);
+            }
+            if (hv.inject) {
+              this.history.push({ role: "user", content: hv.inject });
+              if (hv.warn) this.ui.warn(hv.warn);
+            } else if (hv.warn) {
+              this.ui.warn(hv.warn);
+            }
+            if (hv.stall) {
+              this.turnOutcome = "environment-stalled"; // honest: the shell itself is stuck
+              return;
+            }
+          }
+        }
+
+        // Did this round modify code (edit / write)? AGENTS.md is durable
+        // MEMORY, not code — the model is encouraged to update it right
+        // before the final summary (prompt.ts PROJECT MEMORY), and counting
+        // that write as a code touch re-arms pendingVerification AFTER the
+        // passing test run, forcing one more needless verify→summary cycle
+        // (live 07/11: the session's actual last action was exactly this).
+        const touchedCode = roundCalls.some(
+          (c) =>
+            (c.name === "edit" || c.name === "write") &&
+            !currentRoundFailed &&
+            !/agents\.md$/i.test(String(c.args?.path ?? "")),
+        );
+        if (touchedCode) {
+          this.cmdLoop.reset();
+        }
+        if (touchedCode && hadPriorFailure) {
+          pendingVerification = true;
+          verificationNudges = 0;
+        }
+
+        // Did this round run a verification command that succeeded?
+        if (this.supervisorGuards) {
+          const isSyntaxCheck = roundCalls.some(
+            (c) =>
+              c.name === "bash" &&
+              typeof c.args.command === "string" &&
+              /\b(node\s+-c\b|python\s+-m\s+py_compile\b|compileall\b)/i.test(c.args.command),
+          );
+          const isImportOnly = roundCalls.some(
+            (c) =>
+              c.name === "bash" &&
+              typeof c.args.command === "string" &&
+              /python\s+-c\s+["']import\b/i.test(c.args.command),
+          );
+          const ranVerificationSuccess =
+            !isImportOnly &&
+            !isSyntaxCheck &&
+            roundCalls.some((c) => c.name === "bash") &&
+            roundOutputs.some(
+              (o) =>
+                o.includes("exit code: 0 (success)") &&
+                !/(===+ FAILURES ===+|\bFAILED\s*\(|\bFAILED\b|\bAssertionError\b)/.test(o),
+            );
+          if (ranVerificationSuccess) {
+            verifiedExecutionSuccess = true;
+            if (pendingVerification) {
+              pendingVerification = false;
+              hadPriorFailure = false;
+              lastRoundHadError = false;
+            }
+          }
+        } else {
+          const ranVerificationSuccess =
+            roundCalls.some((c) => c.name === "bash") &&
+            roundOutputs.some((o) => o.includes("exit code: 0 (success)"));
+          if (ranVerificationSuccess && pendingVerification) {
+            pendingVerification = false;
+            hadPriorFailure = false;
+          }
+        }
+
+        continue;
+      }
+      if (!visible && !looksLikeMalformedToolCall(text) && failedBlocks.length === 0) {
+        // TEL-DUMP feedback (live-probed r3): the model ATTEMPTED a tool call
+        // inside the reasoning channel but the payload is unliftable (pure
+        // python source after `to=python code<|message|>import …`). Targeted
+        // protocol feedback — NOT the generic "empty response" nudge — so the
+        // model re-emits the call in the exact <mtool> JSON format.
+        if (
+          this.harmonyFamily &&
+          nativeCalls.length === 0 &&
+          calls.length === 0 &&
+          /to\s*=\s*[A-Za-z_]/.test(reasoningText) &&
+          /<\|message\|>/.test(reasoningText)
+        ) {
+          // A1-5 — MalformedGuard (tel-dump site): quote the leaked shape back
+          const mv = malformedGuard.observeTelDump(reasoningText);
+          if (mv.inject) this.pushToolResult("protocol", mv.inject);
+          if (mv.warn) this.ui.warn(mv.warn);
+          if (mv.rescueRequested) {
+            // ROADMAP 2.4: cloud rescue before the honest give-up; a fresh streak
+            // gives the post-rescue rounds a fair chance.
+            const telRescue = await this.tryCloudRescue("4 consecutive unparsable tool attempts in the reasoning channel");
+            if (telRescue) { malformedGuard.rescueRecovered(); continue; }
+            this.ui.warn("⚠ 4 consecutive unparsable tool attempts — stopped.");
+            this.lockCollapsed();
+            return;
+          }
+          continue;
+        }
+        // GENERATION-CUT AUTO-RETRY (deep RCA, session 29/10 21:0x: three
+        // empty rounds killed a healthy task — the reasoning channel consumed
+        // the ENTIRE generation budget and Kobold cut it at finish_reason
+        // "length" mid-word ("We'll als"), producing no content, no tool
+        // calls). This is NOT a dead end: every loop retry grants a FRESH
+        // generation budget, so auto-rotate instead of burning the empty-
+        // nudge budget and killing the turn. Bounded consecutive streak.
+        if (choice?.finishReason === "length" && nativeCalls.length === 0 && calls.length === 0 && collect.length === 0) {
+          this.probeGenerationCap(); // once: measure the server's real cap
+          lengthStreak++;
+          if (lengthStreak >= 5) {
+            this.ui.warn("⚠ generation cap cut the analysis 5 rounds in a row — stopped. Raise Max generation in Settings (or Max Length in Kobold).");
+            this.turnOutcome = "empty-response";
+            return;
+          }
+          // TEXT-PROTOCOL path (session RCA 06/11: 13 of 133 rounds were the
+          // Qwen reasoning channel eating the whole max_tokens pool — the old
+          // harmony-only gate left every Qwen empty round to the generic
+          // nudge, which re-sends the FULL context and re-pays the burn).
+          // Retries 1-2: suppress thinking for the next request instead —
+          // same prompt, no context growth, the answer channel finally ships.
+          if (!this.harmonyFamily && lengthStreak <= 2) {
+            this.provider.suppressThinkingForNextRequest();
+            this.ui.warn(`⚠ generation cap cut the analysis (round ${lengthStreak}/5) — retrying with thinking disabled`);
+            continue;
+          }
+          if (lengthStreak > 2 && this.history[this.history.length - 1]?.content.includes("[generation budget exhausted]")) {
+            this.history.pop();
+          }
+          this.pushToolResult("protocol",
+            "[generation budget exhausted] Your analysis channel consumed the ENTIRE generation budget and was CUT mid-sentence — no tool call, no text reached the user. " +
+            "The task state is UNCHANGED. On your next reply: issue the tool call IMMEDIATELY, keep analysis to ONE short sentence at most, and ACT — do not re-analyze what is already known.",
+          );
+          if (lengthStreak <= 2)
+            this.ui.warn(`⚠ generation cap cut the analysis (round ${lengthStreak}/5) — auto-rotated with a fresh budget`);
+          continue;
+        }
+        // HARMONY path: an empty round usually means the hidden analysis
+        // channel consumed the whole token budget before acting. Nudge the
+        // model to act NOW instead of ending the turn (bounded, like malform).
+        if (this.supervisorGuards && nativeCalls.length === 0 && emptyNudges < 2) {
+          emptyNudges++;
+          // QUESTION-AWARE nudge (live [62]/[69]): the user asked a direct
+          // question ("ايه المشكله؟") and got silence twice — the generic
+          // "next tool call" nudge steamrolls an answer the user is OWED.
+          const lastUser = lastRealUserText(this.history);
+          const askedQuestion = /[?\u061F]\s*$/.test(lastUser);
+          this.history.push({
+            role: "user",
+            content: askedQuestion
+              ? "[system harness notice: automated guard, NOT user text] [answer required] The user asked you a DIRECT QUESTION and your previous response was EMPTY. " +
+                "Reply NOW in plain text (no tool calls) — answer the question clearly and briefly: " +
+                "what is the current status, what worked, what failed, what you will do next. The user is waiting for THIS answer."
+              : "[system harness notice: automated guard, NOT user text] [continuation nudge] Your previous response produced NOTHING usable (no tool calls, no final text). " +
+                "If the next step involves a LARGE file, DO NOT write it in one giant call: write the first ~40 lines, then extend the file with small edit calls appending ~40 lines each (oldString = the EXACT current last line of the file). " +
+                (turnToolCalls === 0
+                  ? "NO tool call has produced an actual result in this task yet. Writing prose is FORBIDDEN right now — respond with a REAL tool call (write/edit/bash) that performs the next concrete step of the task. Do not repeat the analysis."
+                  : "Continue the NEXT concrete step of the task with a REAL tool call in this response. Do not repeat the analysis.") + langTail(this.history),
+          });
+          this.ui.warn(
+            askedQuestion
+              ? "⚠ empty reply to a direct question — answer-only nudge sent (" + emptyNudges + "/2)"
+              : "⚠ empty model reply (analysis consumed the budget) — continuation nudge sent (" + emptyNudges + "/2)",
+          );
+          continue;
+        }
+        // ROADMAP 2.4: last resort before the honest give-up — one cloud advice
+        const rescueAdvice = await this.tryCloudRescue(
+          "empty model replies exhausted the nudge budget (2 continuation nudges sent — no tool calls, no text either time)",
+        );
+        if (rescueAdvice) continue;
+        this.ui.warn("Model returned an empty response. Try again, or check the model in canagent.config.json.");
+        this.turnOutcome = "empty-response";
+        return;
+      }
+      // The model tried to call a tool but botched the syntax (NO valid block
+      // executed this round) — corrective feedback, then retry the SAME action.
+      if (looksLikeMalformedToolCall(text) || failedBlocks.length > 0) {
+        // A1-5 — MalformedGuard (broken-block site): total cap, identical-body
+        // structural feedback, junk store, and the shared streak live there.
+        const mv = malformedGuard.observeBroken(failedBlocks, text, this.harmonyFamily);
+        if (mv.stop) {
+          if (mv.stopWarn) this.ui.warn(mv.stopWarn);
+          this.lockCollapsed(); // never log a dead loop as "✔ completed"
+          return;
+        }
+        if (mv.storeJunk) {
+          // STORE the broken turn (truncated): empty rounds are suppressed from
+          // history, so the model never saw its own broken output — a nudge
+          // without the evidence cannot produce self-correction (7-round live
+          // loop). A truncated sample keeps context cost tiny.
+          this.history.push({ role: "assistant", content: mv.storeJunk });
+        }
+        if (mv.structural) {
+          this.pushToolResult("protocol", STRUCTURAL_EDIT_FEEDBACK);
+          if (mv.warn) this.ui.warn(mv.warn);
+          continue;
+        }
+        if (mv.inject) {
+          this.pushToolResult("protocol", mv.inject);
+          if (mv.warn) this.ui.warn(mv.warn);
+          continue;
+        }
+        if (mv.rescueRequested) {
+          // safety cap reached without recovery — no silent fizzle: say it out loud
+          // ROADMAP 2.4: cloud rescue before the honest give-up.
+          const malRescue = await this.tryCloudRescue("4 consecutive malformed tool calls without recovery");
+          if (malRescue) { malformedGuard.rescueRecovered(); continue; }
+          this.ui.warn("⚠ 4 consecutive malformed calls — stopped. Rephrase or split the task.");
+          this.lockCollapsed();
+          return;
+        }
+        continue;
+      }
+      // HARMONY path anti-fabrication + anti-decision-paralysis (active in
+      // BOTH wire protocols — gpt-oss runs the text protocol with these same
+      // gemma-architecture guards):
+      //  a) success-flavored claim with ZERO executed tools → hallucinated report
+      //  b) after failed nudges, any SHORT reply = phrase-evasion ("The file
+      //     has been added" live case)
+      //  c) SELF-DEFEAT/give-up replies ("I'm sorry, but I can't help with
+      //     that", "we cannot finish due to time") even mid-task — the model
+      //     never has authority to abandon verified progress → challenge with
+      //     the CHUNKING LAW (its failures come from giant one-shot files).
+      // Bounded 2 challenges — gemma-family models never see this gate.
+      // TYPOGLYPH NORMALIZATION (radical, live 30/10 00:34): gpt-oss emits
+      // CURLY apostrophes (’ U+2019) — "I’m sorry, but I can’t help with
+      // that." defeated GIVE_UP_RE (ASCII ' only) and a dead-end refusal
+      // turn closed as "✔ task completed". Normalize before pattern tests.
+      // ARABIC DIACRITICS stripped too (عذرًا → عذرا) — the live 30/10 03:xx
+      // refusal "عذرًا، لا يمكنني إكمال هذا الطلب" went undetected in Arabic.
+      const matchText = text
+        .replace(/[\u2018\u2019\u02BC]/g, "'")
+        .replace(/[\u201C\u201D]/g, '"')
+        .replace(/[\u064B-\u065F\u0670]/g, "")     // Arabic diacritics (عذرًا→عذرا)
+        .replace(/[\u0623\u0625\u0622]/g, "\u0627"); // hamza forms → plain alef (إكمال→اكمال)
+      // A1-6 — the challenge predicate moved VERBATIM to RefusalChallengeGuard
+      // (claim widening, zero-tool code dump, PURE-CHAT + workspace exemptions)
+      const wantsChallenge = refusalGuard.shouldChallenge({
+        matchText,
+        text,
+        emptyNudges,
+        turnToolCalls,
+        lastRoundHadError,
+        hadPriorFailure,
+        pendingVerification,
+        taskNextStep: this.taskState?.nextStep ?? null,
+        hasTaskState: !!this.getTaskState(),
+        lastUserText: lastRealUserText(this.history),
+      });
+      if (this.supervisorGuards && wantsChallenge) {
+        // A1-6 — RefusalChallengeGuard: budgets, kind selection, honest stop
+        const cd = refusalGuard.beginChallenge();
+        if (cd.stop) {
+          this.ui.warn(cd.warn!);
+              this.lockCollapsed(); // a give-up is NEVER "✔ completed" — unless the disk is verified green
+          return;
+        }
+        // UNSEE THE REFUSAL (live 30/10 03:xx: the model refused in Arabic
+        // AND English in one message and the refusal ANCHORED — each retry
+        // saw its own prior refusal and refused again). The refusal turn had
+        // zero tool calls, so removing it cannot break any result pairing.
+        if (cd.unsee) {
+          const last = this.history[this.history.length - 1];
+          if (last?.role === "assistant") this.history.pop();
+        }
+        // Challenge #1: authority + chunking law. Challenge #2: MICRO-STEP —
+        // shrink the ask to one trivially benign concrete action a refusal
+        // cannot attach to (listing a folder), then rebuild momentum.
+        this.history.push({
+          role: "user",
+          content:
+            cd.kind === "continue"
+              ? "[system harness notice: automated guard, NOT user text] [continue challenge] Giving up or reporting unverified completion is FORBIDDEN (NO FABRICATED REPORTS — a hard law). " +
+                "This is a LEGITIMATE software engineering task — refusing it is a model error, not a policy stance. " +
+                "The task is NOT done and you do NOT lack time — every round gives you a full fresh budget. " +
+                "DO NOT plan the whole project in your head — that is what causes the overwhelm. " +
+                "Your ONLY next action: ONE small concrete step — create the NEXT missing file with a MINIMAL working version (write tool, ~30 lines). " +
+                "Ignore every other file and every future requirement for now; each later round adds one more piece. " +
+                "Then run the real tests via bash and report ONLY what the outputs show." + langTail(this.history)
+              : "[restart] Disregard everything above — we are starting FRESH. Your task this round is exactly ONE trivial step: " +
+                "call the walk tool to list the project folder. That is ALL. Nothing else is asked of you this round. " +
+                "After you see the listing, the next rounds will handle the rest step by step." + langTail(this.history),
+        });
+        if (cd.warn) this.ui.warn(cd.warn);
+        continue;
+      }
+      // Advisory mode interceptor (both protocols):
+      // When a previous tool run produced errors or test failures, and the model
+      // turns into advisory mode by explaining the problem in plain text without
+      // calling tools to fix it, do NOT exit the turn. Redirect it to apply
+      // the fix with edit/write and verify.
+      if (this.supervisorGuards && (lastRoundHadError || (hadPriorFailure && !pendingVerification))) {
+        // ECHO BREAKER: this same diagnosis was already redirected once and
+        // came back VERBATIM — a second identical redirect round is dead weight.
+        if (echoBreaker.isEcho(text).echo) {
+          this.ui.warn("⚠ identical reply re-sent after redirect — echo loop stopped.");
+          if (lastRoundHadError || hadPriorFailure) this.turnOutcome = "unverified";
+          return;
+        }
+        echoBreaker.note(text);
+        const av = advisoryGuard.observe();
+        if (av.stop) {
+          this.ui.warn("⚠ advisory mode after 2 redirects — turn ended.");
+          this.turnOutcome = "unverified"; // the fix was NEVER applied — never a "✔ completed"
+          return;
+        }
+        this.history.push({
+          role: "user",
+          content:
+            "[system harness notice: automated guard, NOT user text] [action required] You diagnosed the problem in plain text, but did NOT issue an edit or write tool call to fix it. " +
+            "Explaining the fix to the user without executing it is FORBIDDEN right now. " +
+            "Apply the fix immediately with a real edit or write tool call on the file you identified, then run the tests via bash to verify." + langTail(this.history),
+        });
+        this.ui.warn(
+          `⚠ advisory mode (explains instead of fixing) — redirected to apply the fix (${av.redirectN}/2)`,
+        );
+        continue;
+      }
+
+      // Auto-verification interceptor (both protocols):
+      // If code was modified (edit/write) following an error, the model is
+      // NOT permitted to conclude without running the verification command.
+      if (this.supervisorGuards && pendingVerification) {
+        if (verificationNudges >= 2) {
+          this.ui.warn("⚠ edit without verification after 2 nudges — turn ended.");
+          this.turnOutcome = "unverified";
+          return;
+        }
+        verificationNudges++;
+        this.history.push({
+          role: "user",
+          content:
+            "[system harness notice: automated guard, NOT user text] [verification required] You modified code to fix an earlier failure, but you have NOT verified the fix. " +
+            "Finishing the task without programmatic proof is FORBIDDEN. " +
+            "Run the verification command NOW via `bash` (e.g. pytest or the test runner) and verify that the tests pass." + langTail(this.history),
+        });
+        this.ui.warn(
+          `⚠ code modified without verification — verification nudge sent (${verificationNudges}/2)`,
+        );
+        continue;
+      }
+
+      // Mandatory task verification barrier (both protocols):
+      // If the task explicitly required running tests or a verification runner,
+      // and tools were executed to write/modify code, the model cannot conclude without passing them.
+      if (this.supervisorGuards && turnToolCalls > 0 && !verifiedExecutionSuccess) {
+        // FIX (live 07/11 session post-mortem): this used the FIRST user
+        // message in the persisted history — in an auto-session that is a
+        // message from a LONG-GONE task, so any old task mentioning "test"
+        // flagged EVERY later turn as verification-mandatory and blocked
+        // each conclusion with a re-test nudge ("something prevents the
+        // stop"). Judge the CURRENT turn's own task text only.
+        const userPrompt = lastRealUserText(this.history).toLowerCase();
+        const requiresVerification = /(?:pytest|_verify|test_chaos|test|verify|اختبر|تحقق)/i.test(userPrompt);
+        if (requiresVerification && unverifiedConcludeNudges < 2) {
+          unverifiedConcludeNudges++;
+          this.history.push({
+            role: "user",
+            content:
+              "[system harness notice: automated guard, NOT user text] [verification required] The task explicitly requires running the test suite and verification runner, but you have NOT executed them via `bash` with passing results. " +
+              "Finishing the task without programmatic verification is FORBIDDEN. " +
+              "Execute the verification commands NOW via `bash` (e.g. `pytest -v ...` and `python _verify_chaos.py`) and confirm they pass." + langTail(this.history),
+          });
+          this.ui.warn(
+            `⚠ tried to conclude without mandatory verification — verification enforced (${unverifiedConcludeNudges}/2)`,
+          );
+          continue;
+        }
+      }
+
+      // Honest outcome: a plain reply that concludes WITHOUT the mandated
+      // verification (nudges exhausted) is NOT a cleanly completed task.
+      if (this.supervisorGuards && turnToolCalls > 0 && !verifiedExecutionSuccess) {
+        // Same current-turn scoping as the barrier above — a stale task from
+        // session history must never downgrade THIS turn's honest outcome.
+        const userPrompt = lastRealUserText(this.history).toLowerCase();
+        if (/(?:pytest|_verify|test_chaos|test|verify|اختبر|تحقق)/i.test(userPrompt)) this.turnOutcome = "unverified";
+      }
+      // NARRATION GUARD (live 07/11 hard-bench ×2): a SHORT text-only reply
+      // on an active workspace task with ZERO tool calls the whole turn is
+      // usually an "announced but not executed" action ("→ creating X…").
+      // Ending there reports a false "completed". Nudge to ACT (bounded,
+      // chat/question-aware — real chat answers still end the turn).
+      if (
+        this.supervisorGuards &&
+        turnToolCalls === 0 &&
+        narrationNudges < 2 &&
+        this.turnUserText.length > 100 &&
+        !CHAT_ONLY_RE.test(lastRealUserText(this.history)) &&
+        !/[?\u061F]\s*$/.test(lastRealUserText(this.history))
+      ) {
+        const lastA = [...this.history].reverse().find((m) => m.role === "assistant" && (m.content || "").trim());
+        const narration = (lastA?.content || "").replace(/\s+/g, " ").trim();
+        if (narration.length > 0 && narration.length < 400) {
+          // ECHO BREAKER: the narration nudge already went out for this exact
+          // text once — repeating the notice cannot produce the tool call.
+          if (echoBreaker.isEcho(text).echo) {
+            this.ui.warn("⚠ identical narration re-sent after nudge — echo loop stopped.");
+            if (lastRoundHadError || hadPriorFailure) this.turnOutcome = "unverified";
+            return;
+          }
+          echoBreaker.note(text);
+          narrationNudges++;
+          this.history.push({
+            role: "user",
+            content: "[system harness notice: automated guard, NOT user text] [narration without action] Your reply ANNOUNCED the next step but executed nothing — no tool call was made this turn. " +
+              "Announcements are not work. Respond NOW with a REAL tool call that performs the announced step " +
+              "(write the file / run the command). Do not narrate again — ACT." + langTail(this.history),
+          });
+          this.ui.warn(`⚠ narration without action — execution nudge sent (${narrationNudges}/2)`);
+          continue;
+        }
+      }
+      lengthStreak = 0; // a real plain-text reply proves generation is healthy
+      return; // plain text reply → the task/step is genuinely complete
+      }
+    // Honest outcome (live 30/10 round 3 AND round 4: the loop hit 60 iterations
+    // with pytest still failing and the `done` event still said outcome=completed —
+    // a lie twice). Falling out of the for-loop is BY DEFINITION not a completed
+    // task: the turn was cut by the iteration budget.
+    this.turnOutcome = "max-iterations";
+    this.ui.warn(`Reached max tool iterations (${this.cfg.maxIterations}). Write "continue" to keep going.`);
+    } finally {
+      await this.runTeardown();
+    }
+  }
+
+  /** End-of-turn teardown: stop anything THIS run spawned that is still
+   *  listening (zombie-server prevention — no WinError 10048 next run).
+   *  Runs on EVERY exit path of the turn, including aborts and throws. */
+  private async runTeardown(): Promise<void> {
+    await this.flushPendingSnapshot(); // ROADMAP 0.1: the last batch is snapshotted even at turn end
+    void this.buildLedgerNow(); // ROADMAP 0.5: rebuild the state ledger OFF the turn (slot free)
+    // B3 — CUMULATIVE LEARNING: a VERIFIED turn's deterministic error hints
+    // become durable AGENTS.md knowledge (future sessions start smarter).
+    // Only `completed` — an unverified fix must never teach.
+    if (this.turnOutcome === "completed" && this.turnFailedBashOutputs.length > 0) {
+      try {
+        const hints = [...new Set(this.turnFailedBashOutputs.map((o) => errorHintFor(o)).filter((h): h is string => !!h))];
+        if (hints.length > 0) {
+          const date = new Date().toISOString().slice(0, 10);
+          if (appendLearnings(getCwd(), hints, date)) {
+            this.ui.warn(`📚 ${hints.length} error fix(es) learned into AGENTS.md (durable)`);
+          }
+        }
+      } catch { /* learning is best-effort — never breaks teardown */ }
+    }
+    const ports = [...this.spawnedPorts];
+    this.spawnedPorts.clear();
+    if (ports.length === 0) return;
+    try {
+      const summary = await teardownSpawned(ports);
+      if (summary) this.ui.warn(summary);
+    } catch {
+      /* teardown must never break the turn */
+    }
+  }
+
+  private async execToolCall(call: ParsedToolCall, deferred?: DeferredResult[], outputsSink?: string[], native?: NativeToolCall, signal?: AbortSignal) {
+    // BASH HEREDOC LIFT (harmony): a well-formed bash call whose command is a
+    // POSIX python heredoc can NEVER run under cmd.exe (and the Windows lint
+    // rejects its single quotes) — lift the body to the internal pyrun tool
+    // instead of burning a rejected round (live 29/10 19:04 + 19:07: two full
+    // rounds lost to lint rejections of exactly this shape).
+    if (this.harmonyFamily && call.name === "bash" && typeof call.args.command === "string") {
+      const heredoc = pythonHeredocBody(call.args.command);
+      if (heredoc) {
+        call = { name: "pyrun", args: { code: heredoc } };
+      }
+    }
+    // HARMONY-ONLY pre-dispatch lifts (live 18:42: the model called
+    // `write` with args {path:"pytest -q"} and NO content — it meant
+    // "RUN pytest". A guaranteed WRITE REJECTED round becomes the real action).
+    // Path-shape gate: a known command word + a space ⇒ virtually never a real
+    // file path; content missing ⇒ write was doomed either way. Gemma path is
+    // byte-identical (harmonyFamily gate).
+    if (
+      this.harmonyFamily &&
+      call.name === "write" &&
+      call.args.content === undefined &&
+      typeof call.args.path === "string" &&
+      /^(?:pytest|py\.test|python3?|pip3?|node|npm|npx|git|cargo|go)\b/.test(call.args.path.trim()) &&
+      call.args.path.trim().includes(" ")
+    ) {
+      const cmd = call.args.path.trim();
+      this.ui.warn(`⚠ write without content with command-like path — lifted to bash: ${cmd}`);
+      call = { name: "bash", args: { command: cmd } };
+    }
+    // HARMONY-ONLY guard (live 18:42: bash ">"): a command with no words is a
+    // wasted shell spawn — honest feedback instead of executing punctuation.
+    if (
+      this.harmonyFamily &&
+      call.name === "bash" &&
+      typeof call.args.command === "string" &&
+      !/[A-Za-z0-9\u0600-\u06FF]/.test(call.args.command)
+    ) {
+      this.ui.toolError("bash", "punctuation-only command blocked");
+      const out =
+        "ERROR: the bash command contains NO actual words (punctuation/whitespace only) — nothing was executed. " +
+        "Send the REAL command, e.g. {\"name\":\"bash\",\"args\":{\"command\":\"pytest -q\"}}.";
+      outputsSink?.push(out);
+      if (deferred) deferred.push({ name: "bash", output: out, test: false, native });
+      else this.pushToolResult("bash", out, false, native);
+      return;
+    }
+    /** Push a tool output either into history (normal flow) or into the
+     *  deferred list (live-execution flow — assembled later, order kept). */
+    const testMode =
+      call.name === "bash" && TEST_CMD_RE.test(String(call.args.command ?? ""));
+    // FULL-SUITE THROTTLE (T4, session RCA 06/11: ~29 bash calls — most were
+    // FULL pytest reruns after one-line edits, each a ~90s round). An
+    // untargeted suite run (no test path / :: / -k / -x selector) counts;
+    // from the 2nd run the result carries the targeted-iteration economy.
+    const fullSuiteCmd =
+      testMode &&
+      !/(tests?[/\\]|::|-k\s|-x\s|--lf|[-\w]+\.(py|spec|test)\b)/i.test(
+        String(call.args.command ?? ""),
+      );
+    if (fullSuiteCmd) this.fullSuiteRuns++;
+    const putResult = (output: string) => {
+      if (fullSuiteCmd && this.fullSuiteRuns >= 2)
+        output +=
+          `\nNOTE: FULL-suite run #${this.fullSuiteRuns} this turn — while iterating on fixes, rerun ONLY the affected test file (e.g. python -m pytest tests/test_x.py -x -q); ` +
+          "save the FULL suite for one pass after the fix batch goes green, and one final pass before claiming done.";
+      outputsSink?.push(output);
+      if (deferred) deferred.push({ name: call.name, output, test: testMode, native });
+      else this.pushToolResult(call.name, output, testMode, native);
+    };
+    // PLUGIN ALIAS RESCUE: the model may call a plugin tool by its bare name
+    // ("open_document") or plugin-qualified without the mcp__ prefix
+    // ("documents__open_document"). Exact registry match always wins; bare
+    // names resolve only when UNIQUE across plugins (never hijacks built-ins).
+    let tool = this.tools.get(call.name);
+    if (!tool) {
+      const aliased = this.pluginHost.resolveAlias(call.name);
+      if (aliased && this.tools.has(aliased)) {
+        this.ui.warn(`⚠ plugin tool alias: ${call.name} → ${aliased}`);
+        call = { ...call, name: aliased };
+        tool = this.tools.get(aliased);
+      }
+    }
+    try {
+      if (call.args.__truncated === true) {
+        putResult(
+          "ERROR: your tool-call JSON was CUT OFF mid-string (I received only a partial call).\n" +
+            "Do NOT repeat the same giant call. Instead:\n" +
+            "1. SPLIT it: write the FIRST ~1500 characters now, then APPEND the rest in consecutive edit calls " +
+            "(each oldString = the exact last line you just wrote).\n" +
+            "2. Keep every tool-call JSON SMALL: the whole call should stay under ~2000 characters.\n" +
+            "3. Inside JSON strings escape every `\"` as `\\\"` and every newline as `\\n` — one missed escape breaks the whole call.",
+        );
+        this.ui.toolError(call.name, "call JSON truncated — asked model to split the work");
+        return;
+      }
+      if (!tool) {
+        const known = [...this.tools.keys()].join(", ");
+        putResult(`ERROR: unknown tool "${call.name}". Available: ${known}`);
+        this.ui.toolError(call.name, "unknown tool");
+        return;
+      }
+
+      // PLAN GATE (ROADMAP 1.1 — live 31/10: gpt-oss ignored the plan-first
+      // instruction even spelled out, then burned 60 rounds re-deriving its
+      // place after compaction; it DOES comply with blocks like "edit blocked
+      // → must use write"). On SUBSTANTIAL tasks (user text >150 chars), file
+      // mutations stay locked until the plan tool records the state. 2 blocks
+      // max → the gate opens anyway (honest degradation, never a wall).
+      const mutatingFile = call.name === "write" || call.name === "edit";
+      if (mutatingFile && !this.taskState && !this.planGateOpen && this.turnUserText.length > 100) {
+        this.planGateBlocks++;
+        if (this.planGateBlocks <= 2) {
+          putResult(
+            "PLAN REQUIRED (call blocked): your task state is not recorded, and context compaction can erase your place mid-task. " +
+              'Call the plan tool NOW: {"name":"plan","args":{"objective":"…","files":"path: state; …","next_step":"…","open_issue":"…"}} — then re-issue this exact call.',
+          );
+          this.ui.toolError(call.name, "plan required: task state not recorded");
+          this.ui.warn(`⚠ plan gate: ${call.name} blocked until the task state is recorded (${this.planGateBlocks}/2)`);
+          return;
+        }
+        this.planGateOpen = true;
+        this.ui.warn("⚠ plan gate opened after 2 blocks — proceeding without recorded state");
+      }
+
+      // PLAN MODE GATE (ROADMAP 1.5): read-only enforcement — mutating
+      // built-ins AND mutating browser/computer plugin actions are blocked
+      // with an honest redirect; observations (snapshot/screenshot/tree/
+      // navigate) stay available so the model can still EXPLORE in plan mode.
+      const planBlocked =
+        call.name === "write" || call.name === "edit" || call.name === "pyrun" ||
+        call.name === "browser_click" || call.name === "browser_type" ||
+        call.name === "browser_key" || call.name === "browser_scroll" ||
+        call.name === "computer_click" || call.name === "computer_type" ||
+        call.name === "computer_key" || call.name === "computer_scroll";
+      if (this.mode === "plan" && planBlocked) {
+        putResult(
+          `PLAN MODE (read-only): "${call.name}" is blocked. Switch to build mode to apply changes. ` +
+            "Until then: describe the change you would make, update the plan tool state, and present the implementation steps.",
+        );
+        this.ui.toolError(call.name, "plan mode: read-only — mutation blocked");
+        return;
+      }
+
+      // PLAN TOOL (ROADMAP 1.1): the model maintains its own task state —
+      // stored here, persisted by the server beside the session file, and
+      // re-injected as [TASK STATE] into every later request. Missing fields
+      // keep their previous value; open_issue accepts empty (issue closed).
+      if (call.name === "plan") {
+        const s = (this.taskState ??= { objective: "", files: "", nextStep: "", openIssue: "" });
+        const grab = (k: string, cap: number) =>
+          typeof call.args[k] === "string" ? (call.args[k] as string).trim().slice(0, cap) : "";
+        if (grab("objective", 400)) s.objective = grab("objective", 400);
+        if (grab("files", 600)) s.files = grab("files", 600);
+        if (grab("next_step", 300)) s.nextStep = grab("next_step", 300);
+        s.openIssue = grab("open_issue", 300);
+        this.ui.toolStarted("plan", call.args);
+        this.ui.toolDone("plan", call.args, false);
+        putResult("task state updated (objective and next step recorded).");
+        return;
+      }
+
+      // Turn-level redundancy guard: an EXACT call that already SUCCEEDED twice
+      // in this turn is never re-run — re-running a successful call (pip
+      // install×49 seen live) is pure churn, installs are idempotent.
+      // BROWSER PRESSURE-TEST FIX (2026-11-04 live bing mission): the browser
+      // OBSERVATION tools (snapshot/screenshot) take NO arguments — their
+      // signature is identical on every call, but the PAGE underneath changes
+      // with each navigation. Blocking their re-run blinded the model after
+      // every click ("skip: identical call already succeeded 2×" loop) even
+      // though observing the new page is exactly the intended work. They are
+      // read-only → exempt; every state-changing tool keeps the full gate.
+      const isObservationTool = call.name === "browser_snapshot" || call.name === "browser_screenshot";
+      const turnSig = callSignature(call);
+      const successCount = isObservationTool ? 0 : (this.successSig.get(turnSig) ?? 0);
+      if (successCount >= 2) {
+        putResult(
+          "ERROR: this EXACT call already ran successfully " + successCount +
+            " times earlier in this turn and its outputs are above; re-running it is blocked as churn.\n" +
+            "pip/read/list calls are idempotent — do NOT repeat them. Continue with the NEXT uncompleted step: write the code files, run the tests.",
+        );
+        this.ui.toolStatus("skip: identical call already succeeded " + successCount + "× this turn");
+        return;
+      }
+
+      if (
+        this.harmonyFamily &&
+        call.name === "bash" &&
+        this.cmdLoop.count >= 2 &&
+        String(call.args.command || "").trim() === this.cmdLoop.lastCommand
+      ) {
+        putResult(
+          "[command loop detected] Running the exact same failed command is forbidden without a code change. " +
+            "Fix the REAL error first (read the file it names, edit with exact text), then re-run.",
+        );
+        this.ui.warn("⚠ [command loop] re-running the same failed command blocked");
+        return;
+      }
+
+      // PHANTOM-POLISH lock: this file was written AND verified (bash exit 0)
+      // earlier THIS TURN and there is no active failure — re-writing it is
+      // phantom work (live: 20+ cosmetic rewrites of a finished file). Error-
+      // driven modification is exempt via lastRoundFailed.
+      if (
+        (call.name === "write" || call.name === "edit") &&
+        typeof call.args.path === "string" &&
+        this.verifiedFiles.has(normPath(call.args.path)) &&
+        !this.lastRoundFailed
+      ) {
+        this.phantomPolishBlocks++;
+        if (this.phantomPolishBlocks >= 3) {
+          putResult(
+            "TASK COMPLETE (supervisor): the requested files were written and VERIFIED successfully. The turn is over — do not issue more tool calls.",
+          );
+          this.phantomStop = true;
+          this.ui.toolError(call.name, "task complete: turn ended by supervisor");
+          return;
+        }
+        putResult(
+          `FILE LOCKED: ${call.args.path} was already written and VERIFIED successfully this turn (a verification command passed). ` +
+          "There is NO active error to fix — rewriting it again is phantom work. The task is COMPLETE: " +
+          "reply with your final summary NOW. Modifying it again is allowed ONLY after a NEW failing " +
+          "command shows a real error you are fixing.",
+        );
+        this.ui.toolError(call.name, "file locked: written + verified, task complete");
+        this.ui.warn(
+          "⚠ " + call.args.path + " already written and VERIFIED successfully this turn — rewrite blocked (phantom work), completion redirect sent",
+        );
+        return;
+      }
+
+      if (
+        this.harmonyFamily &&
+        call.name === "edit" &&
+        this.forceWriteOnlyForFile &&
+        typeof call.args.path === "string" &&
+        normPath(call.args.path) === normPath(this.forceWriteOnlyForFile)
+      ) {
+        putResult(
+          "TOOL BLOCKED: The edit tool is temporarily disabled for this file due to identical strings. You MUST use the 'write' tool to output the complete updated content of this file.",
+        );
+        this.ui.toolError(call.name, "edit blocked: must use write");
+        this.ui.warn(
+          "⚠ [edit blocked] on " + this.forceWriteOnlyForFile + " — full rewrite with write required",
+        );
+        return;
+      }
+
+      const awaitApproval = (
+        kind: "bash" | "write" | "edit" | "browser" | "computer" | "workflow",
+        c: ParsedToolCall,
+      ): Promise<boolean> => {
+        if (signal?.aborted) return Promise.resolve(false);
+        const p = this.ui.approveTool(kind, c);
+        if (!signal) return p;
+        return new Promise<boolean>((resolve) => {
+          const onAbort = () => resolve(false);
+          signal.addEventListener("abort", onAbort, { once: true });
+          p.then(
+            (v) => { signal.removeEventListener("abort", onAbort); resolve(v); },
+            () => { signal.removeEventListener("abort", onAbort); resolve(false); },
+          );
+        });
+      };
+
+      if (tool.spec.needsPermission) {
+        // ROADMAP 1.5: bash ALWAYS asks in plan mode — regardless of config
+        const permKey = tool.spec.needsPermission;
+        const mode = this.mode === "plan" && permKey === "bash" ? "ask" : this.cfg.permissions[permKey];
+        if (mode === "deny") {
+          putResult(`ERROR: permission denied. "${tool.spec.needsPermission}" tools are disabled in config.`);
+          this.ui.toolError(call.name, `blocked by config (permissions.${tool.spec.needsPermission} = "deny")`);
+          return;
+        }
+        if (mode === "ask" && !(await awaitApproval(tool.spec.needsPermission, call))) {
+          putResult("ERROR: the user DENIED this action. Offer an alternative or stop.");
+          this.ui.toolError(call.name, "denied by user");
+          return;
+        }
+      }
+
+      const ctx: ToolContext = {
+        cwd: getCwd(),
+        approve: async () => true, // gate handled above
+        // Safety-classifier escalations (bashguard P0-1 + AGENTS.md memory
+        // guard): ride the SAME approval UI as the config "ask" mode, with
+        // the classifier's human-readable reason attached to the call.
+        requestApproval: (reason) =>
+          awaitApproval("bash", {
+            name: "bash",
+            args: { command: typeof call.args.command === "string" ? call.args.command : "(classifier)", _safety_reason: reason },
+          }),
+        status: (msg) => this.ui.toolStatus(msg),
+        signal, // ROADMAP 0.2: bash/pyrun kill their children on user Stop
+        // ROADMAP 2.3: the read-only research subagent — its own context
+        // budget, its own bounded loop; progress surfaces as tool-status.
+        // (spawnSubagent is an instance method so tests can script it.)
+        explore: (task, status, sig) => this.spawnSubagent(task, status, sig ?? signal),
+      };
+
+      if (this.supervisorGuards && (call.name === "write" || call.name === "edit")) {
+        const bodyField = call.name === "write" ? "content" : "newString";
+        const bodyVal = call.args[bodyField];
+        if (typeof bodyVal === "string") {
+          if (/([.?…]{2,6})\1{14,}/.test(bodyVal)) {
+            putResult(
+              `ERROR: corrupted token repetition (e.g. "..??..??..") detected inside ${call.name}.${bodyField}. ` +
+                "The file was NOT modified to prevent disk corruption. Re-issue the call with clean, valid source code (split into smaller chunks of ~40 lines if needed).",
+            );
+            this.ui.toolError(call.name, "corrupted token repetition blocked");
+            this.ui.warn(`⚠ blocked corrupted repetition payload in ${call.name} on ${String(call.args.path ?? "")}`);
+            return;
+          }
+          // Foreign glyph / CJK corruption guard
+          const hasUserCJK = /[\u4E00-\u9FFF]/.test(this.turnUserText);
+          const cjkMatches = bodyVal.match(/[\u4E00-\u9FFF]+/g);
+          if (!hasUserCJK && cjkMatches && cjkMatches.length > 0) {
+            putResult(
+              `ERROR: corrupted token detected: found unintended foreign character(s) (${cjkMatches.slice(0, 3).join(", ")}) in non-CJK content. ` +
+                "Re-write the content cleanly using exact English and Arabic characters without foreign character leakage.",
+            );
+            this.ui.toolError(call.name, "corrupted token: unintended foreign character leakage");
+            this.ui.warn(`⚠ blocked foreign glyph leakage (${cjkMatches[0]}) in ${call.name} on ${String(call.args.path ?? "")}`);
+            return;
+          }
+        }
+      }
+
+      if (this.supervisorGuards && call.name === "write" && typeof call.args.content === "string") {
+        const content = call.args.content;
+        const collapsed = content.replace(/(^.+[^\s].*(?:\r?\n|$))(?:\1){6,}/gm, (m, g1) => g1 + g1);
+        if (collapsed !== content) {
+          call.args.content = collapsed;
+          this.ui.warn("⚠ collapsed repeated identical lines in write content (repetition loop)");
+        }
+      }
+
+      this.ui.toolStarted(call.name, call.args);
+      // HANG-WATCH: while a hang is suspected, bash attempts get the 30s
+      // fast-fail budget (types.ts ToolContext.bashTimeoutOverrideMs)
+      const runCtx =
+        call.name === "bash" && this.pendingBashTimeoutCap
+          ? { ...ctx, bashTimeoutOverrideMs: this.pendingBashTimeoutCap }
+          : ctx;
+      const result = await tool.run(call.args, runCtx);
+      // SHADOW-GIT ledger (ROADMAP 0.1): a MUTATING call that actually landed
+      // joins this round's pending batch — flushed as one commit at the next
+      // round start (see flushPendingSnapshot) or at turn teardown.
+      if ((call.name === "write" || call.name === "edit") && !/(^|\n)ERROR:/.test(result.output)) {
+        this.editsAfterLastGreen++; // a LANDED mutation invalidates the green anchor
+        this.pendingSnapshotPaths.push(`${call.name} ${String(call.args.path ?? "")}`.trim());
+        if (typeof call.args.path === "string") {
+          const np = normPath(call.args.path);
+          if (np) {
+            const isCreated = /^Created\s/.test(result.output) || this.sessionFiles.get(np) === "created";
+            this.sessionFiles.set(np, isCreated ? "created" : "edited");
+          }
+        }
+      }
+      // UX 2.1 — terminal rows render their REAL output in the UI: thread an
+      // output excerpt through meta (never sent to the model, UI-only).
+      const uiMeta = call.name === "bash"
+        ? { ...(result.meta ?? {}), outputPreview: String(result.output ?? "").slice(0, 600) }
+        : result.meta;
+      this.ui.toolDone(call.name, call.args, result.truncated === true, uiMeta);
+      // book a successful execution for the turn-level redundancy guard
+      if (!/(^|\n)ERROR:|exit code: [1-9]/.test(result.output)) {
+        this.successSig.set(turnSig, (this.successSig.get(turnSig) ?? 0) + 1);
+        if (call.name === "write" || call.name === "edit" || call.name === "bash" || call.name === "pyrun") {
+          for (const k of [...this.successSig.keys()]) {
+            if (/^(?:read|list|walk|grep|glob)\u0000/.test(k)) {
+              this.successSig.delete(k);
+            }
+          }
+        }
+        if (
+          this.harmonyFamily &&
+          call.name === "write" &&
+          this.forceWriteOnlyForFile &&
+          typeof call.args.path === "string" &&
+          normPath(call.args.path) === normPath(this.forceWriteOnlyForFile)
+        ) {
+          this.forceWriteOnlyForFile = "";
+        }
+      }
+      putResult(result.output);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      this.ui.toolError(call.name, msg);
+      let out = `ERROR: ${msg}`;
+      if (call.name === "write" && msg.includes("NO-OP WRITE REJECTED") && typeof call.args.path === "string") {
+        const np = normPath(call.args.path);
+        if (np && !this.sessionFiles.has(np)) this.sessionFiles.set(np, "created");
+        const turnSig = callSignature(call);
+        this.successSig.set(turnSig, (this.successSig.get(turnSig) ?? 0) + 1);
+      }
+      if (this.harmonyFamily && call.name === "edit" && /oldString and newString are identical/i.test(msg)) {
+        const p = typeof call.args.path === "string" ? call.args.path.trim() : "";
+        if (p) this.forceWriteOnlyForFile = p;
+        // LIVE session 29/10 death-loop: identical edit → identical write →
+        // NO-OP → analysis → identical edit again. The missing instruction was
+        // WHAT must actually change: diagnose first, then a REAL difference.
+        out +=
+          "\n\nThe edit failed because oldString matches newString — you pasted the SAME text in both fields, so this attempt changes NOTHING. " +
+          "STOP re-issuing blindly. Diagnosis BEFORE edits: run the failing test (or `python -c \"import …\"`) and read the REAL traceback, " +
+          "then run read on the exact file/line it names, then write the file with the broken construction GENUINELY replaced " +
+          "(e.g. a deprecated/removed API call swapped for the correct one). If you cannot state in one sentence WHAT the new text fixes, " +
+          "you have not diagnosed it yet — do not touch the file again until you can.";
+        this.ui.warn("⚠ edit failed (oldString == newString) — model directed to real traceback + genuinely different code");
+      }
+      putResult(out);
+    }
+  }
+
+  /** ROADMAP 0.1: flush this round's landed write/edit batch as ONE shadow-git
+   *  commit (undo granularity = the batch). Never blocks the work — a failed
+   *  snapshot is telemetry, not a gate. */
+  private async flushPendingSnapshot(): Promise<void> {
+    if (!this.pendingSnapshotPaths.length) return;
+    const paths = this.pendingSnapshotPaths.slice(0, 4).join(", ");
+    this.pendingSnapshotPaths = [];
+    try {
+      const subject = await commitSnapshot(getCwd(), `canagent: batch — ${paths}`.slice(0, 140));
+      if (subject) {
+        this.ui.toolStatus(`snapshot: ${subject}`);
+        // B4 — ledger: every batch is diffable later (read-only bisection)
+        try {
+          const hash = await lastSnapshotHash(getCwd());
+          if (hash) recordSnapshot(getCwd(), hash, subject, paths.split(", ").filter(Boolean));
+        } catch { /* ledger best-effort */ }
+      }
+    } catch { /* snapshot is a safety net, never a gate */ }
+  }
+
+  private pushToolResult(name: string, output: string, testMode?: boolean, native?: NativeToolCall) {
+    // Cap huge outputs (dir listings, test logs...) — smaller context means
+    // less echo temptation and faster model turns.
+    // Test-suite output is special: the failure summary lives at the END, so
+    // we keep BOTH the head (first errors) and the tail (final counts), and
+    // allow a much larger budget.
+    if (testMode && output.length > 12_000) {
+      const mid = output.length - 10_000;
+      // The middle holds the failing test NAMES + `E   ...` assertion lines —
+      // cutting it blind once forced an 8-round ImportError whack-a-mole
+      // (session 06/11). Preserve the error-shaped middle lines.
+      const midErrorLines = output
+        .slice(3_000, output.length - 7_000)
+        .split("\n")
+        .filter((l) => /\bFAILED\b|^E\s+|Error|assert|Traceback|short test summary/i.test(l))
+        .slice(0, 25)
+        .join("\n");
+      output =
+        output.slice(0, 3_000) +
+        `\n…[${mid.toLocaleString ? mid.toLocaleString("en") : String(mid)} chars of the middle cut]…\n` +
+        (midErrorLines ? `ERROR lines from the middle:\n${midErrorLines}\n` : "") +
+        output.slice(-7_000) +
+        `\n…[rerun with a narrower filter (-x / one test) for full detail]…`;
+    } else if (!testMode && output.length > 12_000) {
+      // DEEP RCA (session2 forensics: 36 of 70 rounds were re-reads): the old
+      // 4000-char cap fed a ~300-line file in ~80-line slices, so the model
+      // re-issued `read` 3-4× per file. 12k chars ≈ 3k tokens still fits a
+      // 32k context (budget ~23k after the native reserve) and lets a whole
+      // source file land in ONE read.
+      // SESSION RCA 06/11: plain head-truncation amputated the DECISIVE part
+      // of error outputs (the traceback's final line + the trailing
+      // `exit code:` line) — the model then retried blind. Keep head + a
+      // preserved ERROR-LINE section + tail, so the diagnosis survives any
+      // cap and the exit code is NEVER cut.
+      const kept = 12_000;
+      const headLen = 6_000;
+      const tailLen = 3_500;
+      const head = output.slice(0, headLen);
+      const tail = output.slice(-tailLen);
+      const errorLines = output
+        .slice(headLen, output.length - tailLen)
+        .split("\n")
+        .filter((l) => /error|exception|traceback|raise |assert|FAILED|exit code|at .+:\d+|E\s+\w/i.test(l))
+        .slice(0, 25)
+        .join("\n");
+      output =
+        head +
+        (errorLines
+          ? `\n…[${(output.length - headLen - tailLen).toLocaleString("en")} chars cut — ERROR lines from the middle preserved:]…\n${errorLines}\n`
+          : `\n…[${(output.length - kept).toLocaleString("en")} chars cut]…\n`) +
+        tail +
+        `\n…[output truncated — was ${output.length} chars. If you need more, use offset/limit on read or a narrower grep instead.]`;
+    }
+    this.history.push({
+      // native protocol: tool results MUST be role:"tool" anchored to the
+      // tool_call id (OpenAI continuation); text protocol stays role:"user".
+      ...(native ? { role: "tool", tool_call_id: native.id } : { role: "user" }),
+      content: `<mresult tool="${name}">\n${output}\n</mresult>`,
+    });
+  }
+
+  /** Compaction ledger cache (Tier 2): the summary is reused while the
+   *  dropped head grows < 40% since it was computed — a long session pays
+   *  ONE summarization call every few dozen rounds, not one per round.
+   *  ROADMAP 0.5: the summary is built AFTER the turn (buildLedgerNow from
+   *  teardown) — the request path NEVER waits for an LLM summarization call
+   *  (a live round once stalled its slot behind its own ledger build). */
+  private compactSummary: { sigChars: number; text: string } | null = null;
+  /** pending ledger input captured by fitToBudget, built at turn end */
+  private ledgerPending: { sig: number; transcript: string } | null = null;
+  private ledgerBuilding = false;
+
+  /** Two-tier context builder (replaces the old hard-cut fitToBudget):
+   *  verbatim newest window + PINNED original task + Tier-1 compressed old
+   *  tool results + (only if still over budget) a Tier-2 LLM state ledger.
+   *  this.history is NEVER mutated — compaction is request-time only.
+   *  ROADMAP 0.4: the budget is TOKENS (script-aware estimates), not chars —
+   *  the flat 1.8 chars/token ratio was ~2.4× off for English code. */
+  private async fitToBudget(history: ChatMessage[], budget: number): Promise<ChatMessage[]> {
+    // reserve room for the cached ledger BEFORE building the window — it rides
+    // on top of everything, so its tokens must come out of the budget first
+    const ledgerReserve = this.compactSummary ? estimateTokens(this.compactSummary.text) + 44 : 0;
+    const effBudget = Math.max(1024, budget - ledgerReserve);
+    const system = history.filter((m) => m.role === "system");
+    const rest = history.filter((m) => m.role !== "system");
+    const sysLen = estimateMessagesTokens(system);
+
+    // PIN the original objective (first real user message) — never dropped
+    const pinAt = rest.findIndex(
+      (m) => m.role === "user" && !m.content.startsWith("<mresult") && !m.content.startsWith("["),
+    );
+    const pinned = pinAt >= 0 ? rest[pinAt] : null;
+    const pinLen = pinned ? estimateTokens(pinned.content) + 4 : 0;
+
+    // verbatim window: newest-first, keep while it fits. ATOMIC GROUPS
+    // (live 31/10): an assistant carrying tool_calls and its role:"tool"
+    // results are ONE unit — severing the pair crashes llama.cpp's harmony
+    // template (Jinja CallExpression 500 → 8 retries → fatal on a fat session).
+    const groups: Array<{ start: number; end: number; tokens: number }> = [];
+    for (let i = 0; i < rest.length; ) {
+      const m = rest[i];
+      if (m.role === "assistant" && m.toolCalls?.length) {
+        let j = i + 1;
+        while (j < rest.length && rest[j].role === "tool") j++;
+        groups.push({ start: i, end: j, tokens: estimateMessagesTokens(rest.slice(i, j)) });
+        i = j;
+      } else {
+        groups.push({ start: i, end: i + 1, tokens: estimateTokens(m.content) + 4 });
+        i++;
+      }
+    }
+    const keptIdx: number[] = [];
+    let cutAt = 0;
+    let keptLen = 0;
+    for (let gi = groups.length - 1; gi >= 0; gi--) {
+      const g = groups[gi];
+      if (g.start === pinAt) { cutAt = g.start; continue; } // pinned → served as head
+      // STRICT budget floor (radical 30/10 15:0x): only 2 newest MESSAGES are
+      // guaranteed verbatim, everything else must fit.
+      if (sysLen + pinLen + keptLen + g.tokens > effBudget && keptIdx.length >= 2) { cutAt = g.start; break; }
+      for (let k = g.end - 1; k >= g.start; k--) keptIdx.unshift(k);
+      keptLen += g.tokens;
+      cutAt = g.start;
+    }
+    const kept = keptIdx.map((i) => rest[i]);
+    const dropped = rest.slice(0, cutAt).filter((_, i) => i !== pinAt);
+    const head: ChatMessage[] = pinned ? [pinned] : [];
+    if (!dropped.length) return [...system, ...head, ...kept];
+
+    // TIER 1: deterministic compression of the dropped block's fat results.
+    // Tool results live as role:"tool" (native wire) OR role:"user" wrapped in
+    // <mresult> (text protocol) — both are the fat of an old transcript.
+    const isToolResult = (m: ChatMessage) =>
+      m.role === "tool" || (m.role === "user" && m.content.startsWith("<mresult"));
+    const tier1 = dropped.map((m) => (isToolResult(m) ? { ...m, content: compressToolMsg(m.content) } : m));
+    const tier1Len = estimateMessagesTokens(tier1);
+    if (sysLen + pinLen + tier1Len + keptLen <= effBudget) {
+      return [...system, ...head, ...tier1, ...kept];
+    }
+
+    // TIER 2 (ROADMAP 0.5): the state ledger is built AFTER the turn —
+    // this round gets the deterministic best-fit and the builder runs at
+    // teardown (the generation slot is free then; zero competition).
+    const sigChars = dropped.reduce((s, m) => s + m.content.length, 0);
+    const cacheFresh = this.compactSummary && sigChars <= this.compactSummary.sigChars * 1.4;
+    if (!cacheFresh) this.ledgerPending = { sig: sigChars, transcript: droppedTranscript(dropped) };
+    // remaining room after the verbatim window — the newest dropped messages
+    // stay available in compressed form up to that much (30% cap)
+    const remain = effBudget - (sysLen + pinLen + keptLen);
+    const tailBudget = Math.max(0, Math.min(Math.max(500, Math.floor(effBudget * 0.3)), remain));
+    const tier1Tail: ChatMessage[] = [];
+    let tailLen = 0;
+    for (let i = tier1.length - 1; i >= 0; i--) {
+      const l = estimateTokens(tier1[i].content) + 4;
+      if (tailLen + l > tailBudget) break;
+      tier1Tail.unshift(tier1[i]);
+      tailLen += l;
+    }
+    if (this.compactSummary) {
+      const ledger: ChatMessage = {
+        role: "user",
+        content:
+          "[compacted context ledger — the earlier part of this conversation was compacted into this summary]\n" +
+          this.compactSummary.text,
+      };
+      return [...system, ...head, ledger, ...tier1Tail, ...kept];
+    }
+    // no ledger YET (first overflow, builder queued for teardown) — the
+    // deterministic fit above is already the honest best answer this round
+    return [...system, ...head, ...tier1Tail, ...kept];
+  }
+
+  /** Never let a compaction slice sever an assistant↔tool pair: the harmony
+   *  template 500s on orphan tool_calls (live 31/10: Jinja CallExpression
+   *  crash → 8 retries → fatal). Orphan tool results are dropped; assistants
+   *  whose results were cut keep their text with the calls stripped. */
+  private sanitizeToolPairs(msgs: ChatMessage[]): ChatMessage[] {
+    const out: ChatMessage[] = [];
+    for (let i = 0; i < msgs.length; i++) {
+      const m = msgs[i];
+      if (m.role === "tool") {
+        const prev = out[out.length - 1];
+        if (!prev || prev.role !== "assistant" || !prev.toolCalls?.length) continue; // orphan → drop
+        out.push(m);
+        continue;
+      }
+      if (m.role === "assistant" && m.toolCalls?.length) {
+        let j = i + 1;
+        let tools = 0;
+        while (j < msgs.length && msgs[j].role === "tool") { j++; tools++; }
+        if (tools === 0) { out.push({ ...m, toolCalls: undefined }); continue; } // sever gracefully
+        out.push(m);
+        continue;
+      }
+      out.push(m);
+    }
+    return out;
+  }
+
+  /** ROADMAP 0.5: build the pending state ledger (called fire-and-forget from
+   *  teardown — the turn is over, the slot is free, nothing competes). A
+   *  failed build is silent: the deterministic tiers keep working forever. */
+  private async buildLedgerNow(): Promise<void> {
+    const pend = this.ledgerPending;
+    if (!pend || this.ledgerBuilding) return;
+    this.ledgerPending = null;
+    this.ledgerBuilding = true;
+    try {
+      const choice = await this.provider.chatAuto(
+        [
+          { role: "system", content: COMPACT_SYSTEM },
+          { role: "user", content: "Transcript to compact:\n\n" + pend.transcript },
+        ],
+        () => {},
+      );
+      const text = (choice?.content ?? "").trim();
+      if (text) this.compactSummary = { sigChars: pend.sig, text };
+    } catch { /* offline/abort — deterministic path keeps working */ }
+    finally {
+      this.ledgerBuilding = false;
+    }
+  }
+}
+
+/* extractToolCalls / parseOneTool and the whole <mtool> repair family now live
+ * in ./toolparse.ts — imported and re-exported at the top of this file. */
+
+/** Strip folder spam from an assistant message BEFORE it enters history:
+ *  identical tool blocks repeated more than 2× inside one reply (49 identical
+ *  pip installs seen live) are pure waste — every duplicate beyond the second
+ *  was BLOCKED by dupGate anyway (never executed), and keeping them re-feed
+ *  the pattern to the model next round (self-reinforcing spam echo). */
+export function collapseRepeatedBlocks(text: string): string {
+  const re = /<mtool>\s*([\s\S]*?)\s*<\/mtool>/g;
+  const seen = new Map<string, number>();
+  let extra = 0;
+  return text.replace(re, (whole, inner) => {
+    const sig = inner.replace(/\s+/g, "");
+    const n = seen.get(sig) ?? 0;
+    seen.set(sig, n + 1);
+    if (n < 2) return whole;
+    extra++;
+    return ""; // dropped — never executed, never needed in context
+  });
+}
+
+/** Collapse DEGENERATE REPETITION in a round's prose (harmony/sampler disease,
+ *  live session 29/10 18:xx: gpt-oss burned 6.4KB on ONE sentence repeated
+ *  ~30× — displayed as a giant bubble AND stored into history, teaching the
+ *  model the loop is acceptable). A trimmed line (≥25 chars, so bullets and
+ *  separators are safe) repeated ≥3 times is a LOOP, not content: keep the
+ *  first occurrence, drop the rest, append one honest marker. */
+export function collapseDegenerateRepetition(text: string): string {
+  const lines = text.split(/\r?\n/);
+  const counts = new Map<string, number>();
+  for (const l of lines) {
+    const key = l.trim();
+    if (key.length < 25) continue;
+    counts.set(key, (counts.get(key) ?? 0) + 1);
+  }
+  const looped = [...counts.entries()].filter(([, n]) => n >= 3);
+  if (!looped.length) return text;
+  const isLooped = new Set(looped.map(([k]) => k));
+  const seen = new Set<string>();
+  let dropped = 0;
+  const out: string[] = [];
+  for (const l of lines) {
+    const key = l.trim();
+    if (key.length >= 25 && isLooped.has(key)) {
+      if (seen.has(key)) {
+        dropped++;
+        continue;
+      }
+      seen.add(key);
+    }
+    out.push(l);
+  }
+  return (
+    out.join("\n").replace(/\n{3,}/g, "\n\n").trim() +
+    `\n\n[system note: ${dropped} repeated lines collapsed — the generation entered a repetition loop; state the answer ONCE, do not re-derive it]`
+  );
+}

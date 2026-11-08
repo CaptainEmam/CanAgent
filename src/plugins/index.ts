@@ -1,0 +1,313 @@
+/* ── PLUGIN SYSTEM — host facade ───────────────────────────────────────
+ * Owns the plugin pipeline end to end for the Agent:
+ *   loadPlugins() → one lazy McpStdioClient per resolved server → Tool
+ *   wrappers (mcp__<plugin>__<tool>) whose spec carries the REAL JSON
+ *   Schema extracted from the server via tools/list, plus the unified
+ *   SkillRegistry (plugin + local skills) and the `skill` tool.
+ * The Agent registers host.tools() into its normal registry, so plugin
+ * calls flow through the proven execToolCall guards unchanged. Plugin
+ * tools are read-only in this pilot (viewer/inspection surface) — no
+ * permission gate; write-capable plugins come with a permission policy
+ * later. Children are killed on process exit via a sync hook. */
+
+import path from "node:path";
+import type { Tool, ToolResult } from "../types";
+import type { PluginsConfig } from "../config";
+import { loadPlugins, type DiscoveredPlugin } from "./loader";
+import { McpStdioClient, type McpToolDef } from "./mcp";
+import { SkillRegistry, makeSkillTool } from "./skills";
+import { makeBrowserTools } from "./browser/tools";
+import { shutdownBrowser } from "./browser/tools";
+import { makeComputerTools } from "./desktop/tools";
+import { makePdfTools } from "./pdf/tools";
+import { makeXlsxTools } from "./xlsx/tools";
+import { makeDocxTools } from "./docx/tools";
+import { makePptxTools } from "./pptx/tools";
+
+/** Built-in native plugins — REAL executable surfaces implemented inside the
+ *  engine (no npm, no external servers), registered under the same
+ *  plugins.allow gate as store plugins so the settings panel toggles them
+ *  individually. */
+export const NATIVE_PLUGINS: Array<{
+  name: string;
+  version: string;
+  description: string;
+  make: () => Tool[];
+}> = [
+  {
+    name: "browser",
+    version: "1.0.0",
+    description:
+      "Real browser control built into CanAgent: drives the installed Edge/Chrome over the DevTools protocol — " +
+      "navigate, text snapshots with clickable [ref] elements, click/type/key/scroll, screenshots, tabs.",
+    make: () =>
+      makeBrowserTools({
+        // headless: the dedicated browser.headless key wins; plugins.browserHeadless
+        // stays as the legacy fallback (existing configs keep working)
+        headless: () => currentBrowserCfg?.headless ?? currentPluginsCfg?.browserHeadless === true,
+        engine: () => currentBrowserCfg?.engine ?? "stealth",
+        cdpEndpoint: () => currentBrowserCfg?.cdpEndpoint ?? "http://localhost:9222",
+        workspace: () => currentWorkspace,
+      }),
+  },
+  {
+    name: "computer",
+    version: "1.0.0",
+    description:
+      "Real desktop control built into CanAgent (Windows): full-screen screenshots, UI Automation element tree with " +
+      "screen rectangles, mouse clicks, keyboard typing (full Unicode), key chords, scrolling.",
+    make: () => makeComputerTools({ workspace: () => currentWorkspace }),
+  },
+  {
+    name: "pdf",
+    version: "1.0.0",
+    description:
+      "Real PDF workbench built into CanAgent: create text PDFs (A4, word-wrapped), inspect page counts/metadata, " +
+      "extract text (pdfjs), merge and split — engines pdf-lib (MIT) + pdfjs-dist (Apache-2.0), paths jailed to the workspace.",
+    make: () => makePdfTools({ workspace: () => currentWorkspace }),
+  },
+  {
+    name: "spreadsheets",
+    version: "1.0.0",
+    description:
+      "Real spreadsheet workbench built into CanAgent: inspect sheets, read grids as JSON (formulas with cached " +
+      "results), create styled .xlsx files and append rows — engine exceljs (MIT), paths jailed to the workspace.",
+    make: () => makeXlsxTools({ workspace: () => currentWorkspace }),
+  },
+  {
+    name: "documents",
+    version: "1.0.0",
+    description:
+      "Real document workbench built into CanAgent: create .docx files (full Unicode incl. Arabic, heading + " +
+      "paragraphs) and extract raw text from existing ones — engines docx (MIT) + mammoth (BSD-2-Clause).",
+    make: () => makeDocxTools({ workspace: () => currentWorkspace }),
+  },
+  {
+    name: "presentations",
+    version: "1.0.0",
+    description:
+      "Real presentation workbench built into CanAgent: create 16:9 .pptx decks (title + bullets + speaker notes " +
+      "per slide, full Unicode incl. Arabic) — engine pptxgenjs (MIT).",
+    make: () => makePptxTools({ workspace: () => currentWorkspace }),
+  },
+];
+
+/** Metadata for the settings panel (tool counts) without touching any live
+ *  session state — the factories are pure object builders. */
+export function nativePluginMetas(): Array<{ name: string; version: string; description: string; tools: number }> {
+  return NATIVE_PLUGINS.map((n) => {
+    let count = 0;
+    try { count = n.make().length; } catch { count = 0; }
+    return { name: n.name, version: n.version, description: n.description, tools: count };
+  });
+}
+
+let currentPluginsCfg: PluginsConfig | undefined;
+let currentBrowserCfg: { engine?: "stealth" | "cdp"; headless?: boolean; cdpEndpoint?: string } | undefined;
+let currentWorkspace = "";
+
+/* Exit cleanup shared by every PluginHost instance (reloads create new
+ * hosts; the sync exit hook must kill ALL of their children + the browser). */
+const liveHosts = new Set<PluginHost>();
+let exitHookInstalled = false;
+function installExitHook(): void {
+  if (exitHookInstalled) return;
+  exitHookInstalled = true;
+  process.on("exit", () => {
+    for (const h of liveHosts) h.killChildren();
+    shutdownBrowser();
+  });
+}
+
+/** Hard cap for one plugin tool output pushed into context. */
+const PLUGIN_OUTPUT_CAP = 50_000;
+const DEFAULT_SKILL_CAP = 12_000;
+
+export class PluginHost {
+  readonly skills = new SkillRegistry();
+  private plugins: DiscoveredPlugin[] = [];
+  private clients = new Map<string, McpStdioClient>();
+  private toolsList: Tool[] = [];
+  private suffixMap = new Map<string, string>();
+  private skillCap = DEFAULT_SKILL_CAP;
+
+  constructor(private readonly projectRoot: string) {}
+
+  /** Kill every live MCP child (used by the shared process-exit hook). */
+  killChildren(): void {
+    for (const c of this.clients.values()) {
+      try { void c.shutdown(); } catch { /* exit path — best effort */ }
+    }
+  }
+
+  get loadedPlugins(): readonly DiscoveredPlugin[] {
+    return this.plugins;
+  }
+
+  /** Plugin tools + the `skill` tool. Valid after start(); empty before. */
+  get tools(): readonly Tool[] {
+    return this.toolsList;
+  }
+
+  /** Load plugins (when explicitly enabled) and refresh the skill registry.
+   *  Idempotent per process; best-effort — never throws to the caller.
+   *  Plugin loading is explicit opt-in (enabled === true); local skills +
+   *  the `skill` tool always register. */
+  async start(cfg: PluginsConfig | undefined, workspace: string, log: (msg: string) => void, fullCfg?: { browser?: { engine?: "stealth" | "cdp"; headless?: boolean; cdpEndpoint?: string } }): Promise<void> {
+    this.skillCap = cfg?.skillMaxChars ?? DEFAULT_SKILL_CAP;
+    currentPluginsCfg = cfg;
+    currentBrowserCfg = fullCfg?.browser;
+    currentWorkspace = workspace;
+    const enabled = cfg?.enabled === true;
+    const skipped: Array<{ name: string; reason: string }> = [];
+
+    if (enabled) {
+      const res = loadPlugins(path.join(this.projectRoot, "plugins"), {
+        allow: cfg?.allow,
+        workspace,
+        pluginDataRoot: path.join(this.projectRoot, ".canagent", "plugin-data"),
+      });
+      this.plugins = res.plugins;
+      skipped.push(...res.skipped);
+    } else {
+      this.plugins = [];
+    }
+
+    // clients + tool wrappers (rebuilt on every start — start runs once).
+    // Servers start IN PARALLEL: with the full store enabled, a slow or
+    // broken server must not serialize its whole startup budget onto every
+    // other plugin (each client carries its own startup timeout).
+    this.clients.clear();
+    const tools: Tool[] = [];
+    const jobs: Array<Promise<void>> = [];
+    for (const plugin of this.plugins) {
+      for (const server of plugin.servers) {
+        const client = new McpStdioClient(`${plugin.name}/${server.key}`, server.command, server.args, {
+          cwd: server.cwd,
+          env: server.env,
+        });
+        this.clients.set(`${plugin.name}/${server.key}`, client);
+        jobs.push((async () => {
+          let defs: McpToolDef[] = [];
+          try {
+            defs = await client.listTools();
+          } catch (err) {
+            log(`⚠ plugin ${plugin.name}: tools/list failed — ${err instanceof Error ? err.message : String(err)}`);
+            return;
+          }
+          for (const def of defs) {
+            tools.push(this.wrapTool(plugin, client, def));
+          }
+        })());
+      }
+    }
+    await Promise.all(jobs);
+
+    // native built-in plugins (browser / computer) — same allow gate. The
+    // gate follows the loader semantics: PRESENT allow array = absolute
+    // truth (even empty → none); absent = everything.
+    const allowGate: string[] | null = Array.isArray(cfg?.allow) ? (cfg!.allow as string[]) : null;
+    for (const nat of NATIVE_PLUGINS) {
+      if (allowGate !== null && !allowGate.includes(nat.name)) {
+        skipped.push({ name: nat.name, reason: "not in plugins.allow" });
+        continue;
+      }
+      const nativeTools = nat.make();
+      for (const t of nativeTools) tools.push(t);
+      this.plugins.push({
+        name: nat.name,
+        version: nat.version,
+        description: nat.description,
+        dir: "",
+        servers: [],
+        skillDirs: [],
+      });
+    }
+
+    tools.push(makeSkillTool(this.skills, () => this.skillCap));
+    this.toolsList = tools;
+    this.rebuildSuffixMap();
+
+    // skills: plugin skills + WORKSPACE skills (.canagent/skills/ — C5
+    // per-freezer design) + local engine skills, one registry
+    this.skills.refresh(path.join(this.projectRoot, "skills"), this.plugins, path.join(workspace, ".canagent", "skills"));
+
+    installExitHook();
+    liveHosts.add(this);
+
+    const toolCount = tools.length - 1; // exclude the skill tool
+    const skillCount = this.skills.list().length;
+    // status only when plugins actually loaded — a disabled/pilot-empty
+    // session stays silent (loop.test pins "zero bogus warnings")
+    if (enabled) {
+      log(
+        `🔌 plugins: ${this.plugins.length} loaded (${toolCount} tools) · ` +
+        `${skillCount} skills · ${skipped.length} skipped`,
+      );
+    }
+  }
+
+  /** Map a model-invented name ("open_document", "documents__open_document",
+   *  "functions.open_document") to the registered mcp__ full name — exact
+   *  match only, unique suffixes only. Null → caller keeps its error path. */
+  resolveAlias(name: string): string | null {
+    const clean = name.replace(/^functions\./i, "").trim();
+    if (this.toolsList.some((t) => t.spec.name === clean)) return clean;
+    // "" marks an ambiguous bare name shared by several plugins — unusable
+    return this.suffixMap.get(clean) || null;
+  }
+
+  async shutdown(): Promise<void> {
+    liveHosts.delete(this);
+    for (const c of this.clients.values()) await c.shutdown();
+  }
+
+  /* ── internals ── */
+
+  private wrapTool(plugin: DiscoveredPlugin, client: McpStdioClient, def: McpToolDef): Tool {
+    const fullName = `mcp__${plugin.name}__${def.name}`;
+    const desc = (def.description ?? "").replace(/\s+/g, " ").trim();
+    const spec = {
+      name: fullName,
+      description: (desc ? `[plugin ${plugin.name}] ${desc}` : `[plugin ${plugin.name}] tool ${def.name}`)
+        .slice(0, 900),
+      // the simple string-map stays empty — the raw JSON Schema below is
+      // what toolSchemas() forwards on the native wire
+      parameters: {},
+      jsonSchema: (def.inputSchema && typeof def.inputSchema === "object")
+        ? def.inputSchema
+        : { type: "object", properties: {} },
+    } as const;
+    return {
+      spec,
+      run: async (args: Record<string, unknown>): Promise<ToolResult> => {
+        let out = await client.callTool(def.name, args ?? {});
+        let truncated = false;
+        if (out.length > PLUGIN_OUTPUT_CAP) {
+          out = out.slice(0, PLUGIN_OUTPUT_CAP) + "\n…(truncated)";
+          truncated = true;
+        }
+        return { output: out || "(empty result)", truncated };
+      },
+    };
+  }
+
+  private rebuildSuffixMap(): void {
+    this.suffixMap.clear();
+    for (const t of this.toolsList) {
+      const full = t.spec.name;
+      const parts = full.split("__");
+      if (parts.length >= 3 && parts[0] === "mcp") {
+        // mcp__documents__open_document → "documents__open_document"
+        this.suffixMap.set(parts.slice(1).join("__"), full);
+        // and the bare tool name, ONLY while it stays unique
+        const bare = parts.slice(2).join("__");
+        if (!this.suffixMap.has(bare)) this.suffixMap.set(bare, full);
+        else {
+          const prev = this.suffixMap.get(bare);
+          if (prev && prev !== full) this.suffixMap.set(bare, ""); // ambiguous → unusable
+        }
+      }
+    }
+  }
+}

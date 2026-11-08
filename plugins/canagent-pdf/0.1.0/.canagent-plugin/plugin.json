@@ -1,0 +1,8 @@
+{
+  "name": "canagent-pdf",
+  "version": "0.1.0",
+  "description": "PDF workbench for CanAgent — create reports, extract text, merge/split, render pages to images, with verification steps",
+  "author": { "name": "CanAgent" },
+  "license": "Proprietary — © 2026 CanAgent, all rights reserved",
+  "keywords": ["canagent", "pdf", "documents"]
+}

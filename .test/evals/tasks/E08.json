@@ -1,0 +1,12 @@
+{
+  "id": "E08",
+  "category": "tests",
+  "taskFile": "tasks/E08.md",
+  "seed": { "from": "seed/E08" },
+  "timeoutMin": 35,
+  "verify": [
+    { "type": "copyIn", "from": "seed/E08.oracle/test_oracle_api.py", "to": "tests/test_oracle_api.py" },
+    { "type": "cmd", "name": "pytest-with-oracle", "cmd": "python -m pytest tests -q" },
+    { "type": "hashUnchanged", "globs": ["app/**"] }
+  ]
+}

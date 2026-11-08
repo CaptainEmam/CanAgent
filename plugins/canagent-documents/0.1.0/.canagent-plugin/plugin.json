@@ -1,0 +1,14 @@
+{
+  "name": "canagent-documents",
+  "version": "0.1.0",
+  "description": "Word-document workbench — create and edit .docx with styles and tables, comments and tracked-changes, plus format conversion, with integrity checks",
+  "author": {
+    "name": "CanAgent"
+  },
+  "license": "Proprietary — © 2026 CanAgent, all rights reserved",
+  "keywords": [
+    "canagent",
+    "docx",
+    "documents"
+  ]
+}

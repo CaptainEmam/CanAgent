@@ -1,0 +1,305 @@
+/* ── PLUGIN SYSTEM — skills discovery + the `skill` tool ───────────────
+ * ROADMAP C5 made real: skills are markdown instruction packs (SKILL.md)
+ * that guide HOW a task is done. Two sources are unified in one registry:
+ *   1. plugin skills (plugins/<name>/<ver>/skills/<skill>/SKILL.md — the
+ *      ZCode payload, e.g. documents' `docx`), discovered via the manifest
+ *   2. local engine skills (skills/<skill>/SKILL.md in the project root —
+ *      plain markdown, no frontmatter, an HTML `<!-- Trigger: … -->` line)
+ * The system prompt carries ONLY a discovery line (name — one-line
+ * description, ~20 tokens per skill); the full SKILL.md body is loaded ON
+ * DEMAND through the `skill` tool, capped, with the real absolute skill
+ * directory so the bundled scripts resolve without guessing. ── */
+
+import fs from "node:fs";
+import path from "node:path";
+import type { Tool, ToolResult } from "../types";
+import type { DiscoveredPlugin } from "./loader";
+
+export interface SkillEntry {
+  name: string;
+  description: string;
+  /** Absolute directory of the skill (…/skills/docx). */
+  dir: string;
+  file: string;
+  /** Where it came from — plugin name or "local". */
+  source: string;
+}
+
+// the full store carries ~50 skills — the discovery line lists them all
+// (one line ≈ 20 tokens; models running the full store have the context for it)
+const DISCOVERY_CAP = 60;
+const DESC_CAP = 160;
+
+/* ── frontmatter (lite, zero-dep): name + description only ── */
+
+function unquote(v: string): string {
+  const t = v.trim();
+  if ((t.startsWith('"') && t.endsWith('"')) || (t.startsWith("'") && t.endsWith("'"))) {
+    return t.slice(1, -1).trim();
+  }
+  return t;
+}
+
+function parseFrontmatter(md: string): { name: string | null; description: string | null; body: string } {
+  const m = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?/.exec(md);
+  if (!m) return { name: null, description: null, body: md.trim() };
+  const lines = m[1].split(/\r?\n/);
+  let name: string | null = null;
+  let description: string | null = null;
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    const nm = /^name:\s*(.*)$/.exec(line);
+    const dm = /^description:\s*(.*)$/.exec(line);
+    if (nm && name === null) name = unquote(nm[1]) || null;
+    if (dm && description === null) {
+      const rest = unquote(dm[1]);
+      if (rest) {
+        description = rest;
+      } else if (/^>[-+]?\s*$|^\|[-+]?\s*$/.test(dm[1].trim())) {
+        // YAML folded/literal scalar — join the indented block below
+        const buf: string[] = [];
+        for (let j = i + 1; j < lines.length && (/^\s/.test(lines[j]) || lines[j].trim() === ""); j++) {
+          buf.push(lines[j].trim());
+          i = j;
+        }
+        description = buf.join(" ").trim() || null;
+      }
+    }
+  }
+  return { name, description, body: md.slice(m[0].length).trim() };
+}
+
+function localSkillDescription(body: string): string {
+  // local skills carry `<!-- Trigger: … -->` + a first heading/prose line
+  for (const line of body.split(/\r?\n/)) {
+    const t = line.trim();
+    if (!t || t.startsWith("<!--")) continue;
+    const h = /^#{1,4}\s+(.*)$/.exec(t);
+    const text = (h ? h[1] : t).replace(/[*_`]/g, "").trim();
+    if (text) return text.slice(0, DESC_CAP);
+  }
+  return "";
+}
+
+/* ── discovery ── */
+
+export function discoverSkills(
+  localSkillsDir: string,
+  plugins: DiscoveredPlugin[],
+  workspaceSkillsDir?: string,
+): SkillEntry[] {
+  const entries: SkillEntry[] = [];
+  const seen = new Set<string>();
+  const push = (e: SkillEntry) => {
+    if (!e.name || seen.has(e.name)) return;
+    seen.add(e.name);
+    entries.push(e);
+  };
+
+  // plugin skills first (the richer, frontmatter-described packs)
+  for (const plugin of plugins) {
+    for (const dir of plugin.skillDirs) {
+      const file = path.join(dir, "SKILL.md");
+      try {
+        const { name, description } = parseFrontmatter(fs.readFileSync(file, "utf8"));
+        push({
+          name: name ?? path.basename(dir),
+          description: (description ?? "").slice(0, DESC_CAP),
+          dir,
+          file,
+          source: plugin.name,
+        });
+      } catch { /* unreadable skill — skip silently */ }
+    }
+  }
+
+  // WORKSPACE skills (.canagent/skills/ in the active project) — C5 design:
+  // per-freezer procedural knowledge lives with the freezer itself
+  if (workspaceSkillsDir) {
+    try {
+      for (const e of fs.readdirSync(workspaceSkillsDir, { withFileTypes: true })) {
+        if (!e.isDirectory()) continue;
+        const file = path.join(workspaceSkillsDir, e.name, "SKILL.md");
+        if (!fs.existsSync(file)) continue;
+        const body = fs.readFileSync(file, "utf8");
+        const { name, description } = parseFrontmatter(body);
+        push({
+          name: name ?? e.name,
+          description: (description ?? localSkillDescription(body)).slice(0, DESC_CAP),
+          dir: path.join(workspaceSkillsDir, e.name),
+          file,
+          source: "workspace",
+        });
+      }
+    } catch { /* no workspace skills dir — fine */ }
+  }
+
+  // local engine skills (plain markdown, name = folder name)
+  try {
+    for (const e of fs.readdirSync(localSkillsDir, { withFileTypes: true })) {
+      if (!e.isDirectory()) continue;
+      const file = path.join(localSkillsDir, e.name, "SKILL.md");
+      if (!fs.existsSync(file)) continue;
+      const body = fs.readFileSync(file, "utf8");
+      const { name, description } = parseFrontmatter(body);
+      push({
+        name: name ?? e.name,
+        description: (description ?? localSkillDescription(body)).slice(0, DESC_CAP),
+        dir: path.join(localSkillsDir, e.name),
+        file,
+        source: "local",
+      });
+    }
+  } catch { /* no local skills dir — fine */ }
+
+  return entries;
+}
+
+/* ── registry (owned by the Agent; refreshed after plugin load) ── */
+
+export class SkillRegistry {
+  private entries: SkillEntry[] = [];
+
+  refresh(localSkillsDir: string, plugins: DiscoveredPlugin[], workspaceSkillsDir?: string): void {
+    this.entries = discoverSkills(localSkillsDir, plugins, workspaceSkillsDir);
+  }
+
+  list(): SkillEntry[] {
+    return this.entries;
+  }
+
+  find(name: string): SkillEntry | null {
+    const q = name.trim().toLowerCase();
+    if (!q) return null;
+    return this.entries.find((e) => e.name.toLowerCase() === q)
+      ?? this.entries.find((e) => path.basename(e.dir).toLowerCase() === q)
+      ?? null;
+  }
+
+  /** One-line-per-skill discovery section for the system prompt ("" when empty). */
+  discoveryLine(): string {
+    if (!this.entries.length) return "";
+    const lines = this.entries.slice(0, DISCOVERY_CAP)
+      .map((e) => `- ${e.name}${e.source !== "local" ? ` (plugin:${e.source})` : ""} — ${e.description || "no description"}`);
+    const more = this.entries.length > DISCOVERY_CAP ? `\n- …${this.entries.length - DISCOVERY_CAP} more` : "";
+    return "\n\n# AVAILABLE SKILLS (load on demand with the `skill` tool before following a workflow)\n" +
+      "Call the skill tool with the exact name to load its full instructions:\n" +
+      lines.join("\n") + more;
+  }
+
+  /** TASK→SKILL MATCHER (deep audit 2026-11-04 §6): on-demand skill loading
+   *  never self-triggers on mid-size local models — the live E2E ran 42
+   *  rounds with ZERO `skill` calls despite full availability. This scores
+   *  each skill's `<!-- Trigger: … -->` DISTINCTIVE WORDS against the task
+   *  text (stop-words and generic verbs excluded, plural-insensitive) so the
+   *  AGENT can auto-load the best match mechanically. Returns the best
+   *  entry at score >= 2, or null. */
+  matchForTask(taskText: string): SkillEntry | null {
+    if (!taskText || taskText.length < 8 || !this.entries.length) return null;
+    const task = taskText.toLowerCase();
+    const STOP = new Set([
+      "about", "above", "after", "again", "against", "before", "being", "below",
+      "between", "involving", "from", "scratch", "extend", "extending", "extension",
+      "claiming", "calling", "saved", "saving", "work", "works", "working", "any",
+      "task", "tasks", "your", "with", "when", "what", "this", "that", "then",
+      "than", "them", "they", "have", "needs", "need", "under", "over", "into",
+      "onto", "done", "once", "also", "very", "each", "both", "every", "some",
+      "more", "most", "other", "others", "only", "same", "such", "just", "like",
+      "make", "makes", "making", "give", "gives", "given", "tool", "tools",
+      "call", "calls", "build", "building", "writing", "running", "editing",
+      "creating", "project", "code",
+    ]);
+    const tokens = (text: string): Set<string> => {
+      const out = new Set<string>();
+      for (const w of text.toLowerCase().match(/[a-z][a-z0-9_-]{4,}/g) ?? []) {
+        out.add(w.endsWith("s") && w.length > 5 ? w.slice(0, -1) : w);
+      }
+      return out;
+    };
+    let best: { entry: SkillEntry; score: number } | null = null;
+    for (const entry of this.entries) {
+      let trigger = "";
+      try {
+        const head = fs.readFileSync(entry.file, "utf8").slice(0, 2000);
+        const m = /<!--\s*Trigger[:\s]([\s\S]*?)-->/i.exec(head);
+        if (m) trigger = m[1];
+      } catch { continue; }
+      if (!trigger) continue;
+      let score = 0;
+      for (const t of tokens(trigger)) {
+        if (STOP.has(t)) continue;
+        // morphological variants: "versioning"→"version", "testing"→"test" —
+        // natural trigger phrases must match their task-text stems
+        const variants = new Set([t, t.replace(/(ing|ed|tion|ment)$/, "")].filter((v) => v.length >= 4));
+        for (const v of variants) {
+          if (task.includes(v)) { score++; break; }
+        }
+      }
+      if (score >= 2 && (!best || score > best.score)) best = { entry, score };
+    }
+    return best?.entry ?? null;
+  }
+
+  /** Full skill body for the model, capped, with absolute paths resolved. */
+  render(name: string, maxChars: number): { text: string; truncated: boolean } | null {
+    const entry = this.find(name);
+    if (!entry) return null;
+    let body = "";
+    try {
+      body = fs.readFileSync(entry.file, "utf8");
+    } catch (err) {
+      body = `(skill file unreadable: ${String(err)})`;
+    }
+    body = parseFrontmatter(body).body;
+    let truncated = false;
+    if (body.length > maxChars) {
+      body = body.slice(0, maxChars);
+      truncated = true;
+    }
+    const scriptsDir = path.join(entry.dir, "scripts");
+    const scripts = fs.existsSync(scriptsDir) ? `\nscripts dir: ${scriptsDir}` : "";
+    const header =
+      `# Skill: ${entry.name} (source: ${entry.source})\n` +
+      `skill dir: ${entry.dir}${scripts}\n` +
+      `Windows adaptation: the bash tool runs cmd.exe — use double quotes, backslash paths, and \`python\` (not python3) when invoking the skill's bundled scripts.\n\n`;
+    const tail = truncated ? `\n\n…(skill truncated at ${maxChars} chars — reference the files under the skill dir for the rest)` : "";
+    return { text: header + body + tail, truncated };
+  }
+}
+
+/* ── the `skill` tool (built-in; dispatches from the registry) ── */
+
+const DEFAULT_SKILL_CAP = 12_000;
+
+export function makeSkillTool(registry: SkillRegistry, cap: () => number): Tool {
+  return {
+    spec: {
+      name: "skill",
+      description:
+        "Load the full step-by-step instructions of an available skill (see AVAILABLE SKILLS in this prompt). " +
+        "Call it BEFORE executing a skill's workflow — it returns the complete markdown guide with the real " +
+        "script paths, so follow-ups (document conversion, PDF build, review passes) follow the proven steps " +
+        "instead of improvising.",
+      parameters: {
+        name: "skill name exactly as listed in AVAILABLE SKILLS (required)",
+      },
+    },
+    run: async (args: Record<string, unknown>): Promise<ToolResult> => {
+      const name = String(args.name ?? "").trim();
+      if (!name) {
+        return {
+          output: "ERROR: skill tool needs {\"name\":\"<skill name>\"}. Available: " +
+            (registry.list().map((e) => e.name).join(", ") || "(none loaded)"),
+        };
+      }
+      const rendered = registry.render(name, cap());
+      if (!rendered) {
+        return {
+          output: `ERROR: no skill named "${name}". Available: ` +
+            (registry.list().map((e) => e.name).join(", ") || "(none loaded)"),
+        };
+      }
+      return { output: rendered.text, truncated: rendered.truncated };
+    },
+  };
+}

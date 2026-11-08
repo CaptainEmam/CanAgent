@@ -1,0 +1,7 @@
+{
+  "name": "fixture-skillless",
+  "version": "0.1.0",
+  "description": "First-party loader test fixture — no servers, no skills (must be recorded as skipped, never an empty shell)",
+  "author": { "name": "CanAgent" },
+  "license": "Proprietary — © 2026 CanAgent, all rights reserved"
+}

@@ -1,0 +1,126 @@
+# THIRD-PARTY NOTICES — CanAgent
+
+This file lists every third-party component that ships with, is embedded in,
+or is vendored inside CanAgent, together with its license. Each component is
+used and distributed in compliance with its own license terms.
+
+CanAgent's own source code (the `src/`, `ui/app.js`, `ui/index.html`,
+`ui/styles.css`, `electron/` trees — excluding the vendored files listed
+below) is original work: © 2026 CanAgent — All rights reserved.
+
+---
+
+## Vendored runtime libraries (shipped inside the application)
+
+### xterm.js
+- **Used for**: the embedded Terminal panel (`ui/vendor/xterm.js`, `ui/vendor/xterm.css`).
+- **License**: MIT — full notice in [`ui/vendor/LICENSE-xterm.txt`](ui/vendor/LICENSE-xterm.txt).
+- **Copyright**: © 2014-2026 The xterm.js authors (derived from term.js,
+  © 2012-2013 Christopher Jeffrey).
+- **Home**: https://github.com/xtermjs/xterm.js
+
+### @xterm/addon-fit
+- **Used for**: auto-fitting the embedded terminal to its container
+  (`ui/vendor/addon-fit.js`).
+- **License**: MIT — full notice in [`ui/vendor/LICENSE-xterm.txt`](ui/vendor/LICENSE-xterm.txt).
+- **Copyright**: © 2017-2026 xterm.js contributors.
+- **Home**: https://github.com/xtermjs/xterm.js/tree/master/addons/addon-fit
+
+### @lydell/node-pty
+- **Used for**: the real pseudo-terminal backend of the Terminal panel
+  (npm dependency; bundled in the packaged app).
+- **License**: MIT — notice included in its package directory (`node_modules/@lydell/node-pty/LICENSE`
+  and, in packaged builds, inside the shipped `node_modules`).
+- **Copyright**: © 2023-2026 Simon Lydell and contributors.
+- **Home**: https://github.com/lydell/node-pty
+
+### pdf-lib
+- **Used for**: the `pdf` built-in plugin — creating text PDFs, merging and
+  splitting (`src/plugins/pdf/`, npm dependency).
+- **License**: MIT — notice included in its package directory
+  (`node_modules/pdf-lib/LICENSE`).
+- **Copyright**: © Hopding.
+- **Home**: https://github.com/Hopding/pdf-lib
+
+### docx
+- **Used for**: the `documents` built-in plugin — creating .docx files
+  (`src/plugins/docx/`, npm dependency).
+- **License**: MIT — notice included in its package directory
+  (`node_modules/docx/LICENSE`).
+- **Copyright**: © dolanmiu and docx contributors.
+- **Home**: https://github.com/dolanmiu/docx
+
+### pptxgenjs
+- **Used for**: the `presentations` built-in plugin — creating 16:9 .pptx
+  decks (`src/plugins/pptx/`, npm dependency).
+- **License**: MIT — notice included in its package directory
+  (`node_modules/pptxgenjs/LICENSE`).
+- **Copyright**: © pptxgenjs contributors.
+- **Home**: https://github.com/gitbrent/PptxGenJS
+
+### mammoth
+- **Used for**: the `documents` built-in plugin — raw text extraction from
+  existing .docx files (`src/plugins/docx/`, npm dependency).
+- **License**: BSD-2-Clause — notice included in its package directory
+  (`node_modules/mammoth/LICENSE`).
+- **Copyright**: © mammoth contributors.
+- **Home**: https://github.com/mwilliamson/mammoth.js
+
+### exceljs
+- **Used for**: the `spreadsheets` built-in plugin — reading, creating and
+  appending .xlsx files (`src/plugins/xlsx/`, npm dependency).
+- **License**: MIT — notice included in its package directory
+  (`node_modules/exceljs/LICENSE`).
+- **Copyright**: © exceljs contributors.
+- **Home**: https://github.com/exceljs/exceljs
+
+### pdfjs-dist (PDF.js legacy build)
+- **Used for**: the `pdf` built-in plugin — text extraction from PDFs
+  (`src/plugins/pdf/`, npm dependency).
+- **License**: Apache-2.0 — notice included in its package directory
+  (`node_modules/pdfjs-dist/LICENSE`).
+- **Copyright**: © Mozilla and individual contributors.
+- **Home**: https://github.com/mozilla/pdf.js
+
+### Electron
+- **Used for**: the desktop application shell (bundled under `.tools/electron/`).
+- **License**: MIT — notice included in the bundle (`LICENSE`, `LICENSES.chromium.html`
+  for the embedded Chromium, `LICENSES.html` for bundled libraries).
+- **Copyright**: © Electron contributors.
+- **Home**: https://www.electronjs.org
+
+---
+
+## Toolchain (development-time only — not part of the shipped product)
+
+| Component | License | Copyright | Notes |
+|---|---|---|---|
+| Node.js (bundled in `.tools/`) | MIT | © Node.js contributors | https://nodejs.org |
+| TypeScript (bundled in `.tools/typescript/`) | Apache-2.0 | © Microsoft | https://www.typescriptlang.org |
+| Playwright (`.tools/playwright/`, npm dep) | Apache-2.0 | © Microsoft | https://playwright.dev — browser binaries it manages keep their own licenses (Chromium: `LICENSES.chromium.html`) |
+
+---
+
+## Plugins directory
+
+The `plugins/` directory contains ONLY first-party CanAgent plugins
+(`canagent-*` — © 2026 CanAgent, all rights reserved) plus the agent's own
+learning log. It is development reference and is NOT part of the shipped
+product. There are no third-party plugins in this repository.
+
+---
+
+## Bundled fonts / icons
+No third-party fonts or icon packs are bundled; the UI uses system font stacks
+and inline original SVG artwork.
+
+---
+
+## Compliance method
+- Permissive-licensed code (MIT / Apache-2.0 / BSD) is used as-is and is
+  accompanied by its copyright + license notice (above or in-tree). It is
+  never re-licensed or stripped.
+- No GPL/LGPL/AGPL component is vendored, linked, or bundled anywhere in
+  CanAgent.
+- No literal content (text, code, assets) from proprietary/closed products is
+  included; authored documentation and plugins are original works.

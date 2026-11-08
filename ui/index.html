@@ -1,0 +1,521 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'" />
+  <title>CanAgent</title>
+  <link rel="icon" type="image/png" href="icon.png" />
+  <link rel="stylesheet" href="styles.css" />
+  <link rel="stylesheet" href="vendor/xterm.css" />
+</head>
+<body>
+  <!-- ═══════════ Custom titlebar (UX 1.0 — frameless Electron) ═══════════ -->
+  <header id="titlebar">
+    <div class="tb-brand">
+      <img src="icon.png" width="18" height="18" class="tb-logo" alt="" />
+      <span>CanAgent</span>
+    </div>
+    <div class="tb-drag"></div>
+    <div class="tb-win">
+      <button id="win-min" class="tb-btn" aria-label="minimize"><svg viewBox="0 0 12 12" width="11" height="11"><path d="M1.5 6h9" stroke="currentColor" stroke-width="1.2"/></svg></button>
+      <button id="win-max" class="tb-btn" aria-label="maximize"><svg viewBox="0 0 12 12" width="10" height="10"><rect x="1.5" y="1.5" width="9" height="9" fill="none" stroke="currentColor" stroke-width="1.2"/></svg></button>
+      <button id="win-close" class="tb-btn tb-close" aria-label="close"><svg viewBox="0 0 12 12" width="11" height="11"><path d="M2 2l8 8M10 2l-8 8" stroke="currentColor" stroke-width="1.2"/></svg></button>
+    </div>
+  </header>
+  <div id="conn-banner" class="conn-banner hidden">
+    <span id="conn-banner-msg">⚠</span>
+    <button class="btn btn-sm" id="btn-conn-retry" data-i18n="retry">Retry</button>
+  </div>
+  <div id="app">
+    <!-- ═══════════ Sidebar ═══════════ -->
+    <aside id="sidebar" class="sidebar">
+      <div class="brand">
+        <div class="logo">
+          <img src="icon.png" width="32" height="32" class="logo-img" alt="CanAgent" />
+        </div>
+        <div class="brand-text">
+          <span class="brand-name">CanAgent</span>
+          <span class="brand-sub" data-i18n="subtitle">your local code agent</span>
+        </div>
+        <button class="icon-btn" id="btn-sidebar-collapse" title="Collapse sidebar (Ctrl+B)">
+          <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M10 3.5 5.5 8l4.5 4.5"/></svg>
+        </button>
+      </div>
+
+      <button class="btn btn-accent w-full" id="btn-new-chat">
+        <span class="side-ico">✚</span><span class="side-label-el" data-i18n="newSession">محادثة جديدة</span>
+      </button>
+
+      <div class="side-section side-section-grow">
+        <div class="side-label" data-i18n="sessions">الجلسات</div>
+        <div id="sessions-list" class="sessions-list"></div>
+      </div>
+
+      <div class="workspace-card">
+        <!-- SERVER ROW FIRST (user spec): the connection lamp leads the card;
+             the workspace label sits LEFT of the folder name (one row). -->
+        <div class="server-row">
+          <span class="server-label"><span class="side-ico">⛁</span> <span data-i18n="serverRow">Server</span></span>
+          <span class="server-status">
+            <span id="conn-text" class="conn-text" data-i18n="checking">جارٍ الاتصال…</span>
+            <span id="conn-dot" class="dot server-lamp" title=""></span>
+            <button class="icon-btn" id="btn-recheck" title="Recheck">⟳</button>
+          </span>
+        </div>
+        <div class="ws-path-row">
+          <span class="ws-label"><span class="side-ico">▣</span> <span data-i18n="workspaceLabel">Workspace</span></span>
+          <span id="workspace-path" class="workspace-path" title="">—</span>
+        </div>
+        <button class="btn btn-ghost btn-sm w-full" id="btn-workspace">
+          <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2 4.5A1.5 1.5 0 013.5 3h2.6l1.4 1.5H12.5A1.5 1.5 0 0114 6v5.5a1.5 1.5 0 01-1.5 1.5h-9A1.5 1.5 0 012 11.5z"/></svg>
+          <span data-i18n="chooseFolder">تغيير المجلد</span>
+        </button>
+        <button class="btn btn-ghost btn-sm w-full" id="btn-undo" data-i18n-title="undoTitle">
+          <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6.5h6.5a3.5 3.5 0 010 7H6"/><path d="M5.5 4L3 6.5 5.5 9"/></svg>
+          <span data-i18n="undoBtn">تراجع عن آخر دفعة</span>
+        </button>
+        <button class="btn btn-ghost btn-sm w-full" id="btn-workflows" data-i18n-title="workflowsTitle">
+          <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="2" width="5" height="5" rx="1"/><rect x="9" y="2" width="5" height="5" rx="1"/><rect x="2" y="9" width="5" height="5" rx="1"/><rect x="9" y="9" width="5" height="5" rx="1"/></svg>
+          <span data-i18n="workflows">تشغيلات الـworkflow</span>
+        </button>
+      </div>
+
+      <div class="sidebar-footer">
+        <button class="btn btn-ghost btn-sm btn-accent-ghost w-full" id="btn-settings" title="Settings (Ctrl+,)">
+          <svg class="side-ico" viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="2.2"/><path d="M8 2v1.4M8 12.6V14M2 8h1.4M12.6 8H14M3.8 3.8l1 1M11.2 11.2l1 1M12.2 3.8l-1 1M4.8 11.2l-1 1"/></svg>
+          <span class="side-label-el" data-i18n="settings">الإعدادات</span>
+        </button>
+      </div>
+    </aside>
+
+    <!-- ═══════════ Main ═══════════ -->
+    <main class="main">
+      <header class="topbar">
+        <div class="top-title">
+          <!-- TAGLINE (5.4 polish): replaces the model+path strip — same
+               color/size family as the sidebar brand, gentle shimmer -->
+          <div class="top-tagline" id="top-tagline">
+            <span data-i18n="taglineA">You dream it.</span>
+            <span class="tt-brand">CanAgent</span>
+            <span data-i18n="taglineB">builds it. Together</span>
+          </div>
+        </div>
+      </header>
+
+      <div class="workbench">
+        <div class="chat-col">
+          <div id="chat" class="chat" aria-live="polite">
+            <div class="welcome" id="welcome">
+              <div class="welcome-icon"><img src="icon.png" class="welcome-logo" alt="CanAgent" /></div>
+              <h1 data-i18n="welcomeTitle">جاهز ننفذ أول مهمة؟</h1>
+              <p data-i18n="welcomeSub">اكتب مهمة برمجية وسأنفذها داخل مجلد العمل — قراءة، تعديل، تشغيل أوامر — خطوة بخطوة أمامك.</p>
+              <div class="suggestions">
+                <button class="suggestion" data-suggest="_takeTour">🧭 <span data-i18n="sugTour">فهم بنية المشروع</span></button>
+                <button class="suggestion" data-suggest="write tests">🧪 <span data-i18n="sugTests">اكتب اختبارات</span></button>
+                <button class="suggestion" data-suggest="refactor">♻️ <span data-i18n="sugRefactor">حسّن كودًا</span></button>
+                <button class="suggestion" data-suggest="fix bug">🐞 <span data-i18n="sugBug">أصلح خطأً</span></button>
+              </div>
+            </div>
+          </div>
+
+          <!-- approval banner -->
+          <div id="approval" class="approval hidden">
+            <div class="approval-head">
+              <span class="lock">🔒</span>
+              <span data-i18n="needsApproval">طلب إذن</span>
+              <code id="approval-kind" class="mono"></code>
+            </div>
+            <pre id="approval-summary" class="approval-summary mono"></pre>
+            <pre id="approval-diff" class="approval-diff mono hidden"></pre>
+            <div class="approval-actions">
+              <button class="btn btn-success" id="btn-approve" data-i18n="approve">موافقة (y)</button>
+              <button class="btn btn-danger" id="btn-deny" data-i18n="deny">رفض</button>
+            </div>
+          </div>
+
+          <!-- composer — centered in chat-col, away from the right panel -->
+          <footer class="composer">
+            <div id="attachments-row" class="attachments-row hidden"></div>
+            <div class="composer-card">
+              <textarea id="input" rows="2" data-i18n-placeholder="inputPlaceholder" placeholder="اكتب متابعة — هتدخل الطابور…"></textarea>
+              <div class="composer-bar">
+                <button class="icon-btn bar-plus" id="btn-attach" data-i18n-title="attachTitle" title="إرفاق ملف">
+                  <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M8 3v10M3 8h10"/></svg>
+                </button>
+                <div class="composer-modes" role="group" aria-label="Agent mode">
+                  <button class="cmode-btn active" id="mode-build" data-mode="build" title="Full access: write, edit and run commands">
+                    <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M9 1.8L3.5 9h4.2L7 14.2 12.5 7H8.3z"/></svg>
+                    <span data-i18n="modeBuildShort">Build</span>
+                  </button>
+                  <button class="cmode-btn" id="mode-plan" data-mode="plan" title="Read-only: explore, analyze and plan">
+                    <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="6"/><path d="M10.4 5.6L9 9l-3.4 1.4L7 7z"/></svg>
+                    <span data-i18n="modePlanShort">Plan</span>
+                  </button>
+                </div>
+                <span class="ctx-chip mono" id="ctx-chip" title="المرفقات">◱ 0</span>
+                <span class="bar-spacer"></span>
+                <button id="model-pill" class="model-pill" title="الموديل — افتح الإعدادات">
+                  <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="2.5" y="2.5" width="11" height="11" rx="3"/><circle cx="8" cy="8" r="2.2"/></svg>
+                  <span id="model-pill-name">CanAgent</span><span class="mp-chev">⌄</span>
+                </button>
+                <span class="pill-sep"></span>
+                <div id="reasoning-pill-wrap" class="reasoning-pill-wrap">
+                  <button id="reasoning-pill" class="model-pill reasoning-pill" title="مستوى التفكير — Reasoning">
+                    <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M9.5 2.5A4.5 4.5 0 0 1 14 7c0 1.8-.9 2.6-1.5 3.4-.4.5-.5 1-.5 1.6v.5h-4v-1c-1.8 0-2.8-.7-2.8-1.8 0-.4.1-.7.3-1C4.4 8.2 3.5 7 3.5 5.8 3.5 3.9 6 2.5 9.5 2.5z"/><path d="M8 12.5v1.3"/></svg>
+                    <span id="reasoning-pill-level">–</span><span class="mp-chev">⌄</span>
+                  </button>
+                  <div id="reasoning-menu" class="reasoning-menu hidden">
+                    <button data-v="off">off <span class="r-dim">— بلا تفكير</span></button>
+                    <button data-v="low">low</button>
+                    <button data-v="medium">medium</button>
+                    <button data-v="high">high</button>
+                  </div>
+                </div>
+                <button class="btn-send" id="btn-send" data-i18n="send">➤</button>
+              </div>
+            </div>
+            <input type="file" id="file-input" multiple class="hidden" />
+          </footer>
+        </div>
+
+        <!-- ═══════════ Live panel: real tab system (tree/activity/browser/terminal) ═══════════ -->
+        <aside id="activity-panel" class="activity-panel">
+         <div class="panel-frame">
+          <div class="panel-rail" id="panel-rail">
+            <button class="rail-btn" data-open="tree" title="الملفات">📁</button>
+            <button class="rail-btn" data-open="activity" title="النشاط">≡</button>
+            <button class="rail-btn" data-open="browser" title="المتصفح">🌐</button>
+            <button class="rail-btn" data-open="terminal" title="التيرمنال">⌨️</button>
+          </div>
+          <div class="panel-main">
+          <div class="panel-tabs">
+            <div id="ptabs" class="ptabs"><!-- open-tab chips render here --></div>
+            <button class="icon-btn" id="btn-new-tab" title="تبويب جديد">+</button>
+            <button class="icon-btn" id="btn-panel-expand2" title="توسيع بملء العرض">⤢</button>
+            <button class="icon-btn ptab-collapse" id="btn-panel-collapse" title="إخفاء اللوحة">›</button>
+          </div>
+
+          <div class="panel-body tab-newtab hidden" id="pane-newtab">
+            <div class="nt-title">تبويب جديد</div>
+            <button class="nt-card" data-open="tree"><span class="nt-ico">📁</span><span><b>الملفات</b><small>شجرة مجلد مساحة العمل</small></span></button>
+            <button class="nt-card" data-open="activity"><span class="nt-ico">≡</span><span><b>النشاط</b><small>سجل أعمال الوكيل الحية</small></span></button>
+            <button class="nt-card" data-open="browser"><span class="nt-ico">🌐</span><span><b>المتصفح</b><small>تصفح مواقع وتطبيقات بنفسك</small></span></button>
+            <button class="nt-card" data-open="terminal"><span class="nt-ico">⌨️</span><span><b>التيرمنال</b><small>أوامر حية بمسارات متعددة</small></span></button>
+          </div>
+
+          <div class="panel-body tab-tree hidden" id="pane-tree">
+            <div class="pane-toolbar">
+              <input id="tree-search" class="input" placeholder="بحث في الملفات…" spellcheck="false" />
+              <button class="icon-btn" id="btn-tree-refresh" title="تحديث">⟳</button>
+            </div>
+            <div id="file-tree" class="file-tree mono" dir="ltr"></div>
+            <div id="tree-ctx" class="tree-ctx hidden">
+              <button data-act="open"></button>
+              <button data-act="edit"></button>
+              <button data-act="copy"></button>
+              <button data-act="paste"></button>
+              <button data-act="trash"></button>
+            </div>
+          </div>
+
+          <div class="panel-body tab-activity hidden" id="pane-activity">
+            <div class="pane-toolbar">
+              <button class="icon-btn" id="btn-clear-activity" title="Clear">⌫</button>
+            </div>
+            <div id="activity-list" class="activity-list"></div>
+          </div>
+
+          <div class="panel-body tab-browser hidden" id="pane-browser">
+            <div class="browser-toolbar">
+              <button class="icon-btn" id="btn-browser-back" title="رجوع">←</button>
+              <button class="icon-btn" id="btn-browser-forward" title="تقدّم">→</button>
+              <button class="icon-btn" id="btn-browser-reload" title="تحديث">⟳</button>
+              <input id="browser-url" class="input mono" dir="ltr" placeholder="Enter a URL and press Enter" spellcheck="false" />
+              <button class="btn btn-sm btn-accent" id="btn-browser-go" data-i18n="browserGo">اذهب</button>
+              <button class="icon-btn" id="btn-browser-pointer" title="وضع المؤشر الدقيق">✛</button>
+              <button class="icon-btn" id="btn-browser-zoom" title="تكبير ×2">🔎</button>
+              <button class="icon-btn" id="btn-browser-menu" title="المزيد">⋯</button>
+            </div>
+            <div id="browser-meta" class="browser-meta mono" dir="ltr"></div>
+            <div class="browser-frame-wrap" tabindex="0">
+              <img id="browser-frame" class="browser-frame" alt="browser" />
+              <div id="browser-hint" class="hint browser-hint"><span class="hint-spin" aria-hidden="true"></span><span id="browser-hint-text" data-i18n="browserClosedHint">المتصفح المدمج يبدأ تلقائياً — انقر واكتب داخله مباشرة، أو اكتب عنواناً في الشريط أعلاه</span></div>
+            </div>
+            <div id="browser-menu" class="browser-menu hidden">
+              <button data-act="newtab">🞡 تبويب متصفح جديد</button>
+              <button data-act="top">⤒ أعلى الصفحة</button>
+              <button data-act="bottom">⤓ أسفل الصفحة</button>
+            </div>
+          </div>
+
+          <div class="panel-body tab-terminal hidden" id="pane-terminal">
+            <div class="term-strip" id="term-strip"><!-- session chips --></div>
+            <pre id="term-out" class="term-out mono" dir="ltr" tabindex="0"></pre>
+            <!-- REAL PTY TERMINAL (2026-11-05): full console via ConPTY —
+                 colors, ↑/↓ history, Tab completion, interactive programs -->
+            <div id="term-xterm" class="term-xterm hidden"></div>
+          </div>
+
+          </div><!-- /panel-main -->
+         </div><!-- /panel-frame -->
+          <div class="panel-resizer" id="panel-resizer" title=""></div>
+        </aside>
+        <button id="btn-panel-expand" class="icon-btn panel-expand hidden" title="Panel">‹</button>
+      </div>
+    </main>
+  </div>
+
+  <!-- ═══════════ Session Replay modal (ROADMAP 2.2) ═══════════ -->
+  <div id="replay-overlay" class="overlay hidden">
+    <div class="modal modal--wide" role="dialog" aria-modal="true">
+      <div class="modal-head">
+        <h2 data-i18n="replayTitle">▶ Session Replay</h2>
+        <button class="icon-btn" id="btn-close-replay">✕</button>
+      </div>
+      <div class="rp-controls">
+        <button class="btn btn-sm" id="rp-back" title="step back">⏮</button>
+        <button class="btn btn-sm btn-accent" id="rp-play">▶</button>
+        <button class="btn btn-sm" id="rp-fwd" title="step forward">⏭</button>
+        <select id="rp-speed" class="select rp-speed" dir="ltr">
+          <option value="1">1×</option>
+          <option value="8">8×</option>
+          <option value="max" selected>MAX</option>
+        </select>
+        <input id="rp-scrub" class="rp-scrub" type="range" min="0" max="0" value="0" />
+        <span id="rp-pos" class="rp-pos mono">0/0</span>
+      </div>
+      <div class="modal-body rp-body" id="rp-list"></div>
+    </div>
+  </div>
+
+  <!-- ═══════════ Workflow runs center (ROADMAP: workflows UI) ═══════════ -->
+  <div id="wfcenter-overlay" class="overlay hidden">
+    <div class="modal modal--wide" role="dialog" aria-modal="true">
+      <div class="modal-head">
+        <h2 data-i18n="wfcenterTitle">▦ Workflow runs</h2>
+        <button class="icon-btn" id="btn-close-wfcenter">✕</button>
+      </div>
+      <div class="modal-body wfc-body">
+        <div id="wfc-list" class="wfc-list"></div>
+        <div id="wfc-detail" class="wfc-detail hidden"></div>
+      </div>
+    </div>
+  </div>
+  <!-- ═══════════ Settings modal ═══════════ -->
+  <!-- ═══════════ Confirm modal (UX 1.0 — replaces native confirm) ═══════════ -->
+  <div id="confirm-overlay" class="overlay hidden">
+    <div class="modal" role="dialog" aria-modal="true" style="width:min(420px,90vw)">
+      <div class="modal-body">
+        <p id="confirm-msg" style="margin:0"></p>
+      </div>
+      <div class="modal-foot">
+        <button class="btn btn-ghost" id="confirm-no" data-i18n="cancel">إلغاء</button>
+        <button class="btn btn-danger" id="confirm-yes" data-i18n="confirmYes">تأكيد</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="settings-overlay" class="overlay hidden">
+    <div class="settings-page" role="dialog" aria-modal="true">
+      <aside class="settings-nav">
+        <div class="settings-nav-head">
+          <h2 data-i18n="settingsTitle">الإعدادات</h2>
+          <span id="save-ok" class="save-ok">✓</span>
+          <button class="nav-btn nav-save" id="btn-save-settings-top" data-i18n="saveBtn">Save</button>
+          <button class="nav-btn nav-exit" id="btn-close-settings" data-i18n="exitBtn">Exit</button>
+        </div>
+        <button class="snav active" data-sec="sec-general"><span class="snav-ico">⚙️</span><span data-i18n="secGeneral">عام</span></button>
+        <button class="snav" data-sec="sec-connection"><span class="snav-ico">🔌</span><span data-i18n="secConnection">الاتصال</span></button>
+        <button class="snav" data-sec="sec-generation"><span class="snav-ico">🎛️</span><span data-i18n="secGen">التوليد والسياق</span></button>
+        <button class="snav" data-sec="sec-permissions"><span class="snav-ico">🛡️</span><span data-i18n="secPermissions">الصلاحيات</span></button>
+        <button class="snav" data-sec="sec-workspace"><span class="snav-ico">📁</span><span data-i18n="secWorkspace">مجلد العمل</span></button>
+        <button class="snav" data-sec="sec-reasoning"><span class="snav-ico">🧠</span><span data-i18n="secReasoning">مستوى التفكير</span></button>
+        <button class="snav" data-sec="sec-browser"><span class="snav-ico">🌐</span><span data-i18n="secBrowser">المتصفح</span></button>
+        <button class="snav" data-sec="sec-plugins"><span class="snav-ico">🧩</span><span data-i18n="secPlugins">الإضافات</span></button>
+        <button class="snav" data-sec="sec-fallback"><span class="snav-ico">☁️</span><span data-i18n="fFallbackShort">إنقاذ سحابي</span></button>
+      </aside>
+      <div class="settings-content" id="settings-content">
+        <section class="settings-group" data-sec-group="sec-general">
+          <h3 data-i18n="secAppearance">المظهر واللغة</h3>
+          <div class="perm-row">
+            <span class="perm-name" data-i18n="fLang">🌐 اللغة</span>
+            <div class="perm-seg" id="cfg-lang">
+              <button type="button" data-v="ar">العربية</button>
+              <button type="button" data-v="en">English</button>
+            </div>
+          </div>
+          <div class="perm-row">
+            <span class="perm-name" data-i18n="fTheme">🎨 الإضاءة والمظهر</span>
+            <div class="perm-seg" id="cfg-theme">
+              <button type="button" data-v="dark" data-i18n="themeDark">🌙 ليلي</button>
+              <button type="button" data-v="light" data-i18n="themeLight">☀️ نهاري</button>
+            </div>
+          </div>
+        </section>
+
+        <section class="settings-group" data-sec-group="sec-connection">
+          <h3 data-i18n="secConnection">الاتصال</h3>
+          <label class="field">
+            <span data-i18n="fProvider">مزود الخدمة</span>
+            <select id="cfg-provider" class="select"></select>
+          </label>
+          <label class="field">
+            <span data-i18n="fBaseURL">عنوان الـ API (مع /v1)</span>
+            <input id="cfg-baseURL" class="input mono" dir="ltr" spellcheck="false" />
+          </label>
+          <label class="field">
+            <span data-i18n="fApiKey">مفتاح API (للسحابة)</span>
+            <input id="cfg-apiKey" class="input mono" dir="ltr" type="password" spellcheck="false" />
+          </label>
+          <label class="field">
+            <span data-i18n="fModel">اسم الموديل</span>
+            <div class="model-field-row">
+              <input id="cfg-model" class="input mono" dir="ltr" spellcheck="false" />
+              <button class="icon-btn" id="cfg-model-browse" title="كل النماذج المتاحة">▾</button>
+            </div>
+          </label>
+        </section>
+
+        <section class="settings-group" data-sec-group="sec-generation">
+          <h3 data-i18n="secGen">التوليد والسياق</h3>
+          <div class="field-row">
+            <label class="field">
+              <span data-i18n="fContext">حجم السياق (أحرف)</span>
+              <input id="cfg-context" class="input mono" dir="ltr" type="number" min="5000" step="1000" />
+            </label>
+            <label class="field">
+              <span data-i18n="fMaxTokens">أقصى توليد (0 = بلا حد)</span>
+              <input id="cfg-maxTokens" class="input mono" dir="ltr" type="number" min="0" step="128" />
+            </label>
+          </div>
+          <div class="field-row">
+            <label class="field">
+              <span data-i18n="fIterations">أقصى خطوات الأدوات</span>
+              <input id="cfg-iterations" class="input mono" dir="ltr" type="number" min="1" max="1000" />
+            </label>
+            <label class="field">
+              <span data-i18n="fTimeout">مهلة الطلب (ثانية)</span>
+              <input id="cfg-timeout" class="input mono" dir="ltr" type="number" min="5" max="3600" />
+            </label>
+          </div>
+        </section>
+
+        <section class="settings-group" data-sec-group="sec-permissions">
+          <h3 data-i18n="secPermissions">الصلاحيات</h3>
+          <div class="perm-row" data-perm="bash">
+            <span class="perm-name" data-i18n="permBash">⚙️ أوامر الشل (bash)</span>
+            <div class="perm-seg" data-key="bash">
+              <button data-v="allow" data-i18n="pAllow">تلقائي</button>
+              <button data-v="ask" data-i18n="pAsk">أسألني</button>
+              <button data-v="deny" data-i18n="pDeny">ممنوع</button>
+            </div>
+          </div>
+          <div class="perm-row" data-perm="write">
+            <span class="perm-name" data-i18n="permWrite">✍️ إنشاء ملفات (write)</span>
+            <div class="perm-seg" data-key="write">
+              <button data-v="allow" data-i18n="pAllow">تلقائي</button>
+              <button data-v="ask" data-i18n="pAsk">أسألني</button>
+              <button data-v="deny" data-i18n="pDeny">ممنوع</button>
+            </div>
+          </div>
+          <div class="perm-row" data-perm="edit">
+            <span class="perm-name" data-i18n="permEdit">✏️ تعديل ملفات (edit)</span>
+            <div class="perm-seg" data-key="edit">
+              <button data-v="allow" data-i18n="pAllow">تلقائي</button>
+              <button data-v="ask" data-i18n="pAsk">أسألني</button>
+              <button data-v="deny" data-i18n="pDeny">ممنوع</button>
+            </div>
+          </div>
+        </section>
+
+        <section class="settings-group" data-sec-group="sec-workspace">
+          <h3 data-i18n="secWorkspace">مجلد العمل (Workspace)</h3>
+          <div class="ws-row">
+            <code id="settings-cwd" class="mono ws-path"></code>
+            <button class="btn btn-ghost" id="btn-workspace-2" data-i18n="chooseFolder2">📂 اختر مجلدًا</button>
+          </div>
+          <p class="hint" data-i18n="wsHint">كل قراءة/كتابة/تنفيذ مقيّد داخل هذا المجلد حصريًا.</p>
+        </section>
+
+        <section class="settings-group" data-sec-group="sec-reasoning">
+          <h3 data-i18n="secReasoning">مستوى التفكير (Reasoning)</h3>
+          <div class="perm-row">
+            <span class="perm-name" data-i18n="reasoningName">جهد الاستدلال — off يطفئ التفكير للنماذج الداعمة</span>
+            <div class="perm-seg" id="cfg-reasoning">
+              <button data-v="off">off</button>
+              <button data-v="low">low</button>
+              <button data-v="medium">medium</button>
+              <button data-v="high">high</button>
+            </div>
+          </div>
+          <p class="hint" data-i18n="reasoningHint">off = أسرع تنفيذ وأقل حيرة للنماذج الداعمة (Qwen عبر /no_think، vLLM مباشرة) — يُطبَّق فوراً على كل النماذج.</p>
+        </section>
+
+        <section class="settings-group" data-sec-group="sec-browser">
+          <h3 data-i18n="secBrowser">المتصفح (Browser)</h3>
+          <p class="hint" data-i18n="browserHint">المحرك الافتراضي: Chromium من Playwright بوضع التخفي — وضع CDP يتصل بمتصفحك المفتوح بجلوسك (لا يغلق متصفحك أبدًا).</p>
+          <div class="field-row">
+            <label class="field">
+              <span data-i18n="browserEngine">المحرك</span>
+              <select id="cfg-browser-engine" class="input">
+                <option value="stealth" data-i18n="browserEngineStealth">Chromium مخفي التخفي (Playwright) — الافتراضي</option>
+                <option value="cdp" data-i18n="browserEngineCdp">Chrome الحقيقي عبر CDP (:9222) — لجلسات الدخول</option>
+              </select>
+            </label>
+          </div>
+          <div class="field-row">
+            <label class="field">
+              <span data-i18n="browserCdpLabel">عنوان CDP (لوضع cdp)</span>
+              <input id="cfg-browser-cdp" class="input mono" dir="ltr" spellcheck="false" placeholder="http://localhost:9222" data-i18n-ph="browserCdpPh" />
+            </label>
+            <label class="check" style="display:flex;align-items:center;gap:8px;white-space:nowrap">
+              <input id="cfg-browser-headless" type="checkbox" />
+              <span data-i18n="browserHeadless">تشغيل بلا نافذة (Headless)</span>
+            </label>
+          </div>
+        </section>
+
+        <section class="settings-group" data-sec-group="sec-plugins">
+          <h3 data-i18n="secPlugins">الإضافات (Plugins)</h3>
+          <p class="hint" data-i18n="pluginsHint">لكل إضافة مفتاح مستقل خاص بها — أزل التحديد لإيقاف أدواتها (تُطبَّق فورًا على المحادثة التالية بدون إعادة تشغيل). استخدمها لتخفيف الحمولة عن النماذج ذات السياق الصغير.</p>
+          <div id="cfg-plugins-list" class="plugins-list"><div class="hint" data-i18n="pluginsLoading">جارٍ تحميل قائمة الإضافات…</div></div>
+        </section>
+
+        <section class="settings-group" data-sec-group="sec-fallback">
+          <h3 data-i18n="fFallback">إنقاذ سحابي للجولات الميتة (اختياري)</h3>
+          <label class="field field-check">
+            <input id="cfg-fallback-on" type="checkbox" />
+            <span data-i18n="fFallbackOn">مفعّل — عندما توشك الجولة المحلية على الموت، يُسأل الموديل السحابي عن توجيه واحد ويكمل المحلي التنفيذ</span>
+          </label>
+          <label class="field">
+            <span data-i18n="fFallbackURL">عنوان الـ API السحابي (مع /v1)</span>
+            <input id="cfg-fallback-url" class="input mono" dir="ltr" spellcheck="false" placeholder="https://api.openai.com/v1" />
+          </label>
+          <div class="field-row">
+            <label class="field">
+              <span data-i18n="fFallbackKey">مفتاح الـ API السحابي</span>
+              <input id="cfg-fallback-key" class="input mono" dir="ltr" type="password" spellcheck="false" />
+            </label>
+            <label class="field">
+              <span data-i18n="fFallbackModel">اسم الموديل السحابي</span>
+              <input id="cfg-fallback-model" class="input mono" dir="ltr" spellcheck="false" placeholder="gpt-4o-mini" />
+            </label>
+          </div>
+          <p class="hint" data-i18n="fFallbackHint">الخصوصية: يُرسل فقط نص المهمة + حالة المهمة + آخر رسالتَي خطأ (قد تحويان مقتطفات قصيرة) — لا يُرسل محتوى ملفات كامل. إنقاذ واحد كحد أقصى لكل جولة، وواضح المصدر في سجل النشاط.</p>
+        </section>
+      </div>
+      </div><!-- /settings-content -->
+      <div class="settings-foot">
+        <span id="cfg-status" class="cfg-status"></span>
+        <button class="btn btn-ghost" id="btn-cancel-settings" data-i18n="cancel">إلغاء</button>
+        <button class="btn btn-accent" id="btn-save-settings" data-i18n="save">💾 حفظ</button>
+      </div>
+    </div><!-- /settings-page -->
+  </div>
+
+  <script src="vendor/xterm.js"></script>
+  <script src="vendor/addon-fit.js"></script>
+  <script src="app.js"></script>
+<div id="model-picker" class="model-picker hidden"></div>
+</body>
+</html>

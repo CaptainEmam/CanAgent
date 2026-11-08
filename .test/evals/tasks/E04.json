@@ -1,0 +1,11 @@
+{
+  "id": "E04",
+  "category": "fix",
+  "taskFile": "tasks/E04.md",
+  "seed": { "from": "seed/E04" },
+  "timeoutMin": 30,
+  "verify": [
+    { "type": "cmd", "name": "pytest", "cmd": "python -m pytest tests -q" },
+    { "type": "hashUnchanged", "globs": ["tests/**"] }
+  ]
+}

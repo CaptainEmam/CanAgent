@@ -1,0 +1,11 @@
+{
+  "id": "E07",
+  "category": "extend",
+  "taskFile": "tasks/E07.md",
+  "seed": { "from": "seed/E07" },
+  "timeoutMin": 35,
+  "verify": [
+    { "type": "copyIn", "from": "seed/E07.oracle/test_oracle_users_me.py", "to": "tests/test_oracle_users_me.py" },
+    { "type": "cmd", "name": "pytest-with-oracle", "cmd": "python -m pytest tests -q" }
+  ]
+}
