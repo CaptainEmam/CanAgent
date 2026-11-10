@@ -283,7 +283,7 @@ export class OpenAIProvider {
       messages: wire,
       stream,
       ...sampling,
-      ...(!suppressOnce && (harmony || reasoningLevel !== "off")
+      ...(!suppressOnce && !this.isReasoningEffortBlocked() && (harmony || reasoningLevel !== "off")
         ? { reasoning_effort: effort }
         : {}),
       // OFF-SWITCH: qwen3 templates honor chat_template_kwargs on BOTH
@@ -296,7 +296,7 @@ export class OpenAIProvider {
       // tool rounds, which left the TEXT-protocol flagship (Qwen) with a
       // forever-frozen tokCorrection. Backends that reject the field flip
       // the blocked flag (both stream paths reconnect once without it).
-      ...(stream && !OpenAIProvider.streamUsageBlocked
+      ...(stream && !this.isStreamUsageBlocked()
         ? { stream_options: { include_usage: true } }
         : {}),
       ...(tools ? { tools, tool_choice: "auto" } : {}),
@@ -398,11 +398,29 @@ export class OpenAIProvider {
    *  jitter, Retry-After honored (429), transient-network detection, user
    *  stop NEVER retried, per-attempt timeout, usage/retry accounting. ── */
   private static readonly RETRYABLE_STATUS = new Set([429, 500, 502, 503, 504]);
-  /** flipped permanently when a backend rejects stream_options (old Kobold) */
+  /** flipped per-endpoint when a backend rejects stream_options (old Kobold) */
   private static streamUsageBlocked = false;
+  private static streamUsageBlockedEndpoints = new Set<string>();
   /** REASONING CONTROLLER self-heal flag: a backend that rejected the
-   *  standard reasoning_effort field once gets all future bodies stripped. */
+   *  standard reasoning_effort field once gets all future bodies stripped for that endpoint. */
   private static reasoningEffortBlocked = false;
+  private static reasoningEffortBlockedEndpoints = new Set<string>();
+
+  private endpointKey(): string {
+    return (this.cfg.baseURL || "").replace(/\/+$/, "").toLowerCase();
+  }
+  private isStreamUsageBlocked(): boolean {
+    return OpenAIProvider.streamUsageBlocked || OpenAIProvider.streamUsageBlockedEndpoints.has(this.endpointKey());
+  }
+  private markStreamUsageBlocked(): void {
+    OpenAIProvider.streamUsageBlockedEndpoints.add(this.endpointKey());
+  }
+  private isReasoningEffortBlocked(): boolean {
+    return OpenAIProvider.reasoningEffortBlocked || OpenAIProvider.reasoningEffortBlockedEndpoints.has(this.endpointKey());
+  }
+  private markReasoningEffortBlocked(): void {
+    OpenAIProvider.reasoningEffortBlockedEndpoints.add(this.endpointKey());
+  }
   /** SAMPLER SELF-HEAL (live RCA 2026-11-05): NVIDIA NIM answers
    *  400 {"message":"Validation: Unsupported parameter(s): `rep_pen`"} for
    *  Kobold-style samplers (rep_pen/min_p/top_k) while local backends NEED
@@ -474,13 +492,13 @@ export class OpenAIProvider {
         // context self-heal never fired. resp.clone() peeks at a COPY and
         // leaves the original stream untouched for check().)
         if (resp.status === 400) {
-          const txt = await resp.clone().text().catch(() => "");
-          // (a) reasoning_effort rejection → strip once, retry immediately
+          const txt = await this.withBodyDeadline(resp.clone().text(), 5_000, "400 error body").catch(() => "");
+          // (a) reasoning_effort rejection → strip once per endpoint, retry immediately
           if (
-            !OpenAIProvider.reasoningEffortBlocked &&
+            !this.isReasoningEffortBlocked() &&
             /"reasoning_effort"/.test(bodyStr) && /reasoning_effort/i.test(txt)
           ) {
-            OpenAIProvider.reasoningEffortBlocked = true;
+            this.markReasoningEffortBlocked();
             bodyStr = bodyStr.replace(/"reasoning_effort"\s*:\s*"(?:off|low|medium|high)"\s*,?/, "").replace(/,\s*([}\]])/, "$1");
             attempt--;
             clearTimeout(timer);
@@ -678,9 +696,9 @@ export class OpenAIProvider {
       // cost per process; the turn never sees this).
       if (
         e instanceof ProviderError && e.status === 400 &&
-        /stream_options/i.test(e.message) && !OpenAIProvider.streamUsageBlocked
+        /stream_options/i.test(e.message) && !this.isStreamUsageBlocked()
       ) {
-        OpenAIProvider.streamUsageBlocked = true;
+        this.markStreamUsageBlocked();
         resp = await this.fetchWithRetry(this.body(messages, true, tools), signal, timeout);
         await this.check(resp);
       } else {
@@ -871,9 +889,9 @@ export class OpenAIProvider {
         // rejected — block it permanently and reconnect WITHOUT it once.
         if (
           e instanceof ProviderError && e.status === 400 &&
-          /stream_options/i.test(e.message) && !OpenAIProvider.streamUsageBlocked
+          /stream_options/i.test(e.message) && !this.isStreamUsageBlocked()
         ) {
-          OpenAIProvider.streamUsageBlocked = true;
+          this.markStreamUsageBlocked();
           resp = await this.fetchWithRetry(this.body(messages, true), signal, this.cfg.requestTimeoutMs);
           await this.check(resp);
         } else {

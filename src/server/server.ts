@@ -4,6 +4,7 @@
  *   node dist/server/server.js [--port N] [--dir workspace]
  */
 import http from "node:http";
+import crypto from "node:crypto";
 import { spawn, type ChildProcess } from "node:child_process";
 import { StringDecoder } from "node:string_decoder";
 import path from "node:path";
@@ -50,6 +51,10 @@ const provider = () => new OpenAIProvider(cfg);
 // holds NO import back into tools (injected here), so there is no cycle.
 import { workflowEngine } from "../workflow/engine";
 import { TOOLS } from "../tools";
+import { classifyBashCommand } from "../tools/bashguard";
+
+const SERVER_TOKEN = process.env.CANAGENT_SERVER_TOKEN || crypto.randomBytes(24).toString("hex");
+const REQUIRE_SERVER_TOKEN = Boolean(process.env.CANAGENT_SERVER_TOKEN);
 workflowEngine.configure({
   tools: TOOLS,
   getCfg: () => cfg,
@@ -360,10 +365,14 @@ function serveStatic(res: http.ServerResponse, rel: string): boolean {
   } catch {
     return false;
   }
-  res.writeHead(200, {
+  const headers: Record<string, string> = {
     "Content-Type": MIME[path.extname(file)] ?? "application/octet-stream",
     "Cache-Control": "no-cache",
-  });
+  };
+  if (safe === "index.html") {
+    headers["Set-Cookie"] = `ca_token=${SERVER_TOKEN}; Path=/; HttpOnly; SameSite=Strict`;
+  }
+  res.writeHead(200, headers);
   res.end(data);
   return true;
 }
@@ -462,6 +471,7 @@ interface TermSession {
   dead: boolean;
   cols: number;
   rows: number;
+  lineBuf?: string;
 }
 const TERM_MAX_CHUNKS = 400;
 let fsClipboard = ""; // panel file-tree copy/paste (absolute path of the copied file)
@@ -610,6 +620,16 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
       const fetchSite = String(req.headers["sec-fetch-site"] ?? "").toLowerCase().trim();
       if (fetchSite === "cross-site") {
         return json(res, 403, { error: "cross-site request blocked" });
+      }
+      // Server session token check (enforced when spawned with CANAGENT_SERVER_TOKEN by Electron,
+      // or whenever a client presents X-CanAgent-Token / ca_token cookie)
+      const hdrTok = String(req.headers["x-canagent-token"] ?? "").trim();
+      const cookieHeader = String(req.headers.cookie ?? "");
+      const cookieMatch = /(?:^|;\s*)ca_token=([^;\s]+)/.exec(cookieHeader);
+      const cookieTok = cookieMatch ? cookieMatch[1] : "";
+      const presented = hdrTok || cookieTok;
+      if ((REQUIRE_SERVER_TOKEN || presented) && presented !== SERVER_TOKEN) {
+        return json(res, 403, { error: "unauthorized: invalid or missing server token" });
       }
     }
   }
@@ -941,13 +961,42 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
       const body = (await readBody(req)) as { id?: string; text?: string };
       const t = body.id ? terms.get(body.id) : undefined;
       if (!t || t.dead) return json(res, 200, { ok: false, error: "terminal session not found" });
+      const rawText = String(body.text ?? "");
       try {
         if (t.engine === "pty") {
-          // RAW KEYSTROKES: the shell runs on a real console and does its own
-          // echo/history — forward exactly what xterm.js sent (Enter = "\r")
-          t.child.write(String(body.text ?? ""));
+          // Track submitted command lines in PTY mode so DENY-tier destructive commands
+          // cannot bypass bashguard via /api/term/input.
+          let buf = t.lineBuf ?? "";
+          for (const ch of rawText) {
+            if (ch === "\x03" || ch === "\x15") {
+              buf = "";
+            } else if (ch === "\x7f" || ch === "\b") {
+              buf = buf.slice(0, -1);
+            } else if (ch === "\r" || ch === "\n") {
+              const candidate = buf.replace(/\x1b\[[0-9;]*[a-zA-Z]/g, "").trim();
+              buf = "";
+              if (candidate) {
+                const v = classifyBashCommand(candidate, t.cwd);
+                if (v.verdict === "deny") {
+                  t.lineBuf = "";
+                  try { t.child.write("\x03"); } catch { /* ignore */ }
+                  termBroadcast(t, `\r\n[blocked by safety policy: ${v.reason}]\r\n`);
+                  return json(res, 200, { ok: false, error: v.reason });
+                }
+              }
+            } else if (ch >= " ") {
+              buf += ch;
+            }
+          }
+          t.lineBuf = buf.slice(-2000);
+          t.child.write(rawText);
         } else {
-          t.child.stdin?.write(String(body.text ?? "") + "\r\n");
+          const v = classifyBashCommand(rawText, t.cwd);
+          if (v.verdict === "deny") {
+            termBroadcast(t, `\r\n[blocked by safety policy: ${v.reason}]\r\n`);
+            return json(res, 200, { ok: false, error: v.reason });
+          }
+          t.child.stdin?.write(rawText + "\r\n");
         }
         return json(res, 200, { ok: true });
       } catch (e) {

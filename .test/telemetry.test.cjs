@@ -70,6 +70,15 @@ const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "canagent-tel-"));
   assert(evs.length === parsed.length && evs[0].type === "turn-meta", "readTurn: full parse of recorded turn");
   assert(T.readTurn(cwd, "../escape.jsonl").length === 0, "readTurn: traversal rejected → []");
   assert(T.readTurn(cwd, "missing.jsonl").length === 0, "readTurn: missing file → []");
+
+  // (e) secret redaction in sanitizeEvent
+  const sanitized = T.sanitizeEvent({
+    type: "tool-start",
+    name: "write",
+    args: { apiKey: "sk-proj-1234567890abcdefghijklmnop", auth: "Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9" },
+  });
+  const sJson = JSON.stringify(sanitized.args);
+  assert(!sJson.includes("sk-proj-1234567890") && sJson.includes("[REDACTED]"), "sanitizeEvent: redacts API keys and Bearer tokens");
 })();
 
 fs.rmSync(cwd, { recursive: true, force: true });

@@ -1316,6 +1316,24 @@ function addToolChip(id, name, args) {
   const g = ensureToolGroup();
   const body = g.querySelector(".tg-body");
 
+  // OPTION A (2026-11-10 user report: the narration lines read as detached —
+  // tool cards stacked in a group UP TOP while the "جاري…" line streamed at
+  // the very bottom). The narration flushAssistant(true) just froze moves
+  // INTO this group, directly above the row it announces → every round reads
+  // Thought → جاري… → [Write/Terminal] as ONE sequential unit, top→bottom.
+  // Chronology is safe: flushAssistant(true) already closed the previous
+  // group, so this fresh group opened right AFTER the bubble — moving the
+  // bubble in as its first content keeps the visual order identical.
+  {
+    const nar = lastFlushedNarration;
+    lastFlushedNarration = null;
+    if (nar && nar.el && document.body.contains(nar.el) && !nar.el.dataset.tgNarr) {
+      nar.el.dataset.tgNarr = "1"; // the merge path in assistant-round skips it
+      nar.el.classList.add("tg-narr"); // compact timeline look (styles.css)
+      body.appendChild(nar.el);
+    }
+  }
+
   const row = document.createElement("div");
   row.dataset.label = VERB[name] || name;
 
@@ -2785,9 +2803,14 @@ function handleEvent(ev) {
       {
         const flushed = lastFlushedNarration;
         lastFlushedNarration = null;
+        // OPTION A guard — a narration already glued inside its tool group
+        // (tgNarr) must NOT be un-stuck here: rewriting it as a full
+        // "msg assistant" bubble INSIDE that group would wedge round prose
+        // between tool rows. (Normally addToolChip consumes it first.)
+        const mergedClean = flushed && !(flushed.el && flushed.el.dataset.tgNarr);
         const cleanFull = sanitizeAssistant(ev.text || "").trim();
         if (
-          flushed && flushed.el && document.body.contains(flushed.el) &&
+          mergedClean && flushed.el && document.body.contains(flushed.el) &&
           assistantBuf && cleanFull
         ) {
           const pre = flushed.text.trim();
@@ -3128,6 +3151,7 @@ function parseToolBlockLoose(body) {
 function renderRestored(messages, sessionName) {
   chat.innerHTML = "";
   toolGroup = null;
+  lastFlushedNarration = null; // OPTION A: no stale glue from the previous run
   // EMPTY RESTORE → the welcome belongs back (live 07/11: a boot-time
   // history fetch returned [] and renderRestored wiped the welcome center,
   // leaving an empty chat with no welcome at all).
@@ -3226,6 +3250,7 @@ function renderRestored(messages, sessionName) {
       if (nextHasCards) {
         const el = document.createElement("div");
         el.className = "msg narration";
+        el.classList.add("tg-narr"); // OPTION A — same compact timeline look as live
         el.innerHTML = mdRender(narr); // UX 2.1 — same rich prose as live
         wrapFilePills(el);
         // A0 — live parity: narration renders at ROOT and closes the open
@@ -3359,8 +3384,17 @@ function mdRender(md) {
 /** Build a real <table> from collected |row| lines. Needs a header
  *  separator (|---|) to count as a table — otherwise the raw text passes
  *  through untouched (chat text with literal pipes stays safe). */
+function safeCellHtml(c) {
+  // Defensive XSS guard: mdRender escapes before calling renderMdTable, but if
+  // renderMdTable is ever called with raw unescaped text, strip/escape raw tags
+  // while preserving inline <code>/<strong>/<em>/<del>/<a> emitted by mdRender.
+  return String(c ?? "").replace(/<(?!\/?(?:code|strong|em|del|a)\b)[^>]*>/gi, (m) =>
+    m.replace(/</g, "&lt;").replace(/>/g, "&gt;"),
+  );
+}
+
 function renderMdTable(rows) {
-  const cells = (r) => r.replace(/^\|/, "").replace(/\|\s*$/, "").split("|").map((c) => c.trim());
+  const cells = (r) => r.replace(/^\|/, "").replace(/\|\s*$/, "").split("|").map((c) => safeCellHtml(c.trim()));
   const sepIdx = rows.findIndex((r) => /^\|[\s:|-]+\|?\s*$/.test(r) && r.includes("-"));
   if (sepIdx < 1) return rows.join("\n");
   const header = cells(rows[sepIdx - 1]);
@@ -3631,6 +3665,7 @@ function flushAssistant(asNarration) {
         lastFlushedNarration = { el: assistantBuf, text: raw };
       } else {
         // final answer lives at ROOT — close the work summary above it
+        lastFlushedNarration = null; // a final answer is never a pre-tool line
         if (toolGroup && toolGroup.contains(assistantBuf)) chat.appendChild(assistantBuf);
         assistantBuf.innerHTML = mdRender(raw);
         enhanceCodeBlocks(assistantBuf);

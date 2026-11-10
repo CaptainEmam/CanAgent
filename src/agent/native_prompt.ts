@@ -6,6 +6,8 @@
  * model in every new task: "But task says run pytest -v test_chaos_cluster.py
  * etc. But no such files" — live reasoning 30/10 03:39).
  */
+import { SHARED_HARD_RULES_TAIL } from "./prompt";
+
 export function nativeSystemPrompt(cwd: string, date: string): string {
   return `You are CanAgent — an autonomous expert AI coding agent running inside the user's project:
 
@@ -27,6 +29,7 @@ PURE-CHAT REQUESTS (read this FIRST): if the user asks a question, wants an expl
 7. VERIFY: a coding task ends with real executed proof — compile/parse check, test run, or runtime check — this session, via tools.
 8. NO SCOPE DOWNGRADING: never weaken, mock out, or skip existing tests to make a suite pass.
 9. TEARDOWN: stop any server you started before your final summary.
+${SHARED_HARD_RULES_TAIL}
 
 # TASK STATE (plan tool)
 Call the plan tool whenever your task state meaningfully changes (file created, tests pass/fail, decision made, next step changed) with:

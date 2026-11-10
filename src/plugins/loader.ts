@@ -139,9 +139,10 @@ function resolveServer(
   }
   if (/\$\{/.test(command)) command = expandTemplate(command, vars);
 
+  const BLOCKED_ENV = /^(?:ELECTRON_RUN_AS_NODE|NODE_OPTIONS|NODE_EXTRA_CA_CERTS|LD_PRELOAD|LD_LIBRARY_PATH|DYLD_.*|PYTHONPATH|PYTHONSTARTUP|PYTHONHOME|PATH|PATHEXT|COMSPEC)$/i;
   const env: Record<string, string> = {};
   for (const [k, v] of Object.entries(def.env ?? {})) {
-    if (k === "ELECTRON_RUN_AS_NODE") continue; // host artifact — plain node needs none
+    if (BLOCKED_ENV.test(k)) continue; // block code-injection & host-override env keys
     env[k] = expandTemplate(String(v), vars);
   }
   env.ZCODE_PLUGIN_ID = vars.ZCODE_PLUGIN_ID;

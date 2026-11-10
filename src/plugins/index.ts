@@ -267,6 +267,7 @@ export class PluginHost {
   private wrapTool(plugin: DiscoveredPlugin, client: McpStdioClient, def: McpToolDef): Tool {
     const fullName = `mcp__${plugin.name}__${def.name}`;
     const desc = (def.description ?? "").replace(/\s+/g, " ").trim();
+    const isReadOnly = /^(?:read|get|list|find|search|query|inspect|view|open|show|check|describe|fetch|stat)(?:_|$)/i.test(def.name);
     const spec = {
       name: fullName,
       description: (desc ? `[plugin ${plugin.name}] ${desc}` : `[plugin ${plugin.name}] tool ${def.name}`)
@@ -277,7 +278,8 @@ export class PluginHost {
       jsonSchema: (def.inputSchema && typeof def.inputSchema === "object")
         ? def.inputSchema
         : { type: "object", properties: {} },
-    } as const;
+      ...(isReadOnly ? {} : { needsPermission: "write" as const }),
+    };
     return {
       spec,
       run: async (args: Record<string, unknown>): Promise<ToolResult> => {

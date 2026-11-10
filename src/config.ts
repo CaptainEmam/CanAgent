@@ -246,6 +246,34 @@ export function loadConfig(): Config {
 
   // Normalize baseURL (no trailing slash)
   cfg.baseURL = cfg.baseURL.replace(/\/+$/, "");
+
+  // Validate permission enums so a typo ("alow", " ask ") never silently disables a gate
+  const validPerms = new Set(["allow", "ask", "deny"]);
+  for (const k of ["bash", "write", "edit", "browser", "computer", "workflow"] as const) {
+    const val = String(cfg.permissions[k] ?? "").trim().toLowerCase();
+    if (validPerms.has(val)) {
+      cfg.permissions[k] = val as "allow" | "ask" | "deny";
+    } else {
+      const fallbackPerm = DEFAULTS.permissions[k] ?? "ask";
+      console.warn(
+        `[config] invalid permissions.${k} = ${JSON.stringify(cfg.permissions[k])} — falling back to "${fallbackPerm}"`,
+      );
+      cfg.permissions[k] = fallbackPerm;
+    }
+  }
+
+  // Validate reasoning.level enum if present
+  if (cfg.reasoning && cfg.reasoning.level !== undefined) {
+    const validLevels = new Set(["off", "low", "medium", "high"]);
+    const lvl = String(cfg.reasoning.level).trim().toLowerCase();
+    if (validLevels.has(lvl)) {
+      cfg.reasoning.level = lvl as "off" | "low" | "medium" | "high";
+    } else {
+      console.warn(`[config] invalid reasoning.level = ${JSON.stringify(cfg.reasoning.level)} — falling back to "medium"`);
+      cfg.reasoning.level = "medium";
+    }
+  }
+
   return cfg;
 }
 

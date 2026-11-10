@@ -358,6 +358,18 @@ const TEST_CMD_RE =
 const VERIFICATION_CMD_RE =
   /\b(pytest|py\.test|unittest|nose2|tox|vitest|jest|mocha|playwright test|npm (run |ci )?test|yarn test|node --test|cargo test|go test|gradle test|mvn test|dotnet test|make test|compileall|py_compile|tsc|ruff check|npm run (?:typecheck|check|lint))\b|\bnode\s+\S*test\S*/;
 
+/** R2 (session RCA 10/11): read-only diagnostic commands may be re-run
+ *  legitimately — after editing a script, re-running the SAME pytest (or an
+ *  import probe) is the intended loop, not churn (live: a REWRITTEN diag
+ *  script's re-run was blocked as "already succeeded", killing the one
+ *  decisive diagnostic the STOP feedback itself demanded). Only a command at
+ *  a COMMAND POSITION (start of input or after &/|/&&) matches — so
+ *  `pip install pytest` can never slip through. Mutating commands (installs,
+ *  writes) keep the tight 2× cap. */
+const DIAGNOSTIC_CMD_RE =
+  /(?:^|[)&|]\s*)(?:pytest|py\.test|python[0-9.]*\s+(?:-m\s+)?(?:pytest|compileall)|python[0-9.]*\s+-[cI]\s|python[0-9.]*\s+(?:tests|test)[\\/]|node\s+(?:-e|-p)\s|git\s+(?:status|diff|log|show)|npm\s+(?:run\s+)?test\b|vitest|jest|mocha)/;
+export { DIAGNOSTIC_CMD_RE };
+
 /** Repeat-detection signature for a tool call. For edit/write it is targeted —
  *  a repeated `edit` with the SAME path+oldString is the observed failure mode
  *  (29× in one real message), even when `newString` jitters between tries. */
@@ -835,6 +847,10 @@ export class Agent {
    *  then hopping to duplicate files — the task was done after 2 rounds). */
   private verifiedFiles = new Set<string>();
   private filesWrittenTurn = new Set<string>();
+  /** R5 (session RCA 10/11): files that hit the 6-fail churn redirect TWICE in
+   *  one turn without a passing verification — write/edit on them is hard-
+   *  blocked until a green verification lifts the freeze. */
+  private frozenFiles = new Set<string>();
   private phantomPolishBlocks = 0;
   private phantomStop = false;
   /** Mirror of the round-loop's lastRoundHadError — readable in execToolCall
@@ -992,6 +1008,36 @@ export class Agent {
 
   getTaskState() {
     return this.taskState;
+  }
+
+  /* ── R4 (session RCA 10/11): auto-mark verified files as done ──────
+   * The live session wrote 14 files, verified some, yet the task sidecar
+   * stayed 100% "pending" — the model never updated its own plan, so the
+   * resume anchor lied about progress. On a PASSING verification, files
+   * written this turn are flipped to "done" in the model's own task state
+   * (the server sidecar persists it). Best-effort: unknown formats and
+   * non-pending statuses pass through untouched. */
+  private markTaskFilesDone(paths: Iterable<string>): void {
+    const s = this.taskState;
+    if (!s || !s.files) return;
+    const done = new Set([...paths].map((p) => normPath(p)));
+    if (!done.size) return;
+    let changed = false;
+    s.files = s.files
+      .split(";")
+      .map((entry) => {
+        const idx = entry.lastIndexOf(":");
+        if (idx < 0) return entry;
+        const pathPart = entry.slice(0, idx);
+        const status = entry.slice(idx + 1).trim().toLowerCase();
+        if ((status !== "pending" && status !== "in progress" && status !== "in_progress") || !done.has(normPath(pathPart.trim()))) {
+          return entry;
+        }
+        changed = true;
+        return `${pathPart}: done`;
+      })
+      .join(";");
+    if (changed) this.ui.toolStatus("plan: verified files auto-marked done");
   }
 
   /* ── ROADMAP 2.4 — cloud rescue (opt-in, advice-mode) ─────────────
@@ -1255,6 +1301,14 @@ export class Agent {
   static resolveWireMode(cfg: Config, harmonyModel: boolean, gemmaModel = false): boolean {
     if (harmonyModel || gemmaModel) return cfg.nativeTools !== false;
     return false;
+  }
+
+  /** Unified model-family + wire-protocol resolver (used by Agent and Subagent). */
+  static resolveModelProtocol(cfg: Config): { harmonyModel: boolean; gemmaModel: boolean; nativeTools: boolean } {
+    const harmonyModel = /\b(gpt-oss|harmony)\b/i.test(cfg.model);
+    const gemmaModel = isGemmaModel(cfg.model);
+    const nativeTools = Agent.resolveWireMode(cfg, harmonyModel, gemmaModel);
+    return { harmonyModel, gemmaModel, nativeTools };
   }
 
   setConfig(cfg: Config) {
@@ -1573,6 +1627,7 @@ export class Agent {
     this.editsAfterLastGreen = 0;
     this.forceWriteOnlyForFile = "";
     this.verifiedFiles.clear();
+    this.frozenFiles.clear();
     this.filesWrittenTurn.clear();
     this.phantomPolishBlocks = 0;
     this.phantomStop = false;
@@ -1581,7 +1636,21 @@ export class Agent {
     this.planGateOpen = false;
     this.turnUserText = userText;
     try {
-    for (let step = 0; step < this.cfg.maxIterations; step++) {
+    // R7 (session RCA 10/11): the iteration budget EXTENDS on verified
+    // red→green progress (a red suite that turns green mid-turn proves the
+    // loop is productive — reward it instead of killing it at the base cap).
+    // Hard ceiling: +50% of the configured budget, ever.
+    let budgetBonus = 0;
+    // R3 (session RCA 10/11): an EMPTY model reply (nudge path below) is a
+    // harness retry, not task progress — its round must not consume budget.
+    // Bounded: the nudge budget is 2 per streak (reset only by real work).
+    let freeRound = false;
+    // R7: set when a verification-class command FAILS — a later green run
+    // (red→green) grants one adaptive budget extension.
+    let hadRedVerification = false;
+    // R5: files that already ate one 6-fail churn redirect this turn.
+    const freezePending = new Set<string>();
+    for (let step = 0; step < this.cfg.maxIterations + budgetBonus; step += freeRound ? 0 : 1, freeRound = false) {
       // UX 2.0 STOP HARDENING: check the abort signal at the TOP of every
       // round. Between rounds the loop runs tools/guards/nudges that may not
       // observe the signal — without this check a user Stop could keep the
@@ -2183,6 +2252,7 @@ export class Agent {
             !/exit code: 0 \(success\)/.test(roundOutputs[i]),
         );
         if (failedVerify) {
+          hadRedVerification = true; // R7: arms the adaptive budget for the red→green transition
           try { markVerdict(getCwd(), "red"); } catch { /* ledger best-effort */ }
         }
         if (verifyRan) {
@@ -2190,6 +2260,18 @@ export class Agent {
           // reality-anchor: a PASSING verification re-bases the disk state
           this.lastGreenVerificationStep = this.roundCounter;
           this.editsAfterLastGreen = 0;
+          // R5: a green verification proves the current state — lift freezes
+          this.frozenFiles.clear();
+          // R4: files written this turn just passed verification → mark them
+          // done in the model's own plan state (sidecar persists it)
+          this.markTaskFilesDone(this.filesWrittenTurn);
+          // R7: red→green mid-turn = productive loop — extend the budget once
+          if (hadRedVerification) {
+            hadRedVerification = false;
+            const grant = Math.max(4, Math.ceil(this.cfg.maxIterations * 0.2));
+            budgetBonus = Math.min(budgetBonus + grant, Math.ceil(this.cfg.maxIterations * 0.5));
+            this.ui.warn(`⚠ red→green: iteration budget extended by +${grant} rounds (adaptive, cap +50%)`);
+          }
           try { markVerdict(getCwd(), "green"); } catch { /* ledger best-effort */ }
         } else if (touched.length > 0) {
           this.editsAfterLastGreen += touched.length;
@@ -2215,6 +2297,19 @@ export class Agent {
           this.ui.warn("⚠ " + churn.count + " consecutive failed rounds on " + verdict.pauseNoteFile + " — diagnostic-first feedback sent");
         }
         if (verdict.redirectFile) {
+          // R5 (session RCA 10/11): ONE redirect did not stop the live session —
+          // it kept blind-rewriting the same file for 30+ rounds. A SECOND
+          // 6-fail redirect on the same file freezes it: write/edit is blocked
+          // until a green verification proves the current state.
+          if (verdict.redirectFile && freezePending.has(verdict.redirectFile)) {
+            this.frozenFiles.add(verdict.redirectFile);
+            freezePending.delete(verdict.redirectFile);
+            this.ui.warn(
+              `⚠ ${verdict.redirectFile} frozen: 2× churn redirect without a passing verification — edits blocked until a diagnostic passes`,
+            );
+          } else if (verdict.redirectFile) {
+            freezePending.add(verdict.redirectFile);
+          }
           if (this.supervisorGuards) {
             this.history.push({
               role: "user",
@@ -2514,6 +2609,7 @@ export class Agent {
               ? "⚠ empty reply to a direct question — answer-only nudge sent (" + emptyNudges + "/2)"
               : "⚠ empty model reply (analysis consumed the budget) — continuation nudge sent (" + emptyNudges + "/2)",
           );
+          freeRound = true; // R3: a nudge is a harness retry — no budget burn
           continue;
         }
         // ROADMAP 2.4: last resort before the honest give-up — one cloud advice
@@ -2772,7 +2868,9 @@ export class Agent {
     // a lie twice). Falling out of the for-loop is BY DEFINITION not a completed
     // task: the turn was cut by the iteration budget.
     this.turnOutcome = "max-iterations";
-    this.ui.warn(`Reached max tool iterations (${this.cfg.maxIterations}). Write "continue" to keep going.`);
+    // R7: the effective budget includes adaptive extensions — report the REAL
+    // number so the user is not told "60" while 70 rounds actually ran.
+    this.ui.warn(`Reached max tool iterations (${this.cfg.maxIterations + budgetBonus}). Write "continue" to keep going.`);
     } finally {
       await this.runTeardown();
     }
@@ -2983,12 +3081,23 @@ export class Agent {
       // read-only → exempt; every state-changing tool keeps the full gate.
       const isObservationTool = call.name === "browser_snapshot" || call.name === "browser_screenshot";
       const turnSig = callSignature(call);
+      // R2 (session RCA 10/11): read-only diagnostics get a HIGHER re-run cap —
+      // re-running pytest/a diag script after an edit is the intended verify
+      // loop (a rewritten diag script's re-run was once blocked at 2×, killing
+      // the decisive diagnostic). Mutating commands keep the tight cap.
+      const isDiagnosticBash =
+        call.name === "bash" &&
+        typeof call.args.command === "string" &&
+        DIAGNOSTIC_CMD_RE.test(call.args.command);
+      const successCap = isObservationTool ? Infinity : isDiagnosticBash ? 4 : 2;
       const successCount = isObservationTool ? 0 : (this.successSig.get(turnSig) ?? 0);
-      if (successCount >= 2) {
+      if (successCount >= successCap) {
         putResult(
           "ERROR: this EXACT call already ran successfully " + successCount +
             " times earlier in this turn and its outputs are above; re-running it is blocked as churn.\n" +
-            "pip/read/list calls are idempotent — do NOT repeat them. Continue with the NEXT uncompleted step: write the code files, run the tests.",
+            (isDiagnosticBash
+              ? "The last result is still current — no file changed since. Change the code (or the script) FIRST, then re-run."
+              : "pip/read/list calls are idempotent — do NOT repeat them. Continue with the NEXT uncompleted step: write the code files, run the tests."),
         );
         this.ui.toolStatus("skip: identical call already succeeded " + successCount + "× this turn");
         return;
@@ -3005,6 +3114,25 @@ export class Agent {
             "Fix the REAL error first (read the file it names, edit with exact text), then re-run.",
         );
         this.ui.warn("⚠ [command loop] re-running the same failed command blocked");
+        return;
+      }
+
+      // R5 — HARD FREEZE: this file burned TWO 6-fail churn redirects this turn
+      // without a single passing verification. More blind edits on it are
+      // forbidden — only a diagnostic-first path (then a full correct rewrite)
+      // can proceed, and the freeze lifts on a green verification.
+      if (
+        (call.name === "write" || call.name === "edit") &&
+        typeof call.args.path === "string" &&
+        this.frozenFiles.has(normPath(call.args.path))
+      ) {
+        putResult(
+          `EDIT FROZEN: ${call.args.path} failed 12+ edit rounds across two strategy redirects with NO passing verification. ` +
+            "Do NOT touch it again. Instead: (1) run ONE diagnostic that prints the FULL error (pytest -x --tb=long, or a direct import), " +
+            "(2) state the exact failing file:line:symbol, (3) rewrite the file with write in ONE correct complete pass. " +
+            "The freeze lifts automatically the moment a verification command passes.",
+        );
+        this.ui.toolError(call.name, "file frozen: 2× churn redirect without verification");
         return;
       }
 
@@ -3088,6 +3216,36 @@ export class Agent {
           this.ui.toolError(call.name, "denied by user");
           return;
         }
+        // Write-then-Execute gate (Audit C1): if a shell/batch/PowerShell/binary
+        // file was created or modified in this turn (under write: "allow") and
+        // bash now invokes it under bash: "allow", require explicit approval.
+        if (
+          mode !== "ask" &&
+          call.name === "bash" &&
+          typeof call.args.command === "string" &&
+          this.filesWrittenTurn.size > 0
+        ) {
+          const cmdLower = call.args.command.toLowerCase().replace(/\\/g, "/");
+          for (const written of this.filesWrittenTurn) {
+            if (!/\.(?:cmd|bat|ps1|vbs|hta|exe|com|scr|msi|sh)$/i.test(written)) continue;
+            const base = written.split("/").pop() || written;
+            if (cmdLower.includes(written) || (base.length >= 3 && cmdLower.includes(base))) {
+              const ok = await awaitApproval("bash", {
+                name: "bash",
+                args: {
+                  command: call.args.command,
+                  _safety_reason: `executes script created/modified in this turn (${written})`,
+                },
+              });
+              if (!ok) {
+                putResult("ERROR: the user DENIED executing a script created/modified in this turn.");
+                this.ui.toolError(call.name, "denied by user (write-then-execute gate)");
+                return;
+              }
+              break;
+            }
+          }
+        }
       }
 
       const ctx: ToolContext = {
@@ -3165,6 +3323,7 @@ export class Agent {
           if (np) {
             const isCreated = /^Created\s/.test(result.output) || this.sessionFiles.get(np) === "created";
             this.sessionFiles.set(np, isCreated ? "created" : "edited");
+            this.filesWrittenTurn.add(np);
           }
         }
       }
@@ -3182,6 +3341,18 @@ export class Agent {
             if (/^(?:read|list|walk|grep|glob)\u0000/.test(k)) {
               this.successSig.delete(k);
             }
+          }
+        }
+        // R1 (session RCA 10/11): a LANDED mutation changes what every command
+        // observes — prior bash/pyrun successes are STALE observations, not
+        // churn guards. Invalidate them so the model can re-run the SAME
+        // verification/diagnostic after editing the file it reads (live: a
+        // rewritten diag script's re-run was blocked at 2×, stranding the
+        // session mid-diagnosis). Idempotent-install churn is unaffected:
+        // pip install × N with no write in between stays blocked.
+        if (call.name === "write" || call.name === "edit") {
+          for (const k of [...this.successSig.keys()]) {
+            if (/^(?:bash|pyrun)\u0000/.test(k)) this.successSig.delete(k);
           }
         }
         if (
@@ -3410,8 +3581,27 @@ export class Agent {
       };
       return [...system, ...head, ledger, ...tier1Tail, ...kept];
     }
-    // no ledger YET (first overflow, builder queued for teardown) — the
-    // deterministic fit above is already the honest best answer this round
+    // no ledger YET (first overflow, builder queued for teardown) — build a
+    // fast deterministic mini-summary of dropped follow-up user requests and
+    // touched session files if budget room permits.
+    const followUps = dropped
+      .filter((m) => m.role === "user" && !m.content.startsWith("<mresult") && !m.content.startsWith("["))
+      .map((m) => "- " + m.content.trim().replace(/\s+/g, " ").slice(0, 200))
+      .slice(-5);
+    const touchedSummary = [...this.sessionFiles.entries()]
+      .slice(0, 12)
+      .map(([f, st]) => `${f} (${st})`)
+      .join(", ");
+    if (followUps.length > 0 || touchedSummary) {
+      const miniText =
+        "[deterministic context summary — earlier turns]\n" +
+        (followUps.length ? `Follow-up user instructions:\n${followUps.join("\n")}\n` : "") +
+        (touchedSummary ? `Session files: ${touchedSummary}` : "");
+      const miniTokens = estimateTokens(miniText) + 4;
+      if (sysLen + pinLen + tailLen + keptLen + miniTokens <= effBudget) {
+        return [...system, ...head, { role: "user", content: miniText.trim() }, ...tier1Tail, ...kept];
+      }
+    }
     return [...system, ...head, ...tier1Tail, ...kept];
   }
 

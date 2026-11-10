@@ -1,5 +1,6 @@
 import type { AgentUi, ParsedToolCall } from "../agent/agent";
 import { diffForEdit, diffForWrite, type DiffRow } from "../diff";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { getCwd } from "../runtime";
@@ -125,7 +126,7 @@ export class ServerUi implements AgentUi {
       this.pendingApproval = null;
       stale(false);
     }
-    const id = `a${++this.toolCounter}`;
+    const id = `a${++this.toolCounter}_${crypto.randomBytes(6).toString("hex")}`;
     const summary = ServerUi.approvalSummary(call);
     this.emit({
       type: "approval-request",

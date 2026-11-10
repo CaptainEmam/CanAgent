@@ -374,6 +374,15 @@ html, body, #app { direction: ltr; }
   font-family: var(--font-mono); font-size: 0.9em; background: var(--code-bg);
   border: 1px solid var(--border); border-radius: var(--r-sm); padding: 1px 5px;
 }
+/* OPTION A (2026-11-10) — narration lines glue INTO the tool timeline:
+   each "جاري…" line renders as the compact prefix of the tool row it
+   announces (Thought → جاري… → Write read as ONE sequential step) instead
+   of a floating bold prose bubble between groups. */
+.msg.narration.tg-narr {
+  font-size: 13.5px; font-weight: 500; color: var(--text-dim);
+  line-height: 1.55; padding: 1px 8px;
+}
+.msg.narration.tg-narr code { padding: 0 4px; }
 .msg.dim, .dim { align-self: center; color: var(--text-faint); font-size: var(--fs-sm); }
 
 /* ─── Pending dock (UX redesign): queued notes live in a compact stack docked

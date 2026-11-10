@@ -79,5 +79,13 @@ assert(v('rm -rf node_modules/../../outside') === "ask", "ask: cache path traver
 assert(v('rm -rf node_modules/../src') === "deny", "deny: cache path traversal back into workspace src");
 assert(v('rm -rf __pycache__ src') === "deny", "deny: cache target piggybacked with non-cache workspace target");
 
+/* ── AUDIT REMEDIATION (2026-11-08): pwsh -enc, certutil -decode, rmdir -r, git -c reset, canagent.config.json, TEMP script exec ── */
+assert(v('pwsh -NoProfile -enc AAAAEHija=') === "deny", "deny: pwsh with preceding flags and -enc");
+assert(v('certutil -decode f.b64 f.ps1') === "deny", "deny: certutil -decode payload staging");
+assert(v('rmdir -r src') === "deny", "deny: POSIX-style rmdir -r on workspace dir");
+assert(v('git -c core.autocrlf=false reset --hard HEAD') === "ask", "ask: git -c key=val reset --hard");
+assert(v('type canagent.config.json') === "deny", "deny: reading canagent.config.json via shell");
+assert(v('powershell -File %TEMP%\\drop.ps1') === "ask", "ask: executing script inside %TEMP%");
+
 console.log(`\nBASHGUARD TESTS: ${pass} PASS / ${fail} FAIL`);
 process.exit(fail ? 1 : 0);

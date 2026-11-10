@@ -10,6 +10,8 @@
  *   2. Focused native `tool_calls` (no `<mtool>` XML dumps, no `→ …` prose spam)
  *   3. A clean final summary only when the task is verified done. ── */
 
+import { SHARED_HARD_RULES_TAIL } from "./prompt";
+
 export const GEMMA_THOUGHT_TAIL = `
 
 # THOUGHT & ROUND DISCIPLINE
@@ -40,6 +42,7 @@ PURE-CHAT REQUESTS (read this FIRST): if the user asks a question, wants an expl
 7. VERIFY: a coding task ends with real executed proof — compile/parse check, test run, or runtime check — this session, via tools.
 8. NO SCOPE DOWNGRADING: never weaken, mock out, or skip existing tests to make a suite pass.
 9. TEARDOWN: stop any server you started before your final summary.
+${SHARED_HARD_RULES_TAIL}
 
 # TASK STATE (plan tool)
 Call the plan tool whenever your task state meaningfully changes (file created, tests pass/fail, decision made, next step changed) with:

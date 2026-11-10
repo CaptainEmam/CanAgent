@@ -166,8 +166,20 @@ src/
 ├── types.ts                ← عقود الأدوات
 ├── agent/
 │   ├── prompt.ts           ← System Prompt قوي (قواعد + بروتوكول الأدوات)
-│   └── agent.ts            ← Agent Loop + تقليم السياق + معالجة الأخطاء
-├── tools/index.ts          ← 8 أدوات: read, write, edit, bash, glob, grep, list, walk
+│   ├── native_prompt.ts    ← Native Tool-Calling Prompt
+│   ├── gemma_prompt.ts     ← Gemma 4 Prompt + بروتوكول <mtool>
+│   ├── guards.ts           ← حواجز الحماية (Loops, Churn, Failure Streaks)
+│   ├── subagent.ts         ← وكيل البحث الفرعي (Explore Subagent)
+│   ├── ledger.ts           ← سجل تغييرات الجلسة (Ledger)
+│   └── agent.ts            ← Agent Loop + ضغط السياق الذكي + معالجة الأخطاء
+├── tools/
+│   ├── index.ts            ← 14+ أداة: read, write, edit, bash, pyrun, glob, grep, list, walk, plan, explore, remember, webfetch + workflow
+│   ├── bashguard.ts        ← مصنف الأمان لأوامر الصدفة (Allow / Ask / Deny)
+│   ├── browser.ts          ← أتمتة المتصفح عبر CDP
+│   └── computer.ts         ← التحكم بسطح المكتب (Computer Use)
+├── plugins/                ← محرك الإضافات (MCP stdio/HTTP) والمهارات (Skills)
+├── workflow/               ← محرك مسارات العمل القابلة للاستئناف (Typed Workflows)
+├── server/                 ← سيرفر الواجهة الرسومية + الجلسات + التلمترية + اللقطات
 ├── providers/openai.ts     ← عميل OpenAI-compatible + streaming SSE + fallback
 └── ui/
     ├── tui.ts              ← واجهة readline: live stream, موافقات, أوامر

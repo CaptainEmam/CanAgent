@@ -53,16 +53,33 @@ export function shouldRecord(ev: { type?: unknown }): boolean {
   return typeof ev?.type === "string" && !SKIP_TYPES.has(ev.type as string);
 }
 
+// Pure: redact common API key / token patterns and truncate bulky payloads (tool-start args) for the log.
+export function redactSecrets(s: string): string {
+  if (!s) return s;
+  return s
+    .replace(/\b(sk-[a-zA-Z0-9_-]{16,}|nvapi-[a-zA-Z0-9_-]{16,}|ghp_[a-zA-Z0-9]{20,}|AIza[0-9A-Za-z_-]{30,})\b/g, "[REDACTED]")
+    .replace(/\b(Bearer\s+)[A-Za-z0-9._~+/=-]{16,}/gi, "$1[REDACTED]")
+    .replace(/(["']?(?:api[_-]?key|secret|password|access[_-]?token|auth[_-]?token)["']?\s*[:=]\s*["'])([^"'\r\n]{6,})(["'])/gi, "$1[REDACTED]$3");
+}
+
 // Pure: truncate bulky payloads (tool-start args) for the log.
 export function sanitizeEvent(ev: Record<string, unknown>): Record<string, unknown> {
   if (ev.type !== "tool-start" || ev.args === undefined) return ev;
-  let args: string;
+  let raw: string;
   try {
-    args = JSON.stringify(ev.args) ?? "";
+    raw = JSON.stringify(ev.args) ?? "";
   } catch {
-    args = String(ev.args);
+    raw = String(ev.args);
   }
-  if (args.length <= ARGS_MAX) return ev;
+  const args = redactSecrets(raw);
+  if (args.length <= ARGS_MAX) {
+    if (args === raw) return ev;
+    try {
+      return { ...ev, args: JSON.parse(args) };
+    } catch {
+      return { ...ev, args };
+    }
+  }
   return { ...ev, args: args.slice(0, ARGS_MAX), argsTruncated: true };
 }
 

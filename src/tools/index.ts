@@ -28,7 +28,30 @@ function str(args: Record<string, unknown>, key: string, required = true): strin
   return (v as string) ?? "";
 }
 
-/** Resolve a user-supplied path; forbid escaping the project root. */
+const PROTECTED_CONFIG = /(?:^|[\\/])canagent\.config\.json$/i;
+
+/** Walk up to the nearest existing ancestor and return its realpath + remaining tail. */
+function resolveRealPathSync(target: string): string {
+  const tail: string[] = [];
+  let cur = target;
+  while (true) {
+    try {
+      const real = fs.realpathSync(cur);
+      return tail.length ? path.join(real, ...tail.reverse()) : real;
+    } catch (e) {
+      const code = (e as NodeJS.ErrnoException)?.code;
+      if (code && code !== "ENOENT" && code !== "ENOTDIR") {
+        throw new ToolError(`Access denied: cannot verify real path for "${target}" (${code}).`);
+      }
+      const parent = path.dirname(cur);
+      if (parent === cur) return target;
+      tail.push(path.basename(cur));
+      cur = parent;
+    }
+  }
+}
+
+/** Resolve a user-supplied path; forbid escaping the project root (both textual and via symlink/junction). */
 function resolveInCwd(ctx: ToolContext, p: string): string {
   if (!p || path.isAbsolute(p) === false && p.trim() === "") {
     throw new ToolError("Path cannot be empty");
@@ -39,6 +62,16 @@ function resolveInCwd(ctx: ToolContext, p: string): string {
   if (rel.startsWith("..") || path.isAbsolute(rel)) {
     throw new ToolError(
       `Access denied: path is outside the project root.\n  project root: ${rootAbs}\n  requested:    ${abs}`,
+    );
+  }
+  // Enforce realpath containment for reads and writes alike (blocks junctions/symlinks pointing outside cwd)
+  let rootReal = rootAbs;
+  try { rootReal = fs.realpathSync(rootAbs); } catch { /* fallback to rootAbs */ }
+  const targetReal = resolveRealPathSync(abs);
+  const realRel = path.relative(rootReal, targetReal);
+  if (realRel.startsWith("..") || path.isAbsolute(realRel)) {
+    throw new ToolError(
+      `Access denied: "${p}" resolves through a symlink/junction to ${targetReal} — outside the project root.`,
     );
   }
   return abs;
@@ -57,10 +90,9 @@ const PROTECTED_STATE = /(^|[\\/])\.(canagent|sessions|git)([\\/]|$)/i;
 
 async function resolveMutableInCwd(ctx: ToolContext, p: string): Promise<string> {
   const abs = resolveInCwd(ctx, p);
-  if (PROTECTED_STATE.test(abs)) {
+  if (PROTECTED_STATE.test(abs) || PROTECTED_CONFIG.test(abs)) {
     throw new ToolError(
-      `Access denied: "${p}" targets the agent's own state (.canagent / .sessions / .git). ` +
-        `That state holds your undo history and session audit trail — it is never model-mutable.`,
+      `Access denied: "${p}" targets protected agent configuration/state (.canagent / .sessions / .git / canagent.config.json) — it is never model-mutable.`,
     );
   }
   // symlink/junction escape: resolve what ALREADY EXISTS (the file itself may
@@ -466,7 +498,10 @@ const readTool: Tool = {
       const entries = await fsp.readdir(abs);
       return { output: `Directory ${p} contains:\n` + entries.map((e) => `  - ${e}`).join("\n") };
     }
-    const content = await fsp.readFile(abs, "utf8");
+    let content = await fsp.readFile(abs, "utf8");
+    if (PROTECTED_CONFIG.test(abs)) {
+      content = content.replace(/("apiKey"\s*:\s*")([^"\r\n]+)(")/gi, "$1[REDACTED]$3");
+    }
     return fmtRange(content, args.offset, args.limit);
   },
 };
@@ -1378,9 +1413,11 @@ const grepTool: Tool = {
     for (const f of files) {
       const rel = path.relative(ctx.cwd, f).replace(/\\/g, "/");
       if (incRe && !incRe.test(rel) && !incRe.test(path.basename(f))) continue;
-      if (isProbablyBinary(f)) { skipped++; continue; }
+      if (isProbablyBinary(f) || PROTECTED_CONFIG.test(f)) { skipped++; continue; }
       let text: string;
       try {
+        const st = await fsp.stat(f);
+        if (st.size > 2 * 1024 * 1024) { skipped++; continue; }
         text = await fsp.readFile(f, "utf8");
       } catch { continue; }
       const lines = text.split("\n");
@@ -1471,6 +1508,11 @@ function globToRegExp(glob: string, simple = false): RegExp {
   return new RegExp(`^${g}$`, "i");
 }
 
+const WALK_SKIP_DIRS = new Set([
+  "node_modules", ".git", "dist", "build", "out", ".next",
+  "target", "__pycache__", ".venv", ".canagent", ".sessions",
+]);
+
 async function walk(dir: string, root: string, re: RegExp, out: string[], depth: number): Promise<void> {
   if (depth > 12 || out.length > 2000) return;
   let entries: fs.Dirent[];
@@ -1478,7 +1520,7 @@ async function walk(dir: string, root: string, re: RegExp, out: string[], depth:
     entries = await fsp.readdir(dir, { withFileTypes: true });
   } catch { return; }
   for (const e of entries) {
-    if (e.name === "node_modules" || e.name === ".git" || e.name === "dist") continue;
+    if (WALK_SKIP_DIRS.has(e.name)) continue;
     const full = path.join(dir, e.name);
     const rel = path.relative(root, full).replace(/\\/g, "/");
     if (e.isDirectory()) await walk(full, root, re, out, depth + 1);

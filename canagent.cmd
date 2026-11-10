@@ -74,7 +74,7 @@ goto :eof
 :tui
 if not exist "%ROOT%dist\main.js" (
   echo Building...
-  node "%ROOT%node_modules\typescript\bin\tsc" || goto :eof
+  call :build || goto :eof
 )
 node "%ROOT%dist\main.js" %*
 goto :eof

@@ -23,6 +23,13 @@ export interface SkillEntry {
   file: string;
   /** Where it came from — plugin name or "local". */
   source: string;
+  /** Cached `<!-- Trigger: … -->` comment from the first 2KB of SKILL.md. */
+  trigger?: string;
+}
+
+function extractTrigger(text: string): string {
+  const m = /<!--\s*Trigger[:\s]([\s\S]*?)-->/i.exec(text.slice(0, 2000));
+  return m ? m[1] : "";
 }
 
 // the full store carries ~50 skills — the discovery line lists them all
@@ -101,13 +108,15 @@ export function discoverSkills(
     for (const dir of plugin.skillDirs) {
       const file = path.join(dir, "SKILL.md");
       try {
-        const { name, description } = parseFrontmatter(fs.readFileSync(file, "utf8"));
+        const raw = fs.readFileSync(file, "utf8");
+        const { name, description } = parseFrontmatter(raw);
         push({
           name: name ?? path.basename(dir),
           description: (description ?? "").slice(0, DESC_CAP),
           dir,
           file,
           source: plugin.name,
+          trigger: extractTrigger(raw),
         });
       } catch { /* unreadable skill — skip silently */ }
     }
@@ -129,6 +138,7 @@ export function discoverSkills(
           dir: path.join(workspaceSkillsDir, e.name),
           file,
           source: "workspace",
+          trigger: extractTrigger(body),
         });
       }
     } catch { /* no workspace skills dir — fine */ }
@@ -148,6 +158,7 @@ export function discoverSkills(
         dir: path.join(localSkillsDir, e.name),
         file,
         source: "local",
+        trigger: extractTrigger(body),
       });
     }
   } catch { /* no local skills dir — fine */ }
@@ -218,12 +229,13 @@ export class SkillRegistry {
     };
     let best: { entry: SkillEntry; score: number } | null = null;
     for (const entry of this.entries) {
-      let trigger = "";
-      try {
-        const head = fs.readFileSync(entry.file, "utf8").slice(0, 2000);
-        const m = /<!--\s*Trigger[:\s]([\s\S]*?)-->/i.exec(head);
-        if (m) trigger = m[1];
-      } catch { continue; }
+      let trigger = entry.trigger;
+      if (trigger === undefined) {
+        try {
+          trigger = extractTrigger(fs.readFileSync(entry.file, "utf8"));
+          entry.trigger = trigger;
+        } catch { continue; }
+      }
       if (!trigger) continue;
       let score = 0;
       for (const t of tokens(trigger)) {

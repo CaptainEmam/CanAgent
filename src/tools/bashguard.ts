@@ -49,10 +49,10 @@ const DENY_PATTERNS: Array<[RegExp, string]> = [
     "pipes a downloaded payload straight into an interpreter"],
   [/\bmshta\b[\s\S]{0,80}https?:/i,
     "executes a remote HTA payload"],
-  [/\bpowershell(?:\.exe)?\s+(?:-enc|-ec|-encodedcommand)\b/i,
+  [/\b(?:powershell|pwsh)(?:\.exe)?\b[^&|;]*?\s[-/](?:enc|ec|e|encodedcommand)\b/i,
     "hides its intent in an encoded PowerShell command"],
-  [/\bcertutil\b[\s\S]{0,80}-urlcache/i,
-    "downloads a payload via certutil"],
+  [/\bcertutil(?:\.exe)?\b[\s\S]{0,120}[-/](?:urlcache|decode|decodehex)\b/i,
+    "downloads or decodes a payload via certutil"],
   // accounts / services / scheduled tasks (machine state)
   [/\bnet\s+(?:user|localgroup)\b[^&|;]*\/(?:add|delete)\b|\bsc\s+(?:config|delete|create)\b|\bschtasks\s+\/(?:create|delete|change)\b|\bnew-service\b|\bremove-service\b|\bset-service\b|\bwmic\s+\w+\s+call\s+/i,
     "manipulates machine accounts, services or scheduled tasks"],
@@ -67,7 +67,7 @@ const ASK_PATTERNS: Array<[RegExp, string]> = [
     "writes to the user registry hive (HKCU)"],
   [/\b(?:taskkill|tskill|stop-process)\b/i,
     "force-kills processes"],
-  [/\bgit\s+(?:-[^\s]+\s+(?:(?!(?:reset|clean|push|checkout|restore|filter-branch|reflog|gc)\b)[^\s&|;]+\s+)?)*(?:reset\s+--hard|clean\b|push\b[\s\S]{0,40}(?:--force|-f)\b|checkout\s+--\s|restore\s+(?:--staged\s+)?\.|filter-branch|reflog\s+expire|gc\s+--prune=now)/i,
+  [/\bgit\s+(?:(?!(?:reset|clean|push|checkout|restore|filter-branch|reflog|gc)\b)[^\s&|;]+\s+)*(?:reset\s+--hard|clean\b|push\b[\s\S]{0,40}(?:--force|-f)\b|checkout\s+--\s|restore\s+(?:--staged\s+)?\.|filter-branch|reflog\s+expire|gc\s+--prune=now)/i,
     "runs a destructive git command (may discard history or overwrite work)"],
   [/\bnpm\s+(?:i|install)\s+(?:-g|--global)\b|\bpip\s+install\s+--user\b|\bpipx\s+install\b/i,
     "installs a package globally outside the project"],
@@ -86,7 +86,7 @@ const ASK_PATTERNS: Array<[RegExp, string]> = [
  * Cache/temp cleanup stays allowed; the workspace itself is protected by
  * the "fix forward" law; anything outside escalates to ask. */
 const RECURSIVE_DELETE =
-  /\b(?:rm\s+(?:-[a-eg-uw-zA-EG-UW-Z]*r[a-zA-Z]*|--recursive)\s|rmdir\s+\/s|rd\s+\/s|del\s[^&|;]*\/s\b|erase\s[^&|;]*\/s\b|remove-item\s+[^&;|]*-recurse)|shutil\.rmtree\s*\(|fs\.rm(?:dir)?Sync\s*\(/i;
+  /\b(?:rm\s+(?:-[a-eg-uw-zA-EG-UW-Z]*r[a-zA-Z]*|--recursive)\s|rmdir\s+(?:-[a-zA-Z]*r[a-zA-Z]*\s|[^&|;]*\/s\b)|rd\s+(?:-[a-zA-Z]*r[a-zA-Z]*\s|[^&|;]*\/s\b)|del\s[^&|;]*\/s\b|erase\s[^&|;]*\/s\b|remove-item\s+[^&;|]*-recurse)|shutil\.rmtree\s*\(|fs\.rm(?:dir)?Sync\s*\(/i;
 const CACHE_SEGMENT_RE =
   /^(?:__pycache__|\.pytest_cache|\.mypy_cache|\.ruff_cache|\.cache|node_modules|.*\.egg-info|\.venv|dist|temp|\.tmp|coverage|\.nyc_output|\.next|build)$/i;
 
@@ -151,12 +151,31 @@ function outsidePaths(cmd: string, cwd: string): string[] {
   return out;
 }
 
+const PROTECTED_CONFIG_FILE = /(?:^|[\s"'\\/])canagent\.config\.json(?:[\s"']|$)/i;
+const TEMP_SCRIPT_EXEC_RE =
+  /(?:%(?:temp|tmp)%|\\AppData\\Local\\Temp|\\Temp|\/tmp)[\\/][^\s"'&|;]*\.(?:ps1|cmd|bat|vbs|hta|exe|com|scr|msi)\b/i;
+
 /** Classify one bash command BEFORE execution. */
 export function classifyBashCommand(command: string, cwd: string): BashVerdict {
   if (!command || !command.trim()) return { verdict: "allow", reason: "" };
 
+  // protect canagent.config.json (holds API keys & security permissions) from shell reads/writes
+  if (PROTECTED_CONFIG_FILE.test(command)) {
+    return {
+      verdict: "deny",
+      reason: "refused by safety policy — canagent.config.json holds credentials and permission settings and cannot be accessed via shell commands.",
+    };
+  }
+
   for (const [re, why] of DENY_PATTERNS) {
     if (re.test(command)) return { verdict: "deny", reason: `refused by safety policy — the command ${why}.` };
+  }
+
+  if (TEMP_SCRIPT_EXEC_RE.test(command)) {
+    return {
+      verdict: "ask",
+      reason: "stages or executes a script/binary inside the system Temp folder — approve only if you recognize it",
+    };
   }
 
   // protect the agent's own undo/session state from bash writes/deletes

@@ -4,8 +4,10 @@
  */
 const { app, BrowserWindow, shell, dialog, ipcMain, session, Menu } = require("electron");
 const { spawn } = require("node:child_process");
+const crypto = require("node:crypto");
 const path = require("node:path");
 const fs = require("node:fs");
+const SERVER_TOKEN = crypto.randomBytes(24).toString("hex");
 
 // The agent UI streams SSE to its own local server — a system proxy must
 // NEVER intercept that traffic (proxies kill long-lived SSE connections
@@ -111,7 +113,7 @@ function startServer() {
   return new Promise((resolve, reject) => {
     serverChild = spawn(NODE_EXE, [SERVER_JS, "--port", String(chosenPort)], {
       cwd: path.join(__dirname, ".."),
-      env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" },
+      env: { ...process.env, ELECTRON_RUN_AS_NODE: "1", CANAGENT_SERVER_TOKEN: SERVER_TOKEN },
       stdio: ["ignore", "pipe", "pipe"],
       windowsHide: true,
     });
