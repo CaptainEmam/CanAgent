@@ -13,6 +13,7 @@ import { OpenAIProvider, type ChatMessage } from "../providers/openai";
 import { isGemmaModel } from "../gemma";
 import { TOOLS } from "../tools";
 import { extractToolCalls } from "./toolparse";
+import { resolveExplorer } from "./roles";
 import type { Config } from "../config";
 import type { ToolContext } from "../types";
 
@@ -69,8 +70,15 @@ const SYSTEM_PROMPT =
 
 export function createSubagent(opts: SubagentOpts): { run(): Promise<SubagentResult>; provider: OpenAIProvider } {
   const maxRounds = opts.maxRounds ?? MAX_ROUNDS;
-  const harmonyModel = /\b(gpt-oss|harmony)\b/i.test(opts.cfg.model);
-  const gemmaModel = isGemmaModel(opts.cfg.model);
+  // Phase 3: the explorer role rides its own endpoint when roles.explorer is
+  // configured — otherwise the main config, byte-identical to the old path.
+  // The wire-protocol law applies to the RESOLVED model: the explorer's own
+  // family decides native/text mode (a qwen explorer on a gpt-oss main loop
+  // must run text, and vice versa).
+  const ep = resolveExplorer(opts.cfg);
+  const subCfg: Config = { ...opts.cfg, baseURL: ep.baseURL, apiKey: ep.apiKey, model: ep.model };
+  const harmonyModel = /\b(gpt-oss|harmony)\b/i.test(subCfg.model);
+  const gemmaModel = isGemmaModel(subCfg.model);
   const native = harmonyModel || gemmaModel ? opts.cfg.nativeTools !== false : opts.cfg.nativeTools === true;
   const messages: ChatMessage[] = [
     { role: "system", content: SYSTEM_PROMPT },
@@ -94,7 +102,9 @@ export function createSubagent(opts: SubagentOpts): { run(): Promise<SubagentRes
   const api = {
     // Swappable for tests (loop.test.cjs pattern): run() reads THIS property
     // each round, so `sub.provider = mock` takes effect immediately.
-    provider: new OpenAIProvider(opts.cfg) as OpenAIProvider,
+    // Phase 3: built on the explorer-resolved config (main config when the
+    // role is absent — identical object semantics to the old constructor call).
+    provider: new OpenAIProvider(subCfg) as OpenAIProvider,
     async run(): Promise<SubagentResult> {
       let rounds = 0;
       let lastContent = "";

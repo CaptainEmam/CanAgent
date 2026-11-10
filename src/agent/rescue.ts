@@ -9,6 +9,7 @@
 
 import { OpenAIProvider } from "../providers/openai";
 import type { Config } from "../config";
+import { rescueGateOpen, resolveAdvisor } from "./roles";
 
 export interface FallbackConfig {
   enabled?: boolean;
@@ -30,10 +31,11 @@ const ERROR_CAP = 300;
 const ADVICE_CAP = 800;
 
 /** Off unless EVERY field is present and enabled is explicitly true — the
- *  product is local-first; the cloud is an explicit opt-in. */
+ *  product is local-first; the cloud is an explicit opt-in. Phase 3: a
+ *  fully-specified roles.advisor is an equivalent opt-in gate (see
+ *  roles.rescueGateOpen — fallback-enabled-complete OR advisor-complete). */
 export function rescueEnabled(cfg: Config): boolean {
-  const f = cfg.fallback;
-  return !!f && f.enabled === true && !!f.baseURL && !!f.apiKey && !!f.model;
+  return rescueGateOpen(cfg);
 }
 
 /** Pure: the compact prompt sent to the cloud model. Everything capped. */
@@ -73,12 +75,14 @@ export function createRescuer(cfg: Config): Rescuer & { provider?: OpenAIProvide
     provider: null as OpenAIProvider | null,
     async rescue(payload: RescuePayload, signal?: AbortSignal): Promise<string | null> {
       try {
-        const fb = cfg.fallback ?? {};
+        // Phase 3: roles.advisor wins field-by-field over the legacy fallback
+        // block (resolveAdvisor falls through to main config when both absent)
+        const ep = resolveAdvisor(cfg);
         const cloudCfg: Config = {
           ...cfg,
-          baseURL: fb.baseURL ?? cfg.baseURL,
-          apiKey: fb.apiKey ?? cfg.apiKey,
-          model: fb.model ?? cfg.model,
+          baseURL: ep.baseURL,
+          apiKey: ep.apiKey,
+          model: ep.model,
           // a rescue is one short call — never inherit the 5-minute local timeout
           requestTimeoutMs: 45_000,
           retryAttempts: 1,

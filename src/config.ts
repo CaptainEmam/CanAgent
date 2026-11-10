@@ -97,6 +97,26 @@ export interface BrowserConfig {
   cdpEndpoint?: string;
 }
 
+/** Phase 3 — ROLE ROUTING (refactor plan, session RCA 10/11): a dedicated
+ *  endpoint/model for a SUPPORTING role. Absent → that role uses the main
+ *  model exactly as before. The main coding loop is NEVER routed — only the
+ *  seams that already talk to a second endpoint (rescue advice, the
+ *  read-only exploration subagent). The wire-protocol law still applies:
+ *  each role's model family decides its own native/text mode. */
+export interface RoleRef {
+  baseURL?: string;
+  apiKey?: string;
+  model?: string;
+}
+
+export interface RolesConfig {
+  /** dead-round rescue/advice calls (agent/rescue.ts). When fully specified
+   *  it is its own opt-in gate — no `fallback` block required. */
+  advisor?: RoleRef;
+  /** read-only exploration subagent (agent/subagent.ts). */
+  explorer?: RoleRef;
+}
+
 export interface Config {
   /** Wire protocol — see AgentConfig.nativeTools. DEFAULT = text protocol. */
   nativeTools?: boolean;
@@ -125,6 +145,9 @@ export interface Config {
   /** ROADMAP 2.4 — opt-in cloud rescue for dead rounds (advice-mode). OFF by
    *  default; every field required before it ever fires. Local-first product. */
   fallback?: { enabled?: boolean; baseURL?: string; apiKey?: string; model?: string };
+  /** Phase 3 — role routing (see RolesConfig). Absent → every supporting
+   *  role rides the main model. Deep-merged like fallback. */
+  roles?: RolesConfig;
   /** External plugins + skills (see PluginsConfig). Deep-merged like fallback. */
   plugins?: PluginsConfig;
   /** ROADMAP 2.2 — record every chat turn (tools/warns/outcome/usage) as an
@@ -231,6 +254,12 @@ export function loadConfig(): Config {
     permissions: { ...DEFAULTS.permissions, ...(raw.permissions ?? {}) },
     // deep-merge the nested opt-in fallback so a partial user object survives
     fallback: { ...(raw.fallback ?? {}) },
+    // Phase 3 — role routing deep-merge (same survival semantics)
+    roles: {
+      ...(raw.roles ?? {}),
+      ...(raw.roles?.advisor ? { advisor: { ...(raw.roles.advisor) } } : {}),
+      ...(raw.roles?.explorer ? { explorer: { ...(raw.roles.explorer) } } : {}),
+    },
     // REASONING CONTROLLER — deep-merged like fallback
     reasoning: { ...(DEFAULTS.reasoning ?? {}), ...(raw.reasoning ?? {}) },
     // deep-merge the plugin/skill config the same way
