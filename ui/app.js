@@ -262,6 +262,12 @@ let assistantBuf = null;   // streaming assistant <div>
 let lastFlushedNarration = null; // A0-fix: the narration bubble flushed at tool-start this round
 let toolCounter = 0;
 
+/* Activity persistence constants live HERE (top scope): init() runs early
+   and restoreActivity() reads them — a const below the boot call would be
+   TDZ-dead at that moment. */
+const ACTIVITY_STORE_KEY = "canagent.activity.v1";
+const ACTIVITY_KEEP = 100;
+
 /* ─── boot ─────────────────────────────────────────────────── */
 init();
 
@@ -273,6 +279,7 @@ async function init() {
     window.__initDone = true;
     console.log("[canagent] init: UI bound");
     clearActivity();
+    restoreActivity(); // Phase: activity survives restarts (localStorage, last 100 cards)
     void refreshFiles(); // panel refresh must never depend on the restore chain
     await refreshState();
     await loadHistory();
@@ -3521,18 +3528,9 @@ function actIcon(kind, msg) {
 }
 
 let lastActEl = null, lastActCount = 0;
-function addActivity(kind, msg) {
-  const list = actListEl();
-  if (!list) return;
-  const empty = list.querySelector(".panel-empty");
-  if (empty) empty.remove();
-  // merge into the previous entry when kind+text are identical
-  if (lastActEl && document.body.contains(lastActEl) && lastActEl.dataset.kind === kind && lastActEl.dataset.msg === msg) {
-    lastActCount++;
-    const bump = lastActEl.querySelector(".a-bump");
-    if (bump) bump.textContent = " ×" + lastActCount;
-    return;
-  }
+
+/** Shared card builder (addActivity + restore). count>1 renders the ×N bump. */
+function buildActCard(kind, msg, timeText, count) {
   const el = document.createElement("div");
   el.className = "act " + (kind || "info");
   el.dataset.kind = kind || "info";
@@ -3542,7 +3540,7 @@ function addActivity(kind, msg) {
   head.className = "a-head";
   const t = document.createElement("span");
   t.className = "a-time mono";
-  t.textContent = fmtClock(new Date());
+  t.textContent = timeText || fmtClock(new Date());
   head.append(t);
 
   const ico = actIcon(kind, msg);
@@ -3558,6 +3556,7 @@ function addActivity(kind, msg) {
   sum.textContent = msg.replace(/^▶\s*/, "");
   const bump = document.createElement("span");
   bump.className = "a-bump mono";
+  if (count > 1) bump.textContent = " ×" + count;
   const chev = document.createElement("span");
   chev.className = "a-chev";
   chev.textContent = "▸";
@@ -3569,10 +3568,71 @@ function addActivity(kind, msg) {
 
   el.append(head, body);
   el.addEventListener("click", () => el.classList.toggle("open"));
+  return el;
+}
+
+/* ── Activity persistence (localStorage): the last ACTIVITY_KEEP cards
+      survive an app restart and are restored at boot (collapsed, newest on
+      top, original clock times, ×N bumps intact). The Clear button wipes
+      both the DOM and the store. try/catch everywhere: an unavailable store
+      (quota / private mode) degrades gracefully to the ephemeral behavior. */
+function loadActivityStore() {
+  try {
+    const arr = JSON.parse(localStorage.getItem(ACTIVITY_STORE_KEY) || "[]");
+    return Array.isArray(arr) ? arr.slice(0, ACTIVITY_KEEP) : [];
+  } catch { return []; }
+}
+
+function saveActivityStore() {
+  try {
+    const list = actListEl();
+    if (!list) return;
+    const items = [...list.querySelectorAll(".act")].slice(0, ACTIVITY_KEEP).map((el) => ({
+      kind: el.dataset.kind || "info",
+      msg: el.dataset.msg || "",
+      time: el.querySelector(".a-time")?.textContent || "",
+      count: parseInt((el.querySelector(".a-bump")?.textContent || "").replace(/[^\d]/g, ""), 10) || 1,
+    }));
+    localStorage.setItem(ACTIVITY_STORE_KEY, JSON.stringify(items));
+  } catch { /* storage unavailable — stay ephemeral */ }
+}
+
+function restoreActivity() {
+  const items = loadActivityStore();
+  const list = actListEl();
+  if (!list || !items.length) return;
+  const empty = list.querySelector(".panel-empty");
+  if (empty) empty.remove();
+  for (const it of items) {
+    if (!it || typeof it.msg !== "string") continue;
+    list.append(buildActCard(it.kind, it.msg, it.time, it.count || 1));
+  }
+  while (list.children.length > ACTIVITY_KEEP) list.lastChild.remove();
+  // continue the repeat-merge chain across restarts
+  lastActEl = list.firstElementChild;
+  const m = /×(\d+)/.exec(lastActEl?.querySelector(".a-bump")?.textContent || "");
+  lastActCount = m ? Number(m[1]) : 1;
+}
+
+function addActivity(kind, msg) {
+  const list = actListEl();
+  if (!list) return;
+  const empty = list.querySelector(".panel-empty");
+  if (empty) empty.remove();
+  // merge into the previous entry when kind+text are identical
+  if (lastActEl && document.body.contains(lastActEl) && lastActEl.dataset.kind === kind && lastActEl.dataset.msg === msg) {
+    lastActCount++;
+    const bump = lastActEl.querySelector(".a-bump");
+    if (bump) bump.textContent = " ×" + lastActCount;
+    saveActivityStore();
+    return;
+  }
+  const el = buildActCard(kind, msg, null, 1);
   list.prepend(el);
   while (list.children.length > 200) list.lastChild.remove();
   lastActEl = el;
   lastActCount = 1;
+  saveActivityStore();
 }
 
 /* ── Live files: appear the moment a write/edit starts, reconciled by the
@@ -3677,6 +3737,12 @@ function setFilesPolling(on) {
 function clearActivity() {
   const list = actListEl();
   if (list) list.innerHTML = `<div class="panel-empty">${esc(I18N[S.lang].activityEmpty)}</div>`;
+  // the Clear button means it: wipe the persisted feed too (manual clear is
+  // NOT re-persisted by the next addActivity — the store stays empty until
+  // new activity arrives)
+  try { localStorage.removeItem(ACTIVITY_STORE_KEY); } catch { /* no store */ }
+  lastActEl = null;
+  lastActCount = 0;
 }
 /**
  * Finalize the streaming assistant element.
