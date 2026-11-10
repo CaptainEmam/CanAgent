@@ -18,12 +18,10 @@ import { estimateMessagesTokens, estimateTokens } from "../tokens";
 import { createSubagent } from "./subagent";
 import { createRescuer, rescueEnabled, type RescuePayload, type Rescuer } from "./rescue";
 import { buildRoundBase, compressToolMsg, sanitizeToolPairs, estimateRoundTokens } from "./round-context";
+import { RoundGuards } from "./round-guards";
 import {
   CommandLoopGuard,
   HangGuard,
-  RoundFailureGuard,
-  ChurnBreaker,
-  DupStreakGuard,
   MalformedGuard,
   RefusalChallengeGuard,
   AdvisoryGuard,
@@ -840,10 +838,15 @@ export class Agent {
    *  then hopping to duplicate files — the task was done after 2 rounds). */
   private verifiedFiles = new Set<string>();
   private filesWrittenTurn = new Set<string>();
-  /** R5 (session RCA 10/11): files that hit the 6-fail churn redirect TWICE in
-   *  one turn without a passing verification — write/edit on them is hard-
-   *  blocked until a green verification lifts the freeze. */
-  private frozenFiles = new Set<string>();
+  /** Phase 1c: the round-scoped guard state (failure streak, dup streak,
+   *  churn breaker, R5 freeze sets, R7 budget ledger) lives in ONE owner —
+   *  agent/round-guards.ts. Reset per turn in run(). */
+  private roundGuards = new RoundGuards();
+  /** R5 freeze set — owned by RoundGuards; exposed for the execToolCall
+   *  freeze gate and the turn-start/green clears (same Set semantics). */
+  private get frozenFiles(): Set<string> {
+    return this.roundGuards.frozenFiles;
+  }
   private phantomPolishBlocks = 0;
   private phantomStop = false;
   /** Mirror of the round-loop's lastRoundHadError — readable in execToolCall
@@ -1557,11 +1560,11 @@ export class Agent {
         }
       }
     } catch { /* skill matching is best-effort — never blocks the turn */ }
-    // A1-3 — round-level failure pattern guards (extracted to agent/guards.ts):
-    // identical-failing-round repeats + all-failing-round streaks
-    const roundGuard = new RoundFailureGuard();
-    // A1-4 — consecutive duplicate-call messages (extracted to agent/guards.ts)
-    const dupStreakGuard = new DupStreakGuard();
+    // A1-3 — round-level failure pattern guards + A1-4 dup streak + A1-2
+    // churn breaker: Phase 1c moved their per-turn lifecycle to ONE owner
+    // (agent/round-guards.ts) — reset below preserves the fresh-per-turn
+    // contract the run()-locals used to provide.
+    const guards = this.roundGuards;
     // A1-5 — malformed-protocol guards (extracted to agent/guards.ts): the
     // streak is SHARED by the tel-dump and broken-block sites; the turn-total
     // cap never resets (junk✓→junk→junk→✓… used to defeat streak caps)
@@ -1603,9 +1606,7 @@ export class Agent {
     let verificationNudges = 0;
     let unverifiedConcludeNudges = 0;
     let verifiedExecutionSuccess = false;
-    // EDIT-CHURN circuit breaker state (per-file, reset by any passing run)
-    // A1-2 — edit-churn circuit breaker (extracted to agent/guards.ts)
-    const churn = new ChurnBreaker();
+    // EDIT-CHURN circuit breaker state — Phase 1c: owned by this.roundGuards
     this.spawnedPorts.clear();
     this.successSig.clear();
     this.cmdLoop.reset();
@@ -1620,7 +1621,7 @@ export class Agent {
     this.editsAfterLastGreen = 0;
     this.forceWriteOnlyForFile = "";
     this.verifiedFiles.clear();
-    this.frozenFiles.clear();
+    this.roundGuards.reset(); // 1c: churn/dup/failure streaks + freeze sets + budget ledger
     this.filesWrittenTurn.clear();
     this.phantomPolishBlocks = 0;
     this.phantomStop = false;
@@ -1629,21 +1630,11 @@ export class Agent {
     this.planGateOpen = false;
     this.turnUserText = userText;
     try {
-    // R7 (session RCA 10/11): the iteration budget EXTENDS on verified
-    // red→green progress (a red suite that turns green mid-turn proves the
-    // loop is productive — reward it instead of killing it at the base cap).
-    // Hard ceiling: +50% of the configured budget, ever.
-    let budgetBonus = 0;
     // R3 (session RCA 10/11): an EMPTY model reply (nudge path below) is a
     // harness retry, not task progress — its round must not consume budget.
     // Bounded: the nudge budget is 2 per streak (reset only by real work).
     let freeRound = false;
-    // R7: set when a verification-class command FAILS — a later green run
-    // (red→green) grants one adaptive budget extension.
-    let hadRedVerification = false;
-    // R5: files that already ate one 6-fail churn redirect this turn.
-    const freezePending = new Set<string>();
-    for (let step = 0; step < this.cfg.maxIterations + budgetBonus; step += freeRound ? 0 : 1, freeRound = false) {
+    for (let step = 0; step < guards.budget(this.cfg.maxIterations); step += freeRound ? 0 : 1, freeRound = false) {
       // UX 2.0 STOP HARDENING: check the abort signal at the TOP of every
       // round. Between rounds the loop runs tools/guards/nudges that may not
       // observe the signal — without this check a user Stop could keep the
@@ -2110,7 +2101,7 @@ export class Agent {
         // A1-4 — feedback flavor depends on WHY the repeat was churn: the
         // call already SUCCEEDED at least once this turn → success-variant
         const alreadySucceeded = roundCalls.some((c) => (this.successSig.get(callSignature(c)) ?? 0) >= 1);
-        const dupVerdict = dupStreakGuard.observe(alreadySucceeded);
+        const dupVerdict = guards.dupStreak.observe(alreadySucceeded);
         this.pushToolResult(
           "protocol",
           dupVerdict.flavor === "success" ? DUPLICATE_SUCCESS_FEEDBACK : DUPLICATE_FEEDBACK,
@@ -2130,7 +2121,7 @@ export class Agent {
         // dup-only case exits right after the failure-streak observe below.
         dupFeedbackSent = true;
       } else {
-        dupStreakGuard.clear();
+        guards.dupStreak.clear();
       }
       // A1-3 — failure-streak guards (RoundFailureGuard, agent/guards.ts):
       // 45+ consecutive all-failing rounds on ONE error were observed
@@ -2151,7 +2142,7 @@ export class Agent {
             roundOutputs[i] !== undefined &&
             /exit code: 0 \(success\)/.test(roundOutputs[i]),
         );
-        const verdict = roundGuard.observe(sig, allFailed, verifiedThisRound);
+        const verdict = guards.roundFailure.observe(sig, allFailed, verifiedThisRound);
         for (const ev of verdict.events) {
           if (ev.type === "inject") this.pushToolResult("protocol", ev.text);
           else this.ui.warn(ev.text);
@@ -2208,7 +2199,7 @@ export class Agent {
           roundOutputs[i] !== undefined &&
           !/exit code: 0 \(success\)/.test(roundOutputs[i]),
       );
-      if (redVerifyThisRound) hadRedVerification = true;
+      if (redVerifyThisRound) guards.armRed(); // R7: lone-red rounds arm too (guard-sim S3b)
       if (roundHasFailure) {
         // the latest state has an error → nothing written this turn is
         // "verified" anymore (verified = the CURRENT code passed, not an
@@ -2238,16 +2229,15 @@ export class Agent {
           this.lastGreenVerificationStep = this.roundCounter;
           this.editsAfterLastGreen = 0;
           // R5: a green verification proves the current state — lift freezes
-          this.frozenFiles.clear();
+          guards.liftFreezes();
           // R4: files written this turn just passed verification → mark them
           // done in the model's own plan state (sidecar persists it)
           this.markTaskFilesDone(this.filesWrittenTurn);
           // R7: red→green mid-turn = productive loop — extend the budget once
-          if (hadRedVerification) {
-            hadRedVerification = false;
-            const grant = Math.max(4, Math.ceil(this.cfg.maxIterations * 0.2));
-            budgetBonus = Math.min(budgetBonus + grant, Math.ceil(this.cfg.maxIterations * 0.5));
-            this.ui.warn(`⚠ red→green: iteration budget extended by +${grant} rounds (adaptive, cap +50%)`);
+          // (the ledger lives in RoundGuards; the +50% clamp is enforced there)
+          const grant = guards.greenGrant(this.cfg.maxIterations);
+          if (grant.granted > 0) {
+            this.ui.warn(`⚠ red→green: iteration budget extended by +${grant.granted} rounds (adaptive, cap +50%)`);
           }
           try { markVerdict(getCwd(), "green"); } catch { /* ledger best-effort */ }
         } else if (touched.length > 0) {
@@ -2261,7 +2251,7 @@ export class Agent {
       // A1-2 — edit-churn circuit breaker (ChurnBreaker, agent/guards.ts):
       // pause the churn at 3 same-file failures, strategy-redirect at 6
       {
-        const verdict = churn.observe(bashSucceeded, touched, isChurnRound);
+        const verdict = guards.churn.observe(bashSucceeded, touched, isChurnRound);
         if (verdict.crossFileRedirect) {
           // T5: the whack-a-mole crossed files — same-file tracking was blind
           // to it (8-round ImportError chain, session 06/11). Diagnostic-first
@@ -2271,21 +2261,19 @@ export class Agent {
         }
         if (verdict.pauseNoteFile) {
           this.pushToolResult("protocol", CHURN_PAUSE(verdict.pauseNoteFile));
-          this.ui.warn("⚠ " + churn.count + " consecutive failed rounds on " + verdict.pauseNoteFile + " — diagnostic-first feedback sent");
+          this.ui.warn("⚠ " + guards.churn.count + " consecutive failed rounds on " + verdict.pauseNoteFile + " — diagnostic-first feedback sent");
         }
         if (verdict.redirectFile) {
           // R5 (session RCA 10/11): ONE redirect did not stop the live session —
           // it kept blind-rewriting the same file for 30+ rounds. A SECOND
           // 6-fail redirect on the same file freezes it: write/edit is blocked
-          // until a green verification proves the current state.
-          if (verdict.redirectFile && freezePending.has(verdict.redirectFile)) {
-            this.frozenFiles.add(verdict.redirectFile);
-            freezePending.delete(verdict.redirectFile);
+          // until a green verification proves the current state. The freeze
+          // transition lives in RoundGuards (1c); run() emits the warns.
+          const freezeEvent = guards.churnRedirect(verdict.redirectFile);
+          if (freezeEvent === "freeze") {
             this.ui.warn(
               `⚠ ${verdict.redirectFile} frozen: 2× churn redirect without a passing verification — edits blocked until a diagnostic passes`,
             );
-          } else if (verdict.redirectFile) {
-            freezePending.add(verdict.redirectFile);
           }
           if (this.supervisorGuards) {
             this.history.push({
@@ -2845,9 +2833,9 @@ export class Agent {
     // a lie twice). Falling out of the for-loop is BY DEFINITION not a completed
     // task: the turn was cut by the iteration budget.
     this.turnOutcome = "max-iterations";
-    // R7: the effective budget includes adaptive extensions — report the REAL
-    // number so the user is not told "60" while 70 rounds actually ran.
-    this.ui.warn(`Reached max tool iterations (${this.cfg.maxIterations + budgetBonus}). Write "continue" to keep going.`);
+    // R7: the effective budget includes adaptive extensions (owned by
+    // RoundGuards since 1c) — report the REAL number, never the bare base.
+    this.ui.warn(`Reached max tool iterations (${guards.budget(this.cfg.maxIterations)}). Write "continue" to keep going.`);
     } finally {
       await this.runTeardown();
     }
