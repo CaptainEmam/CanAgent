@@ -19,6 +19,7 @@ import { createSubagent } from "./subagent";
 import { createRescuer, rescueEnabled, type RescuePayload, type Rescuer } from "./rescue";
 import { buildRoundBase, compressToolMsg, sanitizeToolPairs, estimateRoundTokens } from "./round-context";
 import { RoundGuards } from "./round-guards";
+import { RoundScanner, batchHeldNote, type DeferredResult } from "./round-executor";
 import {
   CommandLoopGuard,
   HangGuard,
@@ -38,6 +39,7 @@ import {
   extractToolCalls,
   extractQwenDrift,
   parseOneTool,
+  callSignature,
   type ParsedToolCall,
 } from "./toolparse";
 export {
@@ -175,17 +177,10 @@ function buildWorkspaceMap(cwd: string, sessionFiles?: ReadonlyMap<string, "crea
   return `\n\n# WORKSPACE MAP (auto-generated THIS round — structure ground truth; for file CONTENT use read${scopeNote})\n${out}`;
 }
 
-/* ParsedToolCall lives in ./toolparse (imported + re-exported above). */
-
-/** A tool output deferred until the assistant message is fully assembled. */
-interface DeferredResult {
-  name: string;
-  output: string;
-  /** bash command was a test-suite run → head+tail truncation at push time */
-  test?: boolean;
-  /** present when the call came from the NATIVE tool_calls protocol (harmony) */
-  native?: NativeToolCall;
-}
+/* ParsedToolCall lives in ./toolparse (imported + re-exported above).
+ * DeferredResult + batchHeldNote + callSignature moved to their owners in
+ * Phase 1b (round-executor.ts / toolparse.ts) and are imported back below —
+ * zero behavior change. */
 
 export interface AgentUi {
   assistantStreamStart(): { onDelta(delta: string): void; end(): void };
@@ -361,22 +356,8 @@ const DIAGNOSTIC_CMD_RE =
   /(?:^|[)&|]\s*)(?:pytest|py\.test|python[0-9.]*\s+(?:-m\s+)?(?:pytest|compileall)|python[0-9.]*\s+-[cI]\s|python[0-9.]*\s+(?:tests|test)[\\/]|node\s+(?:-e|-p)\s|git\s+(?:status|diff|log|show)|npm\s+(?:run\s+)?test\b|vitest|jest|mocha)/;
 export { DIAGNOSTIC_CMD_RE };
 
-/** Repeat-detection signature for a tool call. For edit/write it is targeted —
- *  a repeated `edit` with the SAME path+oldString is the observed failure mode
- *  (29× in one real message), even when `newString` jitters between tries. */
-function callSignature(call: ParsedToolCall): string {
-  const a = call.args ?? {};
-  switch (call.name) {
-    case "edit":
-      return `edit\u0000${String(a.path ?? "")}\u0000${String(a.oldString ?? "")}`;
-    case "write":
-      return `write\u0000${String(a.path ?? "")}\u0000${String(a.content ?? "")}`;
-    case "bash":
-      return `bash\u0000${String(a.command ?? "")}`;
-    default:
-      return `${call.name}\u0000${JSON.stringify(a)}`;
-  }
-}
+/** Repeat-detection signature — moved VERBATIM to toolparse.ts (Phase 1b):
+ *  tool-call identity belongs beside the parser family; imported back below. */
 
 function normPath(p: string): string {
   return p.replace(/\\/g, "/").replace(/^\.\//, "").trim();
@@ -678,16 +659,7 @@ function pythonHeredocBody(cmd: string): string | null {
   return body || null;
 }
 
-/** Explicit NOT-executed result for a write/edit call held back by the
- *  batching law — the model must NEVER believe a held call landed. */
-function batchHeldNote(call: ParsedToolCall): string {
-  return (
-    `[batching law] This ${call.name} call was NOT executed this round (at most 2 file writes/edits run per round). ` +
-    `The file was NOT created or modified by this call. Work in small verified batches: ` +
-    `re-issue the remaining calls in the NEXT round, and run the tests (or a quick python -c import check) between batches. ` +
-    `Held call: ${call.name} ${JSON.stringify(call.args?.path ?? "")}`
-  );
-}
+/** Explicit NOT-executed note — moved VERBATIM to round-executor.ts (1b). */
 
 type BareTel = { kind: "bash"; command: string } | { kind: "py"; code: string };
 function bareTelPayload(from: string, name: string): BareTel | null {
@@ -1669,91 +1641,19 @@ export class Agent {
       this.lastEstTokens = estimateRoundTokens(base);
 
       const stream = this.ui.assistantStreamStart();
-      // LIVE EXECUTION: as soon as a <mtool>…</mtool> block CLOSES inside the
-      // stream, run that tool immediately — cards appear one by one while the
-      // model is still writing its plan. Tool results are parked in `collect`
-      // and pushed to history after the assistant message, preserving order.
-      const collect: DeferredResult[] = [];
-      const failedBlocks: string[] = []; // closed blocks the strict parse rejected
-      const roundCalls: ParsedToolCall[] = []; // every call executed this round (for the repeat guard)
-      const roundOutputs: string[] = [];       // every output produced this round
-      // Intra-message repeat guard: the round-level guard only compares whole
-      // rounds — identical failing calls repeated WITHIN one streamed message
-      // are invisible to it (real case: 29 identical failing edits in ONE
-      // reply). Cap identical (tool + targeted signature) calls at 2 per
-      // assistant message; further duplicates are NOT executed.
-      const dupSeen = new Map<string, number>();
-      let dupSkipped = false;
-      // BATCHING LAW counter — SHARED between the live scanner and the final
-      // pass (both execute calls for this round).
-      let mutatingExecuted = 0;
-      let mutatingHeld = 0;
-      const dupGate = (call: ParsedToolCall): boolean => {
-        const key = callSignature(call);
-        const n = dupSeen.get(key) ?? 0;
-        if (n >= 2) return false;
-        dupSeen.set(key, n + 1);
-        return true;
-      };
-      let acc = "";
-      let scanPos = 0;
-      let execQueue: Promise<void> = Promise.resolve();
-      // harmony: Kobold decodes the FINAL channel WITHOUT markers — the reply
-      // can arrive GLUED to the channel word ("finalتم إنشاء…"). Strip that
-      // head from the live display (acc keeps raw text; scanning unaffected).
-      let headStripDone = !this.harmonyFamily || this.gemmaFamily;
-      const onDelta = (d: string): void => {
-        // harmony/gemma models may leak channel markers into streamed text — hide
-        // them from the LIVE display only; acc keeps the raw text for scanning
-        let dd = this.gemmaFamily
-          ? d
-              .replace(/<\|?(?:turn|think|tool|tool_call|tool_response|channel|")\|?>/gi, "")
-              .replace(/<\/html\s*>/gi, "")
-          : this.harmonyFamily
-            ? d.replace(/<\|[^|>\n]{1,40}\|>/g, "")
-            : d;
-        if (!headStripDone && dd) {
-          dd = dd.replace(/^(?:assistant)?final(?=[A-Za-z\u0600-\u06FF])/, "");
-          if (dd) headStripDone = true;
-        }
-        stream.onDelta(dd);
-        acc += d;
-        while (true) {
-          const open = acc.indexOf("<mtool>", scanPos);
-          if (open === -1) break;
-          const close = acc.indexOf("</mtool>", open + 7);
-          if (close === -1) break; // block still streaming — wait for its end
-          const inner = acc.slice(open + 7, close);
-          scanPos = close + 8;
-          const call = parseOneTool(inner);
-          if (call) {
-            if (!dupGate(call)) {
-              dupSkipped = true; // not executed, not pushed — feedback comes once at the end
-              continue;
-            }
-            // BATCHING LAW (live scanner path): cap mutating calls at 2/round —
-            // held calls get an explicit NOT-executed result in their position.
-            const mutScan = call.name === "write" || call.name === "edit";
-            if (this.supervisorGuards && mutScan && mutatingExecuted >= 2) {
-              mutatingHeld++;
-              execQueue = execQueue
-                .then(() => { collect.push({ name: call.name, output: batchHeldNote(call) }); })
-                .catch(() => {});
-              continue;
-            }
-            if (mutScan) mutatingExecuted++;
-            roundCalls.push(call);
-            turnToolCalls++;
-            execQueue = execQueue
-              .then(() => this.execToolCall(call, collect, roundOutputs, undefined, signal))
-              .catch(() => {}); // execToolCall reports its own errors
-          } else {
-            // unparsable block — DO NOT let it vanish: the final pass below
-            // can still repair it (or send protocol feedback about it).
-            failedBlocks.push(inner);
-          }
-        }
-      };
+      // Phase 1b: the round-execution machinery (live <mtool> scan, duplicate
+      // gate, batching-law counter, ordered exec queue) moved VERBATIM to
+      // agent/round-executor.ts — run() feeds deltas and consumes the results.
+      const scan = new RoundScanner({
+        gemmaFamily: this.gemmaFamily,
+        harmonyFamily: this.harmonyFamily,
+        supervisorGuards: this.supervisorGuards,
+        stream,
+        execToolCall: (call, c, ro, native) => this.execToolCall(call, c, ro, native, signal),
+        onLiveCall: () => turnToolCalls++,
+        signal,
+      });
+      const { collect, failedBlocks, roundCalls, roundOutputs } = scan;
 
       let choice: Awaited<ReturnType<typeof this.provider.chatAuto>> | undefined;
       try {
@@ -1765,19 +1665,19 @@ export class Agent {
           // chatTools call (Kobold parses tool_calls only non-streaming).
           try {
             choice = await this.provider.chatToolsStream(
-              base, this.toolSchemas(), onDelta,
+              base, this.toolSchemas(), scan.onDelta,
               (d) => (this.ui as AgentUi).thinkingDelta?.(d),
               signal,
             );
           } catch (streamErr) {
             if (signal?.aborted) throw streamErr;
             choice = await this.provider.chatTools(base, this.toolSchemas(), signal);
-            if (choice.content) onDelta(choice.content);
+            if (choice.content) scan.onDelta(choice.content);
           }
         } else {
           choice = await this.provider.chatAuto(
             base,
-            onDelta,
+            scan.onDelta,
             signal,
             (d) => (this.ui as AgentUi).thinkingDelta?.(d),
           );
@@ -1841,7 +1741,7 @@ export class Agent {
       }
 
       // wait for any tool execution still in flight when the stream ended
-      await execQueue;
+      await scan.drain(); // Phase 1b: ordered queue lives in the scanner
 
       // SELF-CALIBRATION (ROADMAP 0.4/0.5): steer the budget correction with
       // the server's REAL prompt count for THIS request (usage chunk).
@@ -1880,7 +1780,7 @@ export class Agent {
         }
         return src;
       })();
-      const text = choice?.content ?? acc;
+      const text = choice?.content ?? scan.acc;
       // Harmony REASONING channel (live-probed on KoboldCpp gpt-oss): the
       // model's analysis AND its trained tool-call syntax
       // (`…<|channel|>commentary to=write <|constrain|>json<|message|>{…}`)
@@ -1892,7 +1792,7 @@ export class Agent {
       // Tolerant pass over blocks the live scanner did NOT execute:
       //  a) leftovers after scanPos (e.g. an unclosed final block cut by max-tokens)
       //  b) closed-but-unparsable blocks captured during scanning (repair attempt)
-      const calls = extractToolCalls(text.slice(scanPos));
+      const calls = extractToolCalls(text.slice(scan.scanPos));
       for (const body of failedBlocks) {
         for (const c of extractToolCalls(`<mtool>${body}</mtool>`)) calls.push(c);
       }
@@ -2064,22 +1964,19 @@ export class Agent {
       for (let ci = 0; ci < merged.length; ci++) {
         const call = merged[ci];
         const native = ci >= calls.length ? nativeNorm[ci - calls.length]?.native : undefined;
-        if (!dupGate(call)) { dupSkipped = true; continue; } // final-pass duplicates are skipped too
-        // BATCHING LAW (final-pass path: native tool_calls + recovered calls —
-        // the scanner counter is shared). Read-only tools are never capped.
-        const mutating = call.name === "write" || call.name === "edit";
-        if (this.supervisorGuards && mutating && mutatingExecuted >= 2) {
-          mutatingHeld++;
+        // Phase 1b: admission (dup gate + batching law + roundCalls bookkeeping)
+        // lives in the shared scanner gate — identical semantics, one counter.
+        const verdict = scan.admitFinal(call);
+        if (verdict === "skipped") continue; // final-pass duplicates are skipped too
+        if (verdict === "held") {
           this.pushToolResult(call.name, batchHeldNote(call), false, native);
           continue;
         }
-        if (mutating) mutatingExecuted++;
-        roundCalls.push(call);
         turnToolCalls++;
         executedFinal++;
         await this.execToolCall(call, undefined, roundOutputs, native, signal);
       }
-      if (mutatingHeld > 0)
+      if (scan.mutatingHeld > 0)
         this.ui.warn("⚠ batching law: 2 file writes/edits max per round — first 2 executed, rest deferred with explicit notices");
       // PHANTOM-POLISH hard stop: after 2 locked rewrites the model STILL
       // tried a 3rd — the requested work is done and verified; end the turn.
@@ -2097,7 +1994,7 @@ export class Agent {
       const allFailed = roundOutputs.length > 0 && roundOutputs.every(failed);
       const toolsExecuted = collect.length > 0 || executedFinal > 0;
       let dupFeedbackSent = false;
-      if (dupSkipped) {
+      if (scan.dupSkipped) {
         // A1-4 — feedback flavor depends on WHY the repeat was churn: the
         // call already SUCCEEDED at least once this turn → success-variant
         const alreadySucceeded = roundCalls.some((c) => (this.successSig.get(callSignature(c)) ?? 0) >= 1);

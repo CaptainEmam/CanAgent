@@ -347,3 +347,21 @@ function finalizeQwenBody(body: string, forcedName?: string): ParsedToolCall | n
   }
   return null;
 }
+
+/** Repeat-detection signature for a tool call — moved VERBATIM from agent.ts
+ *  (Phase 1b): for edit/write it is targeted — a repeated `edit` with the
+ *  SAME path+oldString is the observed failure mode (29× in one real message),
+ *  even when `newString` jitters between tries. */
+export function callSignature(call: ParsedToolCall): string {
+  const a = call.args ?? {};
+  switch (call.name) {
+    case "edit":
+      return `edit\u0000${String(a.path ?? "")}\u0000${String(a.oldString ?? "")}`;
+    case "write":
+      return `write\u0000${String(a.path ?? "")}\u0000${String(a.content ?? "")}`;
+    case "bash":
+      return `bash\u0000${String(a.command ?? "")}`;
+    default:
+      return `${call.name}\u0000${JSON.stringify(a)}`;
+  }
+}
