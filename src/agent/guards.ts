@@ -487,6 +487,35 @@ export class MalformedGuard {
     this.lastBrokenSig = brokenSig;
     const junkSample = (failedBlocks.length ? failedBlocks.join("\n") : text)
       .replace(/\s+/g, " ").trim().slice(0, 300);
+    // LIVE 11/11 (mario session RCA): a LARGE write in ONE <mtool> call breaks
+    // its own JSON escaping — 4 consecutive malformed calls ended the turn
+    // (protocol-collapsed) with the file never written. When the broken body
+    // is clearly a big write/edit, the feedback must TEACH THE SPLIT instead
+    // of quoting bytes: write ~40 lines → append via edit → verify.
+    const bigWriteIntent =
+      /"name"\s*:\s*"(write|edit)"/.test(junkSample) && junkSample.length > 900;
+    if (bigWriteIntent) {
+      const pathMatch = /"path"\s*:\s*"((?:[^"\\]|\\.)*)"/.exec(junkSample);
+      const target = pathMatch ? pathMatch[1] : "the target file";
+      const sizeKb = Math.round(junkSample.length / 100) / 10;
+      let storeJunkBig: string | null = null;
+      if (harmonyFamily && junkSample.slice(0, 80) !== this.lastJunkStored) {
+        this.lastJunkStored = junkSample.slice(0, 80);
+        storeJunkBig = junkSample;
+      }
+      this.streak++;
+      return {
+        ...NO_MALFORMED,
+        inject:
+          `ERROR: your ${sizeKb}k-char write for "${target}" BROKE its own JSON — one call cannot carry it.\n` +
+          `SPLIT IT (proven live): 1) write ONLY the first ~40 lines (small JSON). ` +
+          `2) extend with edit: oldString = the EXACT current last line, newString = that line + the next ~40 lines. Repeat. ` +
+          `3) after every 2-3 chunks: bash python -m compileall -q "<target>" to catch syntax slips early. ` +
+          `Your broken attempt referenced: ${target.slice(0, 120)}`,
+        warn: "⚠ large write broke its own JSON — split-into-chunks feedback sent",
+        storeJunk: storeJunkBig,
+      };
+    }
     let storeJunk: string | null = null;
     if (harmonyFamily && junkSample && junkSample.slice(0, 80) !== this.lastJunkStored) {
       this.lastJunkStored = junkSample.slice(0, 80);
