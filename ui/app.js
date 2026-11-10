@@ -1334,15 +1334,14 @@ function addToolChip(id, name, args) {
   // Chronology is safe: flushAssistant(true) already closed the previous
   // group, so this fresh group opened right AFTER the bubble — moving the
   // bubble in as its first content keeps the visual order identical.
-  {
-    const nar = lastFlushedNarration;
-    lastFlushedNarration = null;
-    if (nar && nar.el && document.body.contains(nar.el) && !nar.el.dataset.tgNarr) {
-      nar.el.dataset.tgNarr = "1"; // the merge path in assistant-round skips it
-      nar.el.classList.add("tg-narr"); // compact timeline look (styles.css)
-      body.appendChild(nar.el);
-    }
-  }
+  // LIVE 10/11 (calculator retest RCA): this merge consumed lastFlushedNarration
+  // at the NEXT tool's start and moved it into the NEW group — a ONE-STEP
+  // displacement (the '→ Planning…' line landed next to round 2's tools, not
+  // its own). Since every round now opens its own group (closeWorkGroup at
+  // flush), the narration bubble already sits at ROOT in the exact right
+  // chronological slot — directly above the group holding the tools it
+  // announces. Moving it again only broke that order. The bubble keeps its
+  // compact tg-narr look from flushAssistant(true) and stays put.
 
   const row = document.createElement("div");
   row.dataset.label = VERB[name] || name;
@@ -3763,7 +3762,12 @@ function flushAssistant(asNarration) {
     const raw = sanitizeAssistant(assistantBuf.dataset.raw || "").trim();
     if (raw) {
       if (asNarration) {
-        assistantBuf.className = "msg narration";
+        // LIVE 10/11: the narration bubble STAYS at ROOT in its exact
+        // chronological slot — directly above the group holding the tools it
+        // announces (the old merge moved it one step down into the NEXT
+        // group's body → 'Planning…' rendered under the executions above it).
+        // Compact tg-narr look without relocating the element.
+        assistantBuf.className = "msg narration tg-narr";
         // UX 2.1 — narration renders as real prose (bold + inline code chips),
         // Z.ai-style, not a dim caption
         assistantBuf.innerHTML = mdRender(raw);
