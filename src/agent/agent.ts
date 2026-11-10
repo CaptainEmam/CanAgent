@@ -2207,7 +2207,7 @@ export class Agent {
         // agent/verification-ledger.ts (pure function, snapshot in/out —
         // every other use of these locals in run() is untouched).
         const vstate: VerificationState = { lastRoundHadError, hadPriorFailure, pendingVerification };
-        reconcileRoundOutcome(vstate, { roundCalls, roundOutputs, currentRoundFailed, harmonyFamily: this.harmonyFamily });
+        reconcileRoundOutcome(vstate, { roundCalls, roundOutputs, currentRoundFailed });
         lastRoundHadError = vstate.lastRoundHadError;
         hadPriorFailure = vstate.hadPriorFailure;
         pendingVerification = vstate.pendingVerification;
@@ -2479,6 +2479,7 @@ export class Agent {
         lastRoundHadError,
         hadPriorFailure,
         pendingVerification,
+        verifiedExecutionSuccess, // live 10/11: green-verified claims are NOT challenged (report ping-pong fix)
         taskNextStep: this.taskState?.nextStep ?? null,
         hasTaskState: !!this.getTaskState(),
         lastUserText: lastRealUserText(this.history),

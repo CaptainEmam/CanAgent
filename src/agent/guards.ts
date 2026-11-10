@@ -545,7 +545,15 @@ export class RefusalChallengeGuard {
     if (this.completion > 0 && this.total < 4) this.completion = 0;
   }
 
-  /** Pure predicate — VERBATIM from run(). Inputs are gathered by run(). */
+  /** Pure predicate — VERBATIM from run(). Inputs are gathered by run().
+   *  `verified`: a verification-class command PASSED this turn (live 10/11
+   *  session RCA: a green-verified completion claim was still challenged
+   *  whenever a stale failure state made activeFailure true — the model had
+   *  nothing left to do, so it re-reported, was re-challenged, explained,
+   *  was advisory-redirected… a 5-report ping-pong the user had to stop.
+   *  A completion claim backed by a PASSING verification is believed and the
+   *  turn ends honestly; the GIVE-UP branch below is NOT exempted — a real
+   *  refusal is always challengeable). */
   shouldChallenge(input: {
     matchText: string;
     text: string;
@@ -554,17 +562,18 @@ export class RefusalChallengeGuard {
     lastRoundHadError: boolean;
     hadPriorFailure: boolean;
     pendingVerification: boolean;
+    verifiedExecutionSuccess: boolean;
     taskNextStep: string | null;
     hasTaskState: boolean;
     lastUserText: string;
   }): boolean {
-    const { matchText, text, emptyNudges, turnToolCalls, lastRoundHadError, hadPriorFailure, pendingVerification, taskNextStep, hasTaskState, lastUserText } = input;
+    const { matchText, text, emptyNudges, turnToolCalls, lastRoundHadError, hadPriorFailure, pendingVerification, verifiedExecutionSuccess, taskNextStep, hasTaskState, lastUserText } = input;
     const claimLikeText =
       COMPLETION_CLAIM_RE.test(matchText) ||
       GIVE_UP_RE.test(matchText) ||
       (emptyNudges > 0 && text.replace(/\s+/g, " ").length < 300);
-    const activeFailure = lastRoundHadError || (hadPriorFailure && !pendingVerification);
     const askedQuestion = /[?\u061F]\s*$/.test(lastUserText);
+    const activeFailure = lastRoundHadError || (hadPriorFailure && !pendingVerification);
     const zeroToolCodeDump = turnToolCalls === 0 && /```/.test(matchText);
     const chatOnly = CHAT_ONLY_RE.test(lastUserText);
     const workspaceTask = turnToolCalls > 0 || hasTaskState;
@@ -573,6 +582,7 @@ export class RefusalChallengeGuard {
       /(?:implement|fix|add|build|create|todo|wire|endpoint|test|connect|update|complete|verify)/i.test(
         taskNextStep || "",
       );
+    if (verifiedExecutionSuccess && !GIVE_UP_RE.test(matchText)) return false; // green-verified: believe the claim
     return (
       (GIVE_UP_RE.test(matchText) && workspaceTask && !chatOnly) ||
       ((turnToolCalls === 0 || activeFailure || uncompletedTaskState) && claimLikeText && !askedQuestion && !chatOnly) ||

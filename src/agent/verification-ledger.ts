@@ -29,46 +29,45 @@ export function reconcileRoundOutcome(
     roundCalls: ParsedToolCall[];
     roundOutputs: string[];
     currentRoundFailed: boolean;
-    harmonyFamily: boolean;
   },
 ): void {
-  const { roundCalls, roundOutputs, currentRoundFailed, harmonyFamily } = opts;
-  if (harmonyFamily) {
-    const isReadOnlyRound =
-      roundCalls.length > 0 &&
-      roundCalls.every(
-        (c) =>
-          c.name === "read" ||
-          c.name === "list" ||
-          c.name === "walk" ||
-          c.name === "grep" ||
-          c.name === "glob" ||
-          c.name === "explore", // ROADMAP 2.3: read-only by construction
-      );
+  const { roundCalls, roundOutputs, currentRoundFailed } = opts;
+  // UNIFIED (live 10/11 session RCA): the legacy branch (qwen/gemma — every
+  // non-harmony model) previously NEVER cleared the failure state on a
+  // passing round, so after any failure the challenge machinery saw
+  // activeFailure=true FOREVER while the model only ran verifications —
+  // every honest completion report got challenged back in an endless
+  // report↔challenge ping-pong (the daily-tasks session: 5 identical
+  // reports, each green-verified, each challenged). The branches now share
+  // one semantics: a PASSING bash proves resolution, read-only holds.
+  const isReadOnlyRound =
+    roundCalls.length > 0 &&
+    roundCalls.every(
+      (c) =>
+        c.name === "read" ||
+        c.name === "list" ||
+        c.name === "walk" ||
+        c.name === "grep" ||
+        c.name === "glob" ||
+        c.name === "explore", // ROADMAP 2.3: read-only by construction
+    );
 
-    if (currentRoundFailed) {
-      state.lastRoundHadError = true;
-      state.hadPriorFailure = true;
-      state.pendingVerification = false;
-    } else if (isReadOnlyRound && state.hadPriorFailure) {
-      // Read-only tools NEVER clear an active failure state
-      state.lastRoundHadError = true;
-    } else {
-      state.lastRoundHadError = false;
-      // A PASSING bash run proves any earlier failure is RESOLVED — the
-      // advisory interceptor must not re-arm on the model's next (real)
-      // success report (live: truthful "created and ran successfully"
-      // got intercepted → phantom polish → max-iterations burn).
-      if (roundOutputs.some(exitOk)) {
-        state.hadPriorFailure = false;
-        state.pendingVerification = false;
-      }
-    }
+  if (currentRoundFailed) {
+    state.lastRoundHadError = true;
+    state.hadPriorFailure = true;
+    state.pendingVerification = false;
+  } else if (isReadOnlyRound && state.hadPriorFailure) {
+    // Read-only tools NEVER clear an active failure state
+    state.lastRoundHadError = true;
   } else {
-    state.lastRoundHadError = currentRoundFailed;
-    if (currentRoundFailed) {
-      state.hadPriorFailure = true;
-      state.pendingVerification = false; // still broken, needs fix first
+    state.lastRoundHadError = false;
+    // A PASSING bash run proves any earlier failure is RESOLVED — the
+    // advisory interceptor must not re-arm on the model's next (real)
+    // success report (live: truthful "created and ran successfully"
+    // got intercepted → phantom polish → max-iterations burn).
+    if (roundOutputs.some(exitOk)) {
+      state.hadPriorFailure = false;
+      state.pendingVerification = false;
     }
   }
 }

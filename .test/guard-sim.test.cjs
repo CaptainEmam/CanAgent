@@ -233,6 +233,39 @@ const FIXED  = 'const {test}=require("node:test");const assert=require("node:ass
     freshWarns();
   }
 
+  /* ── S6: the live 10/11 report↔challenge ping-pong (daily-tasks session) ──
+     failure → green verification with NO code edit → completion report.
+     OLD behavior: hadPriorFailure stayed true (only code edits armed
+     pendingVerification), so activeFailure challenged EVERY completion
+     report forever — 5 identical reports, each green, each challenged,
+     advisory-redirected between them; the user stopped the turn manually.
+     FIX: (1) reconcileRoundOutcome unified — a passing bash clears the
+     failure state in BOTH families; (2) shouldChallenge believes a
+     green-verified completion claim. */
+  {
+    temp = fs.mkdtempSync(path.join(os.tmpdir(), "guard-sim-s6-"));
+    setWorkspace(temp);
+    fs.mkdirSync(path.join(temp, "tests"));
+    fs.writeFileSync(path.join(temp, "tests", "broken.test.js"),
+      'const {test}=require("node:test");const assert=require("node:assert");test("broken",()=>{assert.strictEqual(1+1,3)});', "utf8");
+    fs.writeFileSync(path.join(temp, "tests", "ok.test.js"),
+      'const {test}=require("node:test");const assert=require("node:assert");test("ok",()=>{assert.strictEqual(1+1,2)});', "utf8");
+    const a = scriptedAgent([
+      tool("bash", { command: "node --test tests/broken.test.js 2>&1" }),   // RED (hadPriorFailure armed, no edit)
+      tool("bash", { command: "node --test tests/ok.test.js 2>&1" }),       // GREEN verification — NO code edit in between
+      "✅ تم بناء تطبيق المهام اليومية بنجاح! كل الاختبارات نجحت والتطبيق شغال بدون أخطاء.", // the completion report
+    ], temp, 20);
+    await a.run("guard-sim S6: verify the completed app one final time");
+    const h = a.visibleMessages();
+    assert(count(h, "[continue challenge]") === 0, "S6: green-verified completion claim NOT challenged (ping-pong fix)");
+    assert(a.turnOutcome === "completed", "S6: the turn ends honestly completed after a green verification (I1)");
+    const bashRes = results(h, "bash");
+    assert(bashRes.length === 2 && bashRes[1].content.includes("exit code: 0 (success)"),
+      "S6: red then green both executed, green is the last state");
+    fs.rmSync(temp, { recursive: true, force: true });
+    freshWarns();
+  }
+
   console.log(fail === 0 ? `\nALL ${pass} PASS` : `\n${fail} FAILED / ${pass} PASS`);
   process.exit(fail === 0 ? 0 : 1);
 })().catch((e) => { console.error(e); process.exit(1); });

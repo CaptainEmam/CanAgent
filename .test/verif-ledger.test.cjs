@@ -21,34 +21,44 @@ const state = (o = {}) => ({ lastRoundHadError: false, hadPriorFailure: false, p
   // T5: a failing round escalates everything (both families)
   {
     const s = state();
-    reconcileRoundOutcome(s, { roundCalls: [bash("pytest -x")], roundOutputs: [RED], currentRoundFailed: true, harmonyFamily: true });
+    reconcileRoundOutcome(s, { roundCalls: [bash("pytest -x")], roundOutputs: [RED], currentRoundFailed: true });
     assert(s.lastRoundHadError && s.hadPriorFailure && !s.pendingVerification,
       "failing round: escalate + clear pendingVerification (harmony)");
     const s2 = state();
-    reconcileRoundOutcome(s2, { roundCalls: [bash("pytest -x")], roundOutputs: [RED], currentRoundFailed: true, harmonyFamily: false });
+    reconcileRoundOutcome(s2, { roundCalls: [bash("pytest -x")], roundOutputs: [RED], currentRoundFailed: true });
     assert(s2.lastRoundHadError && s2.hadPriorFailure && !s2.pendingVerification,
       "failing round: escalate + clear pendingVerification (legacy)");
   }
   // read-only round NEVER clears an active failure (harmony)
   {
     const s = state({ lastRoundHadError: true, hadPriorFailure: true });
-    reconcileRoundOutcome(s, { roundCalls: [{ name: "read", args: { path: "x" } }], roundOutputs: [OK], currentRoundFailed: false, harmonyFamily: true });
+    reconcileRoundOutcome(s, { roundCalls: [{ name: "read", args: { path: "x" } }], roundOutputs: [OK], currentRoundFailed: false });
     assert(s.lastRoundHadError === true && s.hadPriorFailure === true,
       "read-only after failure: HOLDS the failure state (T5, harmony)");
   }
   // a PASSING bash clears an active failure (harmony) — advisory interceptor must not re-arm
   {
     const s = state({ lastRoundHadError: true, hadPriorFailure: true, pendingVerification: true });
-    reconcileRoundOutcome(s, { roundCalls: [bash("python app.py")], roundOutputs: [OK], currentRoundFailed: false, harmonyFamily: true });
+    reconcileRoundOutcome(s, { roundCalls: [bash("python app.py")], roundOutputs: [OK], currentRoundFailed: false });
     assert(!s.lastRoundHadError && !s.hadPriorFailure && !s.pendingVerification,
       "passing bash clears the failure state (harmony)");
   }
-  // legacy branch: lastRoundHadError mirrors currentRoundFailed exactly
+  // UNIFIED (live 10/11 RCA): legacy branch now mirrors harmony — a clean
+  // round with a passing bash clears hadPriorFailure (was: kept it forever,
+  // causing the report↔challenge ping-pong on qwen/gemma models)
   {
     const s = state({ lastRoundHadError: true, hadPriorFailure: true });
-    reconcileRoundOutcome(s, { roundCalls: [], roundOutputs: [], currentRoundFailed: false, harmonyFamily: false });
+    reconcileRoundOutcome(s, { roundCalls: [], roundOutputs: [], currentRoundFailed: false, });
     assert(s.lastRoundHadError === false && s.hadPriorFailure === true,
-      "legacy: clean round mirrors lastRoundHadError, keeps hadPriorFailure");
+      "legacy: clean round with NO passing bash clears lastRoundHadError, keeps hadPriorFailure");
+    const s2 = state({ lastRoundHadError: true, hadPriorFailure: true });
+    reconcileRoundOutcome(s2, { roundCalls: [bash("python app.py")], roundOutputs: [OK], currentRoundFailed: false, });
+    assert(s2.lastRoundHadError === false && s2.hadPriorFailure === false,
+      "legacy: PASSING bash clears hadPriorFailure (the live ping-pong fix)");
+    const s3 = state({ lastRoundHadError: true, hadPriorFailure: true });
+    reconcileRoundOutcome(s3, { roundCalls: [{ name: "read", args: { path: "x" } }], roundOutputs: [OK], currentRoundFailed: false, });
+    assert(s3.lastRoundHadError === true && s3.hadPriorFailure === true,
+      "legacy: read-only after failure HOLDS the failure state (harmony parity)");
   }
 
   /* ── reconcileVerificationSuccess ───────────────────────────────────── */
