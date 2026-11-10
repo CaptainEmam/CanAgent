@@ -17,6 +17,7 @@ import { commitSnapshot, lastSnapshotHash } from "../snapshot";
 import { estimateMessagesTokens, estimateTokens } from "../tokens";
 import { createSubagent } from "./subagent";
 import { createRescuer, rescueEnabled, type RescuePayload, type Rescuer } from "./rescue";
+import { buildRoundBase, compressToolMsg, sanitizeToolPairs, estimateRoundTokens } from "./round-context";
 import {
   CommandLoopGuard,
   HangGuard,
@@ -318,17 +319,9 @@ const COMPACT_SYSTEM =
   "NEXT STEP: <the single next concrete action>\n" +
   "Hard limits: under 1500 characters total. NEVER invent facts absent from the transcript. No preamble, no closing remarks — the ledger only.";
 
-/** Compress one OLD tool-result message deterministically (head + tail +
- *  omission marker). Error-bearing tails are preserved — the exit-code line
- *  and test summaries live at the END of outputs. */
-const TOOL_RESULT_KEEP = 1100; // chars kept for a compressed tool result
-function compressToolMsg(content: string): string {
-  if (content.length <= TOOL_RESULT_KEEP * 2) return content;
-  const head = content.slice(0, TOOL_RESULT_KEEP);
-  const tail = content.slice(-Math.floor(TOOL_RESULT_KEEP / 2));
-  const omitted = content.length - TOOL_RESULT_KEEP - Math.floor(TOOL_RESULT_KEEP / 2);
-  return head + `\n…(${omitted} chars of this old tool output compressed — re-run the tool if you need it again…)\n` + tail;
-}
+/** Compress one OLD tool-result message deterministically — moved VERBATIM to
+ *  agent/round-context.ts (Phase 1a); re-exported import below keeps the
+ *  fitToBudget tier working unchanged. */
 
 /** Transcript fed to the Tier-2 summarizer: bounded per message and overall. */
 function droppedTranscript(dropped: ChatMessage[]): string {
@@ -1669,47 +1662,20 @@ export class Agent {
       await this.ensureSysEnv();
       if (this.history[0]?.role === "system") this.history[0].content = this.buildSystemPrompt();
       await this.flushPendingSnapshot(); // ROADMAP 0.1: land last round's batch as one snapshot
-      const base = (() => {
-        if (!emergencyWindow) return null;
-        const sys = this.history.filter((m) => m.role === "system");
-        const rest2 = this.history.filter((m) => m.role !== "system");
-        const firstTask = rest2.find((m) => m.role === "user" && !m.content.startsWith("<mresult") && !m.content.startsWith("["));
-        const tail = this.sanitizeToolPairs(rest2.slice(-4)).map((m) =>
-          m.role === "tool" || (m.role === "user" && m.content.startsWith("<mresult"))
-            ? { ...m, content: compressToolMsg(m.content) }
-            : m,
-        );
-        return [...sys, ...(firstTask && !tail.includes(firstTask) ? [firstTask] : []), ...tail];
-      })() ?? this.sanitizeToolPairs(await this.fitToBudget(this.history, this.tokenBudget()));
-      // TASK STATE ANCHOR (ROADMAP 1.1): injected AFTER compaction, right
-      // under the system prompt — the model can never lose its place, even
-      // in a fully compacted request.
-      const anchor = this.taskStateAnchor();
-      if (anchor) {
-        base.splice(base[0]?.role === "system" ? 1 : 0, 0, { role: "user", content: anchor });
-      } else if (this.sessionFiles.size > 0 && base.length < this.history.length) {
-        // Even if the model hasn't called `plan` yet, never let compaction
-        // erase its knowledge of which files it already created in this session.
-        base.splice(base[0]?.role === "system" ? 1 : 0, 0, {
-          role: "user",
-          content:
-            "[SESSION FILES ON DISK — already created/edited in this session; do NOT recreate them from scratch]\n" +
-            [...this.sessionFiles.entries()].map(([f, st]) => `${f} (${st})`).join(", "),
-        });
-      }
-      // PLAN COMPLIANCE (live 31/10: gpt-oss charged into fixes and ignored
-      // the plan-first instruction): a short standing note in the anchor slot
-      // until the model records its state ONCE. It vanishes the moment the
-      // plan tool fires — same enforcement shape as [verification required].
-      if (!this.taskState && turnToolCalls > 0) {
-        base.splice(base[0]?.role === "system" ? 1 : 0, 0, {
-          role: "user",
-          content:
-            "[plan required] You have executed tool calls but recorded NO task state. Call the plan tool THIS round " +
-            "(objective / per-file statuses / next step / open issue), then continue working. The state is what keeps you oriented after compaction.",
-        });
-      }
-      this.lastEstTokens = estimateMessagesTokens(base);
+      // Phase 1a: the prompt-window construction (emergency tier, compaction,
+      // task-state/session-files/plan-required anchors) moved VERBATIM to
+      // agent/round-context.ts — run() orchestrates, round-context builds.
+      const base = await buildRoundBase({
+        history: this.history,
+        emergencyWindow,
+        turnToolCalls,
+        sessionFiles: this.sessionFiles,
+        taskState: this.taskState,
+        anchor: this.taskStateAnchor(),
+        tokenBudget: this.tokenBudget(),
+        fitToBudget: (h, b) => this.fitToBudget(h, b),
+      });
+      this.lastEstTokens = estimateRoundTokens(base);
 
       const stream = this.ui.assistantStreamStart();
       // LIVE EXECUTION: as soon as a <mtool>…</mtool> block CLOSES inside the
@@ -3620,29 +3586,6 @@ export class Agent {
    *  template 500s on orphan tool_calls (live 31/10: Jinja CallExpression
    *  crash → 8 retries → fatal). Orphan tool results are dropped; assistants
    *  whose results were cut keep their text with the calls stripped. */
-  private sanitizeToolPairs(msgs: ChatMessage[]): ChatMessage[] {
-    const out: ChatMessage[] = [];
-    for (let i = 0; i < msgs.length; i++) {
-      const m = msgs[i];
-      if (m.role === "tool") {
-        const prev = out[out.length - 1];
-        if (!prev || prev.role !== "assistant" || !prev.toolCalls?.length) continue; // orphan → drop
-        out.push(m);
-        continue;
-      }
-      if (m.role === "assistant" && m.toolCalls?.length) {
-        let j = i + 1;
-        let tools = 0;
-        while (j < msgs.length && msgs[j].role === "tool") { j++; tools++; }
-        if (tools === 0) { out.push({ ...m, toolCalls: undefined }); continue; } // sever gracefully
-        out.push(m);
-        continue;
-      }
-      out.push(m);
-    }
-    return out;
-  }
-
   /** ROADMAP 0.5: build the pending state ledger (called fire-and-forget from
    *  teardown — the turn is over, the slot is free, nothing competes). A
    *  failed build is silent: the deterministic tiers keep working forever. */
