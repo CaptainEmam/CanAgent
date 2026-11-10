@@ -9,6 +9,7 @@
  * pendingVerification} and syncs the fields back — every other use site in
  * run() is untouched. New verification-economics rules go HERE. */
 import type { ParsedToolCall } from "./toolparse";
+import { exitOk } from "./evidence"; // Phase 2: the ONE success stamp
 
 export interface VerificationState {
   lastRoundHadError: boolean;
@@ -58,7 +59,7 @@ export function reconcileRoundOutcome(
       // advisory interceptor must not re-arm on the model's next (real)
       // success report (live: truthful "created and ran successfully"
       // got intercepted → phantom polish → max-iterations burn).
-      if (roundOutputs.some((o) => o.includes("exit code: 0 (success)"))) {
+      if (roundOutputs.some(exitOk)) {
         state.hadPriorFailure = false;
         state.pendingVerification = false;
       }
@@ -108,7 +109,7 @@ export function reconcileVerificationSuccess(
       roundCalls.some((c) => c.name === "bash") &&
       roundOutputs.some(
         (o) =>
-          o.includes("exit code: 0 (success)") &&
+          exitOk(o) &&
           !/(===+ FAILURES ===+|\bFAILED\s*\(|\bFAILED\b|\bAssertionError\b)/.test(o),
       );
     if (success && state.pendingVerification) {
@@ -122,7 +123,7 @@ export function reconcileVerificationSuccess(
   // legacy branch: classification only — no verifiedExecutionSuccess concept
   const success =
     roundCalls.some((c) => c.name === "bash") &&
-    roundOutputs.some((o) => o.includes("exit code: 0 (success)"));
+    roundOutputs.some(exitOk);
   if (success && state.pendingVerification) {
     return {
       success,

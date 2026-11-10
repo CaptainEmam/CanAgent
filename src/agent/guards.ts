@@ -5,6 +5,8 @@
  *
  * First extraction (live-proven, moved VERBATIM from run()): the bash
  * command-loop guard. */
+import { exitOk } from "./evidence"; // Phase 2: the ONE success stamp
+
 export interface GuardVerdict {
   /** end the turn (repeat cap reached) */
   block: boolean;
@@ -51,7 +53,7 @@ export class CommandLoopGuard {
   /** Transition for ONE executed bash call. `output` is the tool result. */
   observe(cmd: string, output: string): GuardVerdict {
     const trimmed = String(cmd || "").trim();
-    const isSuccess = output.includes("exit code: 0 (success)");
+    const isSuccess = exitOk(output); // Phase 2: the ONE success stamp
     if (isSuccess) {
       this.reset();
       return { ...NO_VERDICT };

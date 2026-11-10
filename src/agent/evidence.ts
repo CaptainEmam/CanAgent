@@ -1,0 +1,93 @@
+/* ── Phase 2 (refactor plan, session RCA 10/11): EVIDENCE ────────────────
+ * ONE source of truth for tool-output classification — the exit-code
+ * reading, the failure signatures, and the command-class regexes that run(),
+ * execToolCall() and the guards previously re-implemented inline (six sites,
+ * three dialects of "did this fail?"). Every predicate and regex here is
+ * moved VERBATIM from its original site — zero behavior change. The value:
+ * a locale/shell-format drift or a false-positive fix lands in ONE place,
+ * with contract tests pinning each dialect.
+ * Ownership: output/command classification lives HERE. New evidence rules
+ * go here — never back inline. */
+
+/* ── command-class regexes (moved VERBATIM from agent.ts) ─────────────── */
+
+/** Bash commands that ARE test suites — their summaries live at the END of
+ *  the output, so truncation must keep head + tail, not head only. */
+export const TEST_CMD_RE =
+  /\b(pytest|py\.test|unittest|nose2|tox|vitest|jest|mocha|playwright test|npm (run |ci )?test|yarn test|node --test|cargo test|go test|gradle test|mvn test|dotnet test|make test)\b|\bnode\s+\S*test\S*/;
+
+/** Commands whose SUCCESS constitutes real verification of written code —
+ *  test suites (TEST_CMD_RE) plus compile/parse checks. An arbitrary script
+ *  run (`python _runner.py` printing diagnostics) is NOT verification: the
+ *  live session locked finished files as "verified" after such a diagnostic
+ *  passed while the test suite was RED, blocking the actual fix. */
+export const VERIFICATION_CMD_RE =
+  /\b(pytest|py\.test|unittest|nose2|tox|vitest|jest|mocha|playwright test|npm (run |ci )?test|yarn test|node --test|cargo test|go test|gradle test|mvn test|dotnet test|make test|compileall|py_compile|tsc|ruff check|npm run (?:typecheck|check|lint))\b|\bnode\s+\S*test\S*/;
+
+/** R2 (session RCA 10/11): read-only diagnostic commands may be re-run
+ *  legitimately — after editing a script, re-running the SAME pytest (or an
+ *  import probe) is the intended loop, not churn (live: a REWRITTEN diag
+ *  script's re-run was blocked as "already succeeded", killing the one
+ *  decisive diagnostic the STOP feedback itself demanded). Only a command at
+ *  a COMMAND POSITION (start of input or after &/|/&&) matches — so
+ *  `pip install pytest` can never slip through. Mutating commands (installs,
+ *  writes) keep the tight 2× cap. */
+export const DIAGNOSTIC_CMD_RE =
+  /(?:^|[)&|]\s*)(?:pytest|py\.test|python[0-9.]*\s+(?:-m\s+)?(?:pytest|compileall)|python[0-9.]*\s+-[cI]\s|python[0-9.]*\s+(?:tests|test)[\\/]|node\s+(?:-e|-p)\s|git\s+(?:status|diff|log|show)|npm\s+(?:run\s+)?test\b|vitest|jest|mocha)/;
+
+/* ── output predicates (moved VERBATIM from their inline sites) ───────── */
+
+/** The bash tool's success stamp (the ONE canonical success marker). */
+export function exitOk(output: string): boolean {
+  return output.includes("exit code: 0 (success)");
+}
+
+/** VERBATIM from run()'s anti-repetition `failed` helper: a hard ERROR
+ *  marker or a non-zero exit code. NOTE: "ERROR:" inside a NO-OP-WRITE
+ *  notice still counts here — the NO-OP exclusion lives only in the
+ *  roundHasFailureSig dialect (parity with the original). */
+export function outputFailed(output: string): boolean {
+  return /(^|\n)ERROR:/.test(output) || /exit code: (?!0\b)/.test(output);
+}
+
+/** VERBATIM from run()'s roundHasFailure: the ROUND-level failure dialect —
+ *  deliberately BROADER than outputFailed (FAILED summaries and tracebacks
+ *  count even when the exit stamp was truncated away), and it EXCLUDES the
+ *  NO-OP-WRITE rejection (a refused no-op is not a real failure). */
+export function roundHasFailureSig(outputs: string[]): boolean {
+  return outputs.some((o) =>
+    (/(^|\n)ERROR:/.test(o) && !o.includes("NO-OP WRITE REJECTED")) ||
+    /exit code: (?!0\b)/.test(o) ||
+    /\bFAILED\b/.test(o) ||
+    /Traceback \(most recent call last\):/.test(o),
+  );
+}
+
+/** VERBATIM from run()'s currentRoundFailed: the BOOKKEEPING dialect — the
+ *  broadest one (adds the FAILURES banner, FAILED( and AssertionError
+ *  markers) because it drives the failure-state ledger and verification
+ *  nudges, where under-counting is the dangerous direction. */
+export function currentRoundFailedSig(outputs: string[]): boolean {
+  return outputs.some((o) =>
+    (/(^|\n)ERROR:/.test(o) && !o.includes("NO-OP WRITE REJECTED")) ||
+    /exit code: (?!0\b)/.test(o) ||
+    /===+ FAILURES ===+/.test(o) ||
+    /\bFAILED\s*\(/.test(o) ||
+    /\bFAILED\b/.test(o) ||
+    /\bAssertionError\b/.test(o) ||
+    /Traceback \(most recent call last\):/.test(o),
+  );
+}
+
+/** VERBATIM from execToolCall's successSig booking check: the LEDGER
+ *  dialect — a call that errored (ERROR:) or exited non-zero is never
+ *  booked as a success signature. */
+export function ledgerFailed(output: string): boolean {
+  return /(^|\n)ERROR:|exit code: [1-9]/.test(output);
+}
+
+/** VERBATIM from run()'s bashSucceeded: ANY bash output in the round
+ *  carries the success stamp. */
+export function bashSucceededIn(outputs: string[]): boolean {
+  return outputs.some(exitOk);
+}

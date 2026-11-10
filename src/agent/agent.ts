@@ -22,6 +22,18 @@ import { RoundGuards } from "./round-guards";
 import { RoundScanner, batchHeldNote, type DeferredResult } from "./round-executor";
 import { reconcileRoundOutcome, reconcileVerificationSuccess, type VerificationState } from "./verification-ledger";
 import {
+  TEST_CMD_RE,
+  VERIFICATION_CMD_RE,
+  DIAGNOSTIC_CMD_RE,
+  exitOk,
+  outputFailed,
+  roundHasFailureSig,
+  currentRoundFailedSig,
+  ledgerFailed,
+  bashSucceededIn,
+} from "./evidence";
+export { DIAGNOSTIC_CMD_RE }; // existing importer API (rca-fixes.test.cjs)
+import {
   CommandLoopGuard,
   HangGuard,
   MalformedGuard,
@@ -332,30 +344,10 @@ function droppedTranscript(dropped: ChatMessage[]): string {
 }
 
 
-/** Bash commands that ARE test suites — their summaries live at the END of
- *  the output, so truncation must keep head + tail, not head only. */
-const TEST_CMD_RE =
-  /\b(pytest|py\.test|unittest|nose2|tox|vitest|jest|mocha|playwright test|npm (run |ci )?test|yarn test|node --test|cargo test|go test|gradle test|mvn test|dotnet test|make test)\b|\bnode\s+\S*test\S*/;
-
-/** Commands whose SUCCESS constitutes real verification of written code —
- *  test suites (TEST_CMD_RE) plus compile/parse checks. An arbitrary script
- *  run (`python _runner.py` printing diagnostics) is NOT verification: the
- *  live session locked finished files as "verified" after such a diagnostic
- *  passed while the test suite was RED, blocking the actual fix. */
-const VERIFICATION_CMD_RE =
-  /\b(pytest|py\.test|unittest|nose2|tox|vitest|jest|mocha|playwright test|npm (run |ci )?test|yarn test|node --test|cargo test|go test|gradle test|mvn test|dotnet test|make test|compileall|py_compile|tsc|ruff check|npm run (?:typecheck|check|lint))\b|\bnode\s+\S*test\S*/;
-
-/** R2 (session RCA 10/11): read-only diagnostic commands may be re-run
- *  legitimately — after editing a script, re-running the SAME pytest (or an
- *  import probe) is the intended loop, not churn (live: a REWRITTEN diag
- *  script's re-run was blocked as "already succeeded", killing the one
- *  decisive diagnostic the STOP feedback itself demanded). Only a command at
- *  a COMMAND POSITION (start of input or after &/|/&&) matches — so
- *  `pip install pytest` can never slip through. Mutating commands (installs,
- *  writes) keep the tight 2× cap. */
-const DIAGNOSTIC_CMD_RE =
-  /(?:^|[)&|]\s*)(?:pytest|py\.test|python[0-9.]*\s+(?:-m\s+)?(?:pytest|compileall)|python[0-9.]*\s+-[cI]\s|python[0-9.]*\s+(?:tests|test)[\\/]|node\s+(?:-e|-p)\s|git\s+(?:status|diff|log|show)|npm\s+(?:run\s+)?test\b|vitest|jest|mocha)/;
-export { DIAGNOSTIC_CMD_RE };
+/** Bash command classes + output predicates — moved VERBATIM to
+ *  agent/evidence.ts (Phase 2: ONE source of truth for outcome
+ *  classification); imported back below. The DIAGNOSTIC_CMD_RE re-export
+ *  at the bottom of this file keeps the existing importer API unchanged. */
 
 /** Repeat-detection signature — moved VERBATIM to toolparse.ts (Phase 1b):
  *  tool-call identity belongs beside the parser family; imported back below. */
@@ -1991,7 +1983,7 @@ export class Agent {
       //     reply — execute at most 2 of them, then inject strategy feedback once.
       // (2) round-level: identical failing ROUNDS — feedback after 2, stop after 4.
       const sig = roundCalls.map((c) => `${c.name}\u0000${JSON.stringify(c.args)}`).join("|");
-      const failed = (o: string) => /(^|\n)ERROR:/.test(o) || /exit code: (?!0\b)/.test(o);
+      const failed = outputFailed; // Phase 2: the ledger-free dialect lives in evidence.ts
       const allFailed = roundOutputs.length > 0 && roundOutputs.every(failed);
       const toolsExecuted = collect.length > 0 || executedFinal > 0;
       let dupFeedbackSent = false;
@@ -2038,7 +2030,7 @@ export class Agent {
             typeof c.args.command === "string" &&
             VERIFICATION_CMD_RE.test(c.args.command) &&
             roundOutputs[i] !== undefined &&
-            /exit code: 0 \(success\)/.test(roundOutputs[i]),
+            exitOk(roundOutputs[i]),
         );
         const verdict = guards.roundFailure.observe(sig, allFailed, verifiedThisRound);
         for (const ev of verdict.events) {
@@ -2071,7 +2063,7 @@ export class Agent {
       for (const c of roundCalls) {
         if ((c.name === "write" || c.name === "edit") && typeof c.args.path === "string") touched.push(c.args.path);
       }
-      const bashSucceeded = roundOutputs.some((o) => o.includes("exit code: 0 (success)"));
+      const bashSucceeded = bashSucceededIn(roundOutputs); // Phase 2: evidence.ts
       // turn-scoped verification ledger (phantom-polish lock): ONLY a
       // verification-class command (test suite / compile check) that SUCCEEDS
       // marks files as verified — a diagnostic script run (`python
@@ -2080,12 +2072,8 @@ export class Agent {
       // every file as "verified", blocking the actual fix behind "file
       // locked" while tests stayed broken.
       for (const t of touched) this.filesWrittenTurn.add(normPath(t));
-      const roundHasFailure = roundOutputs.some((o) =>
-        (/(^|\n)ERROR:/.test(o) && !o.includes("NO-OP WRITE REJECTED")) ||
-        /exit code: (?!0\b)/.test(o) ||
-        /\bFAILED\b/.test(o) ||
-        /Traceback \(most recent call last\):/.test(o),
-      );
+      // Phase 2: the round-level failure dialect lives in evidence.ts
+      const roundHasFailure = roundHasFailureSig(roundOutputs);
       // R7: arm on ANY failing verification-class command this round — a lone
       // red pytest round (no other bash in the round) must arm too, or the
       // later green run never grants the budget extension (guard-sim S3/S5).
@@ -2095,7 +2083,7 @@ export class Agent {
           typeof c.args.command === "string" &&
           VERIFICATION_CMD_RE.test(c.args.command) &&
           roundOutputs[i] !== undefined &&
-          !/exit code: 0 \(success\)/.test(roundOutputs[i]),
+          !exitOk(roundOutputs[i]),
       );
       if (redVerifyThisRound) guards.armRed(); // R7: lone-red rounds arm too (guard-sim S3b)
       if (roundHasFailure) {
@@ -2116,7 +2104,7 @@ export class Agent {
             typeof c.args.command === "string" &&
             VERIFICATION_CMD_RE.test(c.args.command) &&
             roundOutputs[i] !== undefined &&
-            !/exit code: 0 \(success\)/.test(roundOutputs[i]),
+            !exitOk(roundOutputs[i]),
         );
         if (failedVerify) {
           try { markVerdict(getCwd(), "red"); } catch { /* ledger best-effort */ }
@@ -2212,15 +2200,8 @@ export class Agent {
         // total cap (4/turn) still bounds pathological refusal loops.
         refusalGuard.noteProgress();
 
-        const currentRoundFailed = roundOutputs.some((o) =>
-          (/(^|\n)ERROR:/.test(o) && !o.includes("NO-OP WRITE REJECTED")) ||
-          /exit code: (?!0\b)/.test(o) ||
-          /===+ FAILURES ===+/.test(o) ||
-          /\bFAILED\s*\(/.test(o) ||
-          /\bFAILED\b/.test(o) ||
-          /\bAssertionError\b/.test(o) ||
-          /Traceback \(most recent call last\):/.test(o),
-        );
+        // Phase 2: the broadest (bookkeeping) failure dialect — evidence.ts
+        const currentRoundFailed = currentRoundFailedSig(roundOutputs);
 
         // Phase 1d: the failure-state reconciliation moved VERBATIM to
         // agent/verification-ledger.ts (pure function, snapshot in/out —
@@ -3140,7 +3121,7 @@ export class Agent {
         : result.meta;
       this.ui.toolDone(call.name, call.args, result.truncated === true, uiMeta);
       // book a successful execution for the turn-level redundancy guard
-      if (!/(^|\n)ERROR:|exit code: [1-9]/.test(result.output)) {
+      if (!ledgerFailed(result.output)) { // Phase 2: ledger dialect in evidence.ts
         this.successSig.set(turnSig, (this.successSig.get(turnSig) ?? 0) + 1);
         if (call.name === "write" || call.name === "edit" || call.name === "bash" || call.name === "pyrun") {
           for (const k of [...this.successSig.keys()]) {
