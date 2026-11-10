@@ -46,7 +46,7 @@ const cfg = { model: "koboldcpp/gpt-oss-20b-F16", baseURL: "http://127.0.0.1:999
     const sys3 = a3.history[0].content;
     assert(sys3.includes("truncated — keep AGENTS.md under ~100 lines"), "mem: runaway file capped with a notice");
     const memSection = sys3.split("auto-injected from the workspace root")[1] ?? "";
-    assert(memSection.length > 0 && memSection.length < 4400, `mem: capped section ≤4.4k chars (got ${memSection.length})`);
+    assert(memSection.length > 0 && memSection.length < 4800, `mem: capped section ≤4.8k chars (got ${memSection.length})`);
 
     // (e) empty file → treated as absent (the injection marker must vanish;
     // the prompt's own PROJECT MEMORY discipline section is fine to stay)

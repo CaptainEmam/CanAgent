@@ -31,6 +31,7 @@ import {
   currentRoundFailedSig,
   ledgerFailed,
   bashSucceededIn,
+  INSTALL_CMD_RE,
 } from "./evidence";
 export { DIAGNOSTIC_CMD_RE }; // existing importer API (rca-fixes.test.cjs)
 import {
@@ -1321,9 +1322,15 @@ export class Agent {
     const base = this.nativeTools
       ? nativeSystemPrompt(getCwd(), new Date().toDateString())
       : systemPrompt(getCwd(), new Date().toDateString(), pluginTools);
-    return this.harmonyFamily
+    // LIVE 10/11 (calculator session RCA): an English request into a restored
+    // all-Arabic history produced ARABIC narration from round 1 — the model
+    // followed the DOMINANT history language, not the user's. The law now
+    // rides INSIDE the system prompt every round (langTail keys on the last
+    // real user message), not only on harness notices.
+    return (this.harmonyFamily
       ? base + HARMONY_PLAN_SECTION + envSection + memory + map + skillsSection + modeSection
-      : base + envSection + memory + map + skillsSection + modeSection;
+      : base + envSection + memory + map + skillsSection + modeSection) +
+      "\n\n# LANGUAGE LAW (refreshed every round — overrides ALL other signals)" + langTail(this.history);
   }
 
   /** OpenAI `tools:` array generated from the real tool specs, so harmony
@@ -2804,8 +2811,14 @@ export class Agent {
       // → must use write"). On SUBSTANTIAL tasks (user text >150 chars), file
       // mutations stay locked until the plan tool records the state. 2 blocks
       // max → the gate opens anyway (honest degradation, never a wall).
+      // LIVE 10/11 (calculator RCA): `pip install` ran BEFORE the plan — the
+      // gate only saw write/edit. Package installs are mutating too (env-
+      // shaping), so the gate now covers INSTALL_CMD_RE bash as well.
       const mutatingFile = call.name === "write" || call.name === "edit";
-      if (mutatingFile && !this.taskState && !this.planGateOpen && this.turnUserText.length > 100) {
+      const installBash =
+        call.name === "bash" &&
+        INSTALL_CMD_RE.test(String(call.args.command ?? ""));
+      if ((mutatingFile || installBash) && !this.taskState && !this.planGateOpen && this.turnUserText.length > 100) {
         this.planGateBlocks++;
         if (this.planGateBlocks <= 2) {
           putResult(
@@ -2813,7 +2826,7 @@ export class Agent {
               'Call the plan tool NOW: {"name":"plan","args":{"objective":"…","files":"path: state; …","next_step":"…","open_issue":"…"}} — then re-issue this exact call.',
           );
           this.ui.toolError(call.name, "plan required: task state not recorded");
-          this.ui.warn(`⚠ plan gate: ${call.name} blocked until the task state is recorded (${this.planGateBlocks}/2)`);
+          this.ui.warn(`⚠ plan gate: ${call.name}${installBash ? " (package install)" : ""} blocked until the task state is recorded (${this.planGateBlocks}/2)`);
           return;
         }
         this.planGateOpen = true;

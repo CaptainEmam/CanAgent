@@ -35,6 +35,14 @@ export const VERIFICATION_CMD_RE =
 export const DIAGNOSTIC_CMD_RE =
   /(?:^|[)&|]\s*)(?:pytest|py\.test|python[0-9.]*\s+(?:-m\s+)?(?:pytest|compileall)|python[0-9.]*\s+-[cI]\s|python[0-9.]*\s+(?:tests|test)[\\/]|node\s+(?:-e|-p)\s|git\s+(?:status|diff|log|show)|npm\s+(?:run\s+)?test\b|vitest|jest|mocha)/;
 
+/** LIVE 10/11 (calculator session RCA): the plan gate locked file mutations
+ *  until the task state was recorded — but `pip install` slipped through the
+ *  bash side and ran BEFORE the plan. Package installation is a mutating,
+ *  environment-shaping action; it belongs behind the same gate. A pure query
+ *  (`pip show`, `pip list`) never matches — only the install/add verbs do. */
+export const INSTALL_CMD_RE =
+  /\b(?:pip[0-9]*|uv)\s+(?:install|add)\b|\b(?:npm|yarn|pnpm)\s+(?:install|add|ci)\b|\bapt(?:-get)?\s+install\b|\bchoco\s+install\b|\bwinget\s+install\b/;
+
 /* ── output predicates (moved VERBATIM from their inline sites) ───────── */
 
 /** The bash tool's success stamp (the ONE canonical success marker). */

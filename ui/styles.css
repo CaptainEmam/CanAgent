@@ -381,6 +381,14 @@ html, body, #app { direction: ltr; }
 .msg.narration.tg-narr {
   font-size: 13.5px; font-weight: 500; color: var(--text-dim);
   line-height: 1.55; padding: 1px 8px;
+  /* LIVE 10/11 (calculator RCA): Arabic narration with unicode-bidi:plaintext
+     resolved its paragraph direction to RTL → text-align:start pushed every
+     step line to the FAR RIGHT edge, visually DETACHED from the left-aligned
+     tool rows it announces (user: 'الخطوات منفصلة عن مكان الشغل' — only in
+     Arabic sessions). The timeline column is pinned LTR by design, so the
+     step lines align LEFT like the rows they precede; letter order inside
+     each line stays natural RTL via unicode-bidi:plaintext above. */
+  text-align: left;
 }
 .msg.narration.tg-narr code { padding: 0 4px; }
 .msg.dim, .dim { align-self: center; color: var(--text-faint); font-size: var(--fs-sm); }
