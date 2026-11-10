@@ -262,11 +262,14 @@ let assistantBuf = null;   // streaming assistant <div>
 let lastFlushedNarration = null; // A0-fix: the narration bubble flushed at tool-start this round
 let toolCounter = 0;
 
-/* Activity persistence constants live HERE (top scope): init() runs early
-   and restoreActivity() reads them — a const below the boot call would be
-   TDZ-dead at that moment. */
+/* Activity persistence constants + merge-chain state live HERE (top scope):
+   init() runs early (clearActivity/restoreActivity touch lastActEl) — any
+   binding they reach that is declared below the boot call is TDZ-dead at
+   that moment (live: "init failed: Cannot access 'lastActEl'" broke the
+   whole init chain — this exact placement is the fix). */
 const ACTIVITY_STORE_KEY = "canagent.activity.v1";
 const ACTIVITY_KEEP = 100;
+let lastActEl = null, lastActCount = 0;
 
 /* ─── boot ─────────────────────────────────────────────────── */
 init();
@@ -3526,8 +3529,6 @@ function actIcon(kind, msg) {
   if (/^[^\w\s]/.test(msg)) return "";
   return kind === "warn" ? "⚠" : kind === "err" ? "⛔" : "•";
 }
-
-let lastActEl = null, lastActCount = 0;
 
 /** Shared card builder (addActivity + restore). count>1 renders the ×N bump. */
 function buildActCard(kind, msg, timeText, count) {
