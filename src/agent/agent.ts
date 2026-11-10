@@ -20,6 +20,7 @@ import { createRescuer, rescueEnabled, type RescuePayload, type Rescuer } from "
 import { buildRoundBase, compressToolMsg, sanitizeToolPairs, estimateRoundTokens } from "./round-context";
 import { RoundGuards } from "./round-guards";
 import { RoundScanner, batchHeldNote, type DeferredResult } from "./round-executor";
+import { reconcileRoundOutcome, reconcileVerificationSuccess, type VerificationState } from "./verification-ledger";
 import {
   CommandLoopGuard,
   HangGuard,
@@ -2221,44 +2222,14 @@ export class Agent {
           /Traceback \(most recent call last\):/.test(o),
         );
 
-        if (this.harmonyFamily) {
-          const isReadOnlyRound =
-            roundCalls.length > 0 &&
-            roundCalls.every(
-              (c) =>
-                c.name === "read" ||
-                c.name === "list" ||
-                c.name === "walk" ||
-                c.name === "grep" ||
-                c.name === "glob" ||
-                c.name === "explore", // ROADMAP 2.3: read-only by construction
-            );
-
-          if (currentRoundFailed) {
-            lastRoundHadError = true;
-            hadPriorFailure = true;
-            pendingVerification = false;
-          } else if (isReadOnlyRound && hadPriorFailure) {
-            // Read-only tools NEVER clear an active failure state
-            lastRoundHadError = true;
-          } else {
-            lastRoundHadError = false;
-            // A PASSING bash run proves any earlier failure is RESOLVED — the
-            // advisory interceptor must not re-arm on the model's next (real)
-            // success report (live: truthful "created and ran successfully"
-            // got intercepted → phantom polish → max-iterations burn).
-            if (roundOutputs.some((o) => o.includes("exit code: 0 (success)"))) {
-              hadPriorFailure = false;
-              pendingVerification = false;
-            }
-          }
-        } else {
-          lastRoundHadError = currentRoundFailed;
-          if (currentRoundFailed) {
-            hadPriorFailure = true;
-            pendingVerification = false; // still broken, needs fix first
-          }
-        }
+        // Phase 1d: the failure-state reconciliation moved VERBATIM to
+        // agent/verification-ledger.ts (pure function, snapshot in/out —
+        // every other use of these locals in run() is untouched).
+        const vstate: VerificationState = { lastRoundHadError, hadPriorFailure, pendingVerification };
+        reconcileRoundOutcome(vstate, { roundCalls, roundOutputs, currentRoundFailed, harmonyFamily: this.harmonyFamily });
+        lastRoundHadError = vstate.lastRoundHadError;
+        hadPriorFailure = vstate.hadPriorFailure;
+        pendingVerification = vstate.pendingVerification;
         // mirror for execToolCall (phantom-polish lock exemption)
         this.lastRoundFailed = lastRoundHadError;
 
@@ -2337,44 +2308,17 @@ export class Agent {
         }
 
         // Did this round run a verification command that succeeded?
-        if (this.supervisorGuards) {
-          const isSyntaxCheck = roundCalls.some(
-            (c) =>
-              c.name === "bash" &&
-              typeof c.args.command === "string" &&
-              /\b(node\s+-c\b|python\s+-m\s+py_compile\b|compileall\b)/i.test(c.args.command),
+        // Phase 1d: classification + carve-outs + state clears moved VERBATIM
+        // to agent/verification-ledger.ts (snapshot in/out, branch parity).
+        {
+          const vres = reconcileVerificationSuccess(
+            { lastRoundHadError, hadPriorFailure, pendingVerification },
+            { roundCalls, roundOutputs, supervisorGuards: this.supervisorGuards },
           );
-          const isImportOnly = roundCalls.some(
-            (c) =>
-              c.name === "bash" &&
-              typeof c.args.command === "string" &&
-              /python\s+-c\s+["']import\b/i.test(c.args.command),
-          );
-          const ranVerificationSuccess =
-            !isImportOnly &&
-            !isSyntaxCheck &&
-            roundCalls.some((c) => c.name === "bash") &&
-            roundOutputs.some(
-              (o) =>
-                o.includes("exit code: 0 (success)") &&
-                !/(===+ FAILURES ===+|\bFAILED\s*\(|\bFAILED\b|\bAssertionError\b)/.test(o),
-            );
-          if (ranVerificationSuccess) {
-            verifiedExecutionSuccess = true;
-            if (pendingVerification) {
-              pendingVerification = false;
-              hadPriorFailure = false;
-              lastRoundHadError = false;
-            }
-          }
-        } else {
-          const ranVerificationSuccess =
-            roundCalls.some((c) => c.name === "bash") &&
-            roundOutputs.some((o) => o.includes("exit code: 0 (success)"));
-          if (ranVerificationSuccess && pendingVerification) {
-            pendingVerification = false;
-            hadPriorFailure = false;
-          }
+          pendingVerification = vres.cleared.pendingVerification;
+          hadPriorFailure = vres.cleared.hadPriorFailure;
+          lastRoundHadError = vres.cleared.lastRoundHadError;
+          if (this.supervisorGuards && vres.success) verifiedExecutionSuccess = true;
         }
 
         continue;
