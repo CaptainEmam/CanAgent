@@ -540,6 +540,7 @@ html, body, #app { direction: ltr; }
 .t-diff { font-family: var(--font-mono); font-size: var(--fs-xs); flex: none; }
 .t-diff .t-add { color: var(--success); }
 .t-diff .t-rem { color: var(--danger); }
+.tl-nocmd { color: var(--text-faint); font-style: italic; }
 .t-mark { font-size: var(--fs-sm); flex: none; color: var(--text-faint); }
 .t-mark.ok { color: var(--success); }
 .t-mark.bad { color: var(--danger); }

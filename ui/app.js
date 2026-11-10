@@ -1384,7 +1384,7 @@ function addToolChip(id, name, args) {
       `<span class="tl-line">` +
       `<span class="tl-act">${toolIcon(name)}</span>` +
       `<span class="tl-verb">Terminal</span>` +
-      `<span class="tl-target mono" dir="ltr" title="${escAttr(cmd)}">${esc(short(cmd, 130))}</span>` +
+      `<span class="tl-target mono" dir="ltr" title="${escAttr(cmd)}">${cmd.trim() ? esc(short(cmd, 130)) : `<span class="tl-nocmd">(no command sent)</span>`}</span>` +
       `<span class="t-mark">⋯</span>` +
       `<span class="tl-chev">⌄</span>` +
       `</span>` +

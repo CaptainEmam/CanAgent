@@ -2833,6 +2833,25 @@ export class Agent {
         this.ui.warn("⚠ plan gate opened after 2 blocks — proceeding without recorded state");
       }
 
+      // LIVE 11/11 (snake session RCA): Qwen3.6 issued THREE bash calls with
+      // EMPTY arguments — the generic "Missing required parameter: command"
+      // error never showed the model WHAT it had sent, so it repeated the
+      // identical empty call 3× (3 ghost Terminal rows + 3 burned rounds).
+      // Teach instead of scold: echo the received args back with the exact
+      // resend shape.
+      if (call.name === "bash" && !String(call.args.command ?? "").trim()) {
+        const received = Object.keys(call.args ?? {}).length
+          ? JSON.stringify(call.args).slice(0, 300)
+          : "(NO arguments at all — the tool call arrived with empty args)";
+        putResult(
+          'ERROR: bash call has NO command. Received args: ' + received + '\n' +
+            'Resend the call in EXACTLY this shape:\n' +
+            '{"name":"bash","args":{"command":"<the full command here>"}}',
+        );
+        this.ui.toolError(call.name, "bash: empty command — args echoed back");
+        return;
+      }
+
       // PLAN MODE GATE (ROADMAP 1.5): read-only enforcement — mutating
       // built-ins AND mutating browser/computer plugin actions are blocked
       // with an honest redirect; observations (snapshot/screenshot/tree/
