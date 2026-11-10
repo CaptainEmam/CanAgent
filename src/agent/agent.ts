@@ -2231,6 +2231,18 @@ export class Agent {
         /\bFAILED\b/.test(o) ||
         /Traceback \(most recent call last\):/.test(o),
       );
+      // R7: arm on ANY failing verification-class command this round — a lone
+      // red pytest round (no other bash in the round) must arm too, or the
+      // later green run never grants the budget extension (guard-sim S3/S5).
+      const redVerifyThisRound = roundCalls.some(
+        (c, i) =>
+          c.name === "bash" &&
+          typeof c.args.command === "string" &&
+          VERIFICATION_CMD_RE.test(c.args.command) &&
+          roundOutputs[i] !== undefined &&
+          !/exit code: 0 \(success\)/.test(roundOutputs[i]),
+      );
+      if (redVerifyThisRound) hadRedVerification = true;
       if (roundHasFailure) {
         // the latest state has an error → nothing written this turn is
         // "verified" anymore (verified = the CURRENT code passed, not an
@@ -2252,7 +2264,6 @@ export class Agent {
             !/exit code: 0 \(success\)/.test(roundOutputs[i]),
         );
         if (failedVerify) {
-          hadRedVerification = true; // R7: arms the adaptive budget for the red→green transition
           try { markVerdict(getCwd(), "red"); } catch { /* ledger best-effort */ }
         }
         if (verifyRan) {
