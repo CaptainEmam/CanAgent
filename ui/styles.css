@@ -480,7 +480,9 @@ html, body, #app { direction: ltr; }
 .tg-time { font-size: var(--fs-xs); color: var(--text-faint); }
 .tg-chevron { margin-inline-start: auto; color: var(--text-faint); transition: transform var(--t-fast) var(--ease); }
 .tool-group.collapsed .tg-chevron { transform: rotate(180deg); }
-.tg-body { display: flex; flex-direction: column; gap: 2px; padding-top: 2px; }
+/* UI polish #4: breathing room between timeline rows — the feed reads as
+   organized steps instead of a dense wall (was gap: 2px) */
+.tg-body { display: flex; flex-direction: column; gap: 8px; padding-top: 4px; }
 .tg-body .msg.narration { align-self: stretch; padding: 2px 8px; }
 .tl-row {
   display: flex; align-items: baseline; gap: 8px; padding: 4px 8px;
@@ -488,6 +490,11 @@ html, body, #app { direction: ltr; }
   transition: background var(--t-fast) var(--ease);
 }
 .tl-row:hover { background: color-mix(in srgb, var(--surface-2) 55%, transparent); }
+/* UI polish #2: the row's inline content lives in ONE nowrap line so a long
+   target SHRINKS with ellipsis (never wraps to a second line) while the
+   hover-only chevron stays glued to the text end. Detail blocks (diffs,
+   terminal output) are siblings and still drop below via row wrap. */
+.tl-line { display: flex; align-items: baseline; gap: 8px; flex: 0 1 auto; min-width: 0; }
 .tl-act { width: 18px; text-align: center; flex: none; font-size: var(--fs-md); color: var(--text-dim); }
 .tl-row.running .tl-act { color: var(--accent); }
 /* UX 2.1 — named verb (Edit/Read/Terminal…): quiet dim label, video-spec */
@@ -515,7 +522,9 @@ html, body, #app { direction: ltr; }
 .tl-name { color: var(--text); font-weight: 600; flex: none; }
 .tl-dir { color: var(--text-faint); font-size: var(--fs-xs); flex: none; }
 .tl-target, .g-cwd { font-family: var(--font-mono); font-size: var(--fs-sm); color: var(--text); direction: ltr; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.tl-target { flex: 1; }
+.tl-target { /* UI polish #2: shrink-to-content so the chevron sits right after the text (was flex:1 → pushed to the far edge) */
+  flex: 0 1 auto; min-width: 0;
+}
 .t-ext {
   font-family: var(--font-mono); font-size: var(--fs-xs); padding: 1px 6px; border-radius: var(--r-sm);
   background: var(--surface-3); color: var(--text-dim); flex: none;
@@ -528,8 +537,18 @@ html, body, #app { direction: ltr; }
 .t-mark.bad { color: var(--danger); }
 .t-mark.held { color: var(--warn); }
 .t-mark.unk { color: var(--text-faint); }
+/* UI polish request #1: terminal ✓/✗/held/unk marks stay OUT of the feed —
+   only the animated running "⋯" remains while a step is in flight. */
+.t-mark.ok, .t-mark.bad, .t-mark.held, .t-mark.unk { display: none; }
 .tl-row.running .t-mark { color: var(--accent); animation: breathe 1.2s var(--ease) infinite; }
-.tl-chev { background: none; border: none; color: var(--text-faint); cursor: pointer; font-size: var(--fs-xs); padding: 0 2px; flex: none; transition: transform var(--t-fast) var(--ease); }
+.tl-chev {
+  background: none; border: none; color: var(--text-faint); cursor: pointer;
+  font-size: var(--fs-xs); padding: 0 2px; flex: none;
+  transition: transform var(--t-fast) var(--ease), opacity var(--t-fast) var(--ease);
+  /* UI polish request #2: hidden until the row is hovered (or already open) */
+  opacity: 0;
+}
+.tl-row:hover .tl-chev, .tl-row.open .tl-chev { opacity: 1; }
 .tl-chev:hover { color: var(--text); }
 .tl-row.open .tl-chev { transform: rotate(180deg); }
 .tl-fail {
@@ -611,11 +630,16 @@ html, body, #app { direction: ltr; }
   border-top-color: var(--accent); animation: spin 0.9s linear infinite; display: inline-block;
 }
 .think-time { color: var(--text-faint); font-size: var(--fs-xs); font-family: var(--font-mono); }
-/* VIDEO-SPEC: frozen thought rows end with a quiet chevron */
+/* VIDEO-SPEC: frozen thought rows end with a quiet chevron — UI polish #2/#3:
+   adjacent to the row content (was margin-inline-start:auto → far edge) and
+   hidden until hover or open */
 .think-card.collapsed:not(.no-body)::after {
-  content: "⌄"; margin-inline-start: auto; color: var(--text-faint);
-  font-size: var(--fs-xs); transition: transform var(--t-fast) var(--ease);
+  content: "⌄"; margin-inline-start: 6px; color: var(--text-faint);
+  font-size: var(--fs-xs); opacity: 0;
+  transition: transform var(--t-fast) var(--ease), opacity var(--t-fast) var(--ease);
 }
+.think-card.collapsed:hover:not(.no-body)::after,
+.think-card.collapsed.open:not(.no-body)::after { opacity: 1; }
 .think-card.collapsed.open:not(.no-body)::after { transform: rotate(180deg); }
 /* VIDEO-SPEC: while streaming, the thought is ONE line — dim — inline with the
    label, and the text SLIDES BACK-AND-FORTH inside the row (the video effect)
@@ -634,11 +658,14 @@ html, body, #app { direction: ltr; }
   to { transform: translateX(var(--slide, -60px)); }
 }
 /* VIDEO-SPEC: frozen thought rows carry a dim inline excerpt between the time
-   and the chevron — hidden while the card is open (the full body shows then) */
+   and the chevron — hidden while the card is open (the full body shows then)
+   UI polish #3: the excerpt is ALSO hidden while collapsed — a finished
+   thought shows only "✦ Thought · Xs ⌄"; the text lives behind the click */
 .th-preview {
-  flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   font-size: var(--fs-sm); color: var(--text-faint);
 }
+.think-card.collapsed .th-preview { display: none; }
 .think-card.open .th-preview { display: none; }
 .th-body {
   display: none; flex-basis: 100%; margin-top: 6px; padding-top: 8px; border-top: 1px solid var(--border);

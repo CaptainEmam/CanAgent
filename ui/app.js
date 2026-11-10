@@ -1359,13 +1359,15 @@ function addToolChip(id, name, args) {
     if (S.busy) row.dataset.autoOpen = "1";
     row.dataset.path = args.path;
     row.innerHTML =
+      `<span class="tl-line">` +
       `<span class="tl-act">${toolIcon(name)}</span>` +
       `<span class="tl-verb">${esc(VERB[name])}</span>` +
       `<span class="t-ext" style="background:${EXT_COLORS[ext] || "#64748b"}">${esc(ext.slice(0, 4) || "file")}</span>` +
       `<span class="tl-name" title="${escAttr(args.path)}">${esc(base || args.path)}</span>` +
       (dir ? `<span class="tl-dir" dir="ltr">${esc(dir)}</span>` : "") +
       `<span class="t-diff" dir="ltr"><span class="t-add">+${added}</span><span class="t-rem"> −${removed}</span></span>` +
-      `<span class="tl-chev">⌄</span>`;
+      `<span class="tl-chev">⌄</span>` +
+      `</span>`;
     const detail = buildDiffDetail(name, args, null);
     detail.classList.add("tl-diff-view");
     row.appendChild(detail);
@@ -1380,11 +1382,13 @@ function addToolChip(id, name, args) {
     const cmd = String(args.command ?? "");
     row.className = "tl-row tl-term";
     row.innerHTML =
+      `<span class="tl-line">` +
       `<span class="tl-act">${toolIcon(name)}</span>` +
       `<span class="tl-verb">Terminal</span>` +
       `<span class="tl-target mono" dir="ltr" title="${escAttr(cmd)}">${esc(short(cmd, 130))}</span>` +
       `<span class="t-mark">⋯</span>` +
       `<span class="tl-chev">⌄</span>` +
+      `</span>` +
       `<div class="t-detail t-out"></div>`;
     row.addEventListener("click", (e) => {
       if (e.target.closest(".t-detail")) return;
@@ -1397,10 +1401,12 @@ function addToolChip(id, name, args) {
     const target = String(args.path ?? args.pattern ?? (name === "explore" ? args.task : args.depth ?? ""));
     row.className = "tl-row";
     row.innerHTML =
+      `<span class="tl-line">` +
       `<span class="tl-act">${toolIcon(name)}</span>` +
       `<span class="tl-verb">${esc(VERB[name] || name)}</span>` +
       `<span class="tl-target mono" dir="ltr" title="${escAttr(target)}">${esc(short(target, 130))}</span>` +
-      `<span class="t-mark">⋯</span>`;
+      `<span class="t-mark">⋯</span>` +
+      `</span>`;
   }
   body.appendChild(row);
   toolChips.set(id, row);
