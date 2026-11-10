@@ -170,7 +170,7 @@ button { font-family: inherit; }
 /* Layout core is pinned LTR by design; text bidi stays automatic */
 html, body, #app { direction: ltr; }
 .msg, .tl-row, .act, .f-row, .rp-row, .rp-card, .suggestion, .hint, .session-item,
-.rp-msg, .rp-turn-meta, .a-msg, .approval-summary, .think-card, .checklist, .md,
+.rp-msg, .rp-turn-meta, .a-sum, .a-body, .approval-summary, .think-card, .checklist, .md,
 .pc-text, .pc-chip, .pc-editing textarea, .t-errline, .rp-md {
   unicode-bidi: plaintext;
 }
@@ -814,6 +814,7 @@ body.agent-busy .composer { border-top-color: var(--accent-line); }
 .panel-body { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .pane-toolbar { display: flex; justify-content: flex-end; padding: 6px 10px 0; }
 #files-list, #activity-list { overflow-y: auto; padding: 8px 10px; display: flex; flex-direction: column; gap: 2px; flex: 1; }
+#activity-list { gap: 6px; }
 .f-row {
   display: flex; align-items: center; gap: 8px; padding: 6px 8px; border-radius: var(--r-md);
   font-size: var(--fs-md); transition: background var(--t-fast) var(--ease);
@@ -824,13 +825,42 @@ body.agent-busy .composer { border-top-color: var(--accent-line); }
 .f-dir { color: var(--text-faint); font-size: var(--fs-xs); flex: none; max-width: 90px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .f-time { color: var(--text-faint); font-size: var(--fs-xs); font-family: var(--font-mono); flex: none; }
 .f-row.bump { animation: fileBump 0.8s var(--ease); }
-.act { display: flex; align-items: baseline; gap: 8px; padding: 5px 8px; border-radius: var(--r-md); font-size: var(--fs-md); }
+/* Activity cards: transparent cards with a hair border riding the panel's
+   OWN background (theme-aware via variables — dark & light follow free).
+   Collapsed by default = time + tool icon + one-line summary; a click
+   expands the full message body. */
+.act {
+  display: flex; flex-direction: column;
+  background: transparent;
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  padding: 6px 10px;
+  font-size: var(--fs-md);
+  cursor: pointer;
+  user-select: none;
+  transition: border-color .15s ease, background .15s ease;
+}
+.act:hover { border-color: var(--border-strong); }
+.act.open { background: var(--surface-2); user-select: text; }
+.act .a-head { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
 .act .a-time { color: var(--text-faint); font-size: var(--fs-xs); font-family: var(--font-mono); flex: none; }
-.act .a-msg { flex: 1; overflow-wrap: anywhere; color: var(--text-dim); }
-.act.info .a-msg { color: var(--text-dim); }
-.act.warn .a-msg { color: var(--warn); }
-.act.err .a-msg { color: var(--danger); }
-.a-bump { color: var(--text-faint); font-size: var(--fs-xs); flex: none; }
+.act .a-ico { flex: none; min-width: 1.1em; text-align: center; color: var(--text-faint); }
+.act .a-sum { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-dim); }
+.act.warn .a-ico, .act.warn .a-sum { color: var(--warn); }
+.act.err .a-ico, .act.err .a-sum { color: var(--danger); }
+.act .a-bump { color: var(--text-faint); font-size: var(--fs-xs); flex: none; }
+.act .a-chev { flex: none; color: var(--text-faint); font-size: var(--fs-xs); transition: transform .15s ease; }
+.act.open .a-chev { transform: rotate(90deg); }
+.act .a-body {
+  display: none;
+  margin-top: 6px; padding-top: 6px;
+  border-top: 1px dashed var(--border);
+  white-space: pre-wrap; overflow-wrap: anywhere;
+  color: var(--text-dim);
+}
+.act.warn .a-body { color: var(--warn); }
+.act.err .a-body { color: var(--danger); }
+.act.open .a-body { display: block; }
 .panel-empty { color: var(--text-faint); font-size: var(--fs-md); text-align: center; padding: 24px 12px; }
 #panel-resizer {
   position: absolute; inset-inline-start: -3px; top: 0; bottom: 0; width: 6px;

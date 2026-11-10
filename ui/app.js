@@ -3501,7 +3501,25 @@ function fmtClock(d) {
 /** Activity log entry (newest on top, capped). kind: "warn" | "err" | "info".
  *  REPEAT-MERGE: a flood of identical system warnings (verification nudges,
  *  advisory redirects during a stuck loop) collapses into ONE line with a
- *  ×N counter instead of burying the feed. */
+ *  ×N counter instead of burying the feed.
+ *  CARD UI: every entry renders as a collapsed card (time + tool icon +
+ *  one-line summary); a click expands the FULL message. Tool messages
+ *  ("▶ bash — …") get a dedicated tool glyph; already-glyphed system notes
+ *  (⚠/⛔/…) keep their own glyph and render no second icon. */
+const ACT_TOOL_ICONS = {
+  bash: "❯", pyrun: "❯", run_tests: "✓", edit: "✎", write: "✎",
+  read: "≡", list: "≡", glob: "≡", grep: "≡", walk: "≡",
+  plan: "🗂", explore: "🔎", skill: "📚", webfetch: "🌐", remember: "⛁", workflow: "▦",
+};
+
+function actIcon(kind, msg) {
+  const m = /^▶\s*([a-z_]+)/i.exec(msg);
+  if (m) return ACT_TOOL_ICONS[m[1].toLowerCase()] || "▶";
+  // already-glyphed system messages keep their own leading glyph — no second icon
+  if (/^[^\w\s]/.test(msg)) return "";
+  return kind === "warn" ? "⚠" : kind === "err" ? "⛔" : "•";
+}
+
 let lastActEl = null, lastActCount = 0;
 function addActivity(kind, msg) {
   const list = actListEl();
@@ -3519,15 +3537,38 @@ function addActivity(kind, msg) {
   el.className = "act " + (kind || "info");
   el.dataset.kind = kind || "info";
   el.dataset.msg = msg;
+
+  const head = document.createElement("div");
+  head.className = "a-head";
   const t = document.createElement("span");
   t.className = "a-time mono";
   t.textContent = fmtClock(new Date());
-  const b = document.createElement("span");
-  b.className = "a-msg";
-  b.textContent = msg;
+  head.append(t);
+
+  const ico = actIcon(kind, msg);
+  if (ico) {
+    const i = document.createElement("span");
+    i.className = "a-ico";
+    i.textContent = ico;
+    head.append(i);
+  }
+  const sum = document.createElement("span");
+  sum.className = "a-sum";
+  // the tool glyph already names the tool — drop the redundant "▶ " prefix
+  sum.textContent = msg.replace(/^▶\s*/, "");
   const bump = document.createElement("span");
   bump.className = "a-bump mono";
-  el.append(t, b, bump);
+  const chev = document.createElement("span");
+  chev.className = "a-chev";
+  chev.textContent = "▸";
+  head.append(sum, bump, chev);
+
+  const body = document.createElement("div");
+  body.className = "a-body";
+  body.textContent = msg;
+
+  el.append(head, body);
+  el.addEventListener("click", () => el.classList.toggle("open"));
   list.prepend(el);
   while (list.children.length > 200) list.lastChild.remove();
   lastActEl = el;
