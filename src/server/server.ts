@@ -13,7 +13,7 @@ import fsp from "node:fs/promises";
 import zlib from "node:zlib";
 import { URL } from "node:url";
 
-import { loadConfig, saveConfigPartial, configPath, type Config } from "../config";
+import { loadConfig, saveConfigPartial, configPath, describeEnvOverrides, type Config } from "../config";
 import { Agent } from "../agent/agent";
 import { ServerUi } from "./ui";
 import { getCwd, setWorkspace } from "../runtime";
@@ -28,6 +28,8 @@ import { SessionStore, sessionRowsToMsgs } from "../sessionStore";
 import { createTurnRecorder, listTurns, readTurn, safeTurnName, type TurnRecorder } from "./telemetry";
 // F3: the local API token gate — pure helpers, unit-tested without booting.
 import { needsToken, presentedToken, tokenMatches } from "./auth";
+// F4: OS-handoff launch safety (fs/act "open" allowlist).
+import { isSafeOpenTarget } from "../util/launch-safety";
 
 /* ─── args + bootstrap ─────────────────────────────────────────── */
 
@@ -665,6 +667,9 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
         hasFallbackApiKey: Boolean(String((cfg.fallback as { apiKey?: string } | undefined)?.apiKey ?? "").trim()),
         busy,
         pendingApproval: ui.hasPendingApproval(),
+        // F5: non-null when AGENT_* env vars silently beat the config file —
+        // the UI surfaces it once as a warning banner.
+        envOverride: describeEnvOverrides(),
         queue: steerQueue, // pending steering notes — the UI re-renders chips after refresh
       });
     }
@@ -881,6 +886,19 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
       }
       try {
         if (act === "open") {
+          // F4: "open" hands the file to the OS default handler — on a
+          // model-writable workspace that is one user click away from
+          // executing a planted .bat/.url/.lnk (fs/act bypasses the bash/
+          // write approval flow entirely). Strict non-executable allowlist;
+          // "edit" (notepad — never executes what it shows) stays as-is.
+          if (!isSafeOpenTarget(abs)) {
+            return json(res, 200, {
+              ok: false,
+              error:
+                "open refused: ." + path.extname(abs).replace(/^\./, "") +
+                " is not opened with the OS handler (executable/script risk). Use edit, or open it manually.",
+            });
+          }
           spawn("cmd.exe", ["/c", "start", "", abs], { detached: true, windowsHide: true }).unref();
           return json(res, 200, { ok: true });
         }
@@ -1133,8 +1151,10 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
       busy = true;
       abortController = new AbortController();
       // ROADMAP 2.2 — start the telemetry recorder for this whole /api/chat
-      // turn (one JSONL under .sessions/.telemetry/). Disabled via config.
-      if (cfg.telemetry !== false) {
+      // turn (one JSONL under .sessions/.telemetry/). F5: OPT-IN — recorded
+      // only when the user explicitly enabled it in Settings (the config
+      // default is off; the old `!== false` read made silence = recording).
+      if (cfg.telemetry === true) {
         try {
           turnRecorder = createTurnRecorder(getCwd(), message);
         } catch { /* telemetry must never break the chat */ }
@@ -1439,6 +1459,11 @@ server.listen(requestedPort, "127.0.0.1", () => {
   if (!process.env.CANAGENT_SERVER_TOKEN) {
     process.stdout.write(`CANAGENT_API_TOKEN ${SERVER_TOKEN}\n`);
   }
+  // F5: loud, honest boot — environment overrides silently beat the config
+  // file (including baseURL, which decides where the conversation and the
+  // API key go).
+  const envOverride = describeEnvOverrides();
+  if (envOverride) process.stdout.write(`CANAGENT_ENV_OVERRIDE ${envOverride}\n`);
   // STARTUP GENERATION-CAP PROBE (radical RCA): a long-running Kobold fills
   // its context and starves every new generation to a few hundred tokens —
   // measure ONCE at boot (async, never blocks) so the user learns in the

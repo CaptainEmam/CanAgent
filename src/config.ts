@@ -170,7 +170,10 @@ export interface Config {
   theme?: "dark" | "light";
 }
 
-const DEFAULTS: Config = {
+/** Factory defaults — exported as a test seam: the shipped privacy posture
+ *  (telemetry OFF, permission gates) is a CONTRACT, not an implementation
+ *  detail. */
+export const DEFAULTS: Config = {
   temperature: 0.2,
   reasoningEffort: "medium" as const,
   reasoning: { level: "medium" as const },
@@ -196,7 +199,11 @@ const DEFAULTS: Config = {
     workflow: "ask",
   },
   autoSession: true,
-  telemetry: true,
+  // F5 (production hardening 2026-11-12): telemetry is OPT-IN. It was ON by
+  // default with no Settings toggle — local-only data, but the default of a
+  // commercial product is privacy until the user asks otherwise. Toggle:
+  // Settings → المظهر واللغة → التسجيل المحلي (persisted via /api/config).
+  telemetry: false,
   workspace: "",
   lang: "ar",
   theme: "dark",
@@ -304,6 +311,22 @@ export function loadConfig(): Config {
   }
 
   return cfg;
+}
+
+/** F5 (production hardening 2026-11-12): environment overrides silently win
+ *  over canagent.config.json in loadConfig (AGENT_BASE_URL / AGENT_API_KEY /
+ *  AGENT_MODEL above) — including a retargeted baseURL, which decides where
+ *  the conversation and the API key go. Every boot entry point prints this
+ *  notice and the server exposes it on /api/state so the UI can surface it.
+ *  Null when nothing is overridden. */
+export function describeEnvOverrides(): string | null {
+  const active: string[] = [];
+  if (process.env.AGENT_BASE_URL) active.push("AGENT_BASE_URL");
+  if (process.env.AGENT_API_KEY) active.push("AGENT_API_KEY");
+  if (process.env.AGENT_MODEL) active.push("AGENT_MODEL");
+  return active.length
+    ? `model traffic overridden by environment (${active.join(", ")}) — these fields win over canagent.config.json`
+    : null;
 }
 
 export function saveConfigPartial(patch: Partial<Config>): void {

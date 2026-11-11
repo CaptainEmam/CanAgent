@@ -238,7 +238,17 @@ function createWindow() {
   win.webContents.setWindowOpenHandler(({ url }) => {
     const selfUrl = `http://localhost:${port}`;
     if (!url.startsWith(selfUrl) && !url.startsWith(`http://127.0.0.1:${port}`)) {
-      shell.openExternal(url);
+      // F4: scheme allowlist — only http(s) reaches the OS handler, fail-
+      // closed if the safety module is unreadable. The old code handed ANY
+      // url to shell.openExternal (file:, ms-msdt:, search-ms:, custom
+      // protocol handlers) — a prompt-injection → OS-launch primitive the
+      // moment the UI renders its first markdown link.
+      try {
+        const { isSafeExternalUrl } = require(path.join(__dirname, "..", "dist", "util", "launch-safety.js"));
+        if (isSafeExternalUrl(url)) shell.openExternal(url);
+      } catch (e) {
+        log("openExternal refused (launch-safety unavailable): " + e.message);
+      }
       return { action: "deny" };
     }
     return { action: "allow" };

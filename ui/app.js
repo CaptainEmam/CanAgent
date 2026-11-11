@@ -71,6 +71,7 @@ const I18N = {
     settingsTitle: "الإعدادات", cancel: "إلغاء", save: "💾 حفظ",
     saved: "تم الحفظ ✓", savedNoRestart: "الإعدادات طبّقت فورًا بدون إعادة تشغيل",
     secAppearance: "المظهر واللغة", fLang: "🌐 اللغة", fTheme: "🎨 الإضاءة والمظهر",
+    fTelemetry: "📊 التسجيل المحلي (تيليمتري)", telOff: "معطّل", telOn: "مُفعّل",
     themeDark: "🌙 ليلي", themeLight: "☀️ نهاري", renameSession: "تسمية الجلسة",
     secConnection: "الاتصال", secGen: "التوليد والسياق", secPermissions: "الصلاحيات", secWorkspace: "مجلد العمل",
     fBaseURL: "عنوان الـ API (مع /v1)", fApiKey: "مفتاح API (للسحابة فقط)", fModel: "اسم الموديل",
@@ -167,6 +168,7 @@ const I18N = {
     settingsTitle: "Settings", cancel: "Cancel", save: "💾 Save",
     saved: "Saved ✓", savedNoRestart: "Applied instantly — no restart needed",
     secAppearance: "Appearance & Language", fLang: "🌐 Language", fTheme: "🎨 Theme",
+    fTelemetry: "📊 Local telemetry", telOff: "Off", telOn: "On",
     themeDark: "🌙 Dark", themeLight: "☀️ Light", renameSession: "Rename session",
     secConnection: "Connection", secGen: "Generation & context", secPermissions: "Permissions", secWorkspace: "Workspace",
     fBaseURL: "API endpoint (with /v1)", fApiKey: "API key (cloud only)", fModel: "Model name",
@@ -313,6 +315,12 @@ async function refreshState() {
       hasApiKey: st.hasApiKey === true,
       hasFallbackApiKey: st.hasFallbackApiKey === true,
     };
+    // F5: environment overrides silently beat the config file — surface ONCE
+    // per unique notice (a warn line in the activity feed).
+    if (st.envOverride && S.envOverrideShown !== st.envOverride) {
+      S.envOverrideShown = st.envOverride;
+      addActivity("warn", "⚠ " + st.envOverride);
+    }
     syncReasoningPill();
     if (st.config?.lang === "ar" || st.config?.lang === "en") {
       if (S.lang !== st.config.lang) applyLang(st.config.lang);
@@ -4291,6 +4299,18 @@ function openSettings() {
       applyTheme(v);
       store.set("ca-theme", v);
       void quickSave({ theme: v });
+    };
+  });
+  // F5: LOCAL TELEMETRY toggle (opt-in — the config default is off). Same
+  // instant-save pattern as lang/theme: quickSave posts the partial patch,
+  // the server persists it, the recorder gate reads it on the NEXT turn.
+  document.querySelectorAll("#cfg-telemetry button").forEach((b) => {
+    const v = b.getAttribute("data-v");
+    b.className = (c.telemetry === true) === (v === "on") ? "active" : "";
+    b.onclick = () => {
+      document.querySelectorAll("#cfg-telemetry button").forEach((x) => (x.className = ""));
+      b.className = "active";
+      void quickSave({ telemetry: v === "on" });
     };
   });
   // REASONING CONTROLLER prefill + selection (off/low/medium/high)

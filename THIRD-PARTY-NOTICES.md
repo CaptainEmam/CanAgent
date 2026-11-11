@@ -82,6 +82,19 @@ below) is original work: © 2026 CanAgent — All rights reserved.
 - **Copyright**: © Mozilla and individual contributors.
 - **Home**: https://github.com/mozilla/pdf.js
 
+### Playwright
+- **Used for**: the `browser` built-in plugin — launches and drives the
+  managed (stealth) Chromium at RUNTIME (`src/plugins/browser/cdp.ts`).
+  Shipped as an npm dependency (browser binaries resolve from
+  `.tools/playwright/` or Playwright's own cache; those binaries keep their
+  own licenses — Chromium: `LICENSES.chromium.html`). NOT development-time
+  only: the browser side panel does not work without it (deep-audit 2026-11-12
+  shipping-truth correction, AGENTS.md ownership law 5).
+- **License**: Apache-2.0 — notice included in its package directory
+  (`node_modules/playwright/LICENSE`).
+- **Copyright**: © Microsoft.
+- **Home**: https://playwright.dev
+
 ### Electron
 - **Used for**: the desktop application shell (bundled under `.tools/electron/`).
 - **License**: MIT — notice included in the bundle (`LICENSE`, `LICENSES.chromium.html`
@@ -97,7 +110,6 @@ below) is original work: © 2026 CanAgent — All rights reserved.
 |---|---|---|---|
 | Node.js (bundled in `.tools/`) | MIT | © Node.js contributors | https://nodejs.org |
 | TypeScript (bundled in `.tools/typescript/`) | Apache-2.0 | © Microsoft | https://www.typescriptlang.org |
-| Playwright (`.tools/playwright/`, npm dep) | Apache-2.0 | © Microsoft | https://playwright.dev — browser binaries it manages keep their own licenses (Chromium: `LICENSES.chromium.html`) |
 
 ---
 

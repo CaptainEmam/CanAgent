@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { loadConfig, configPath, type Config } from "./config";
+import { loadConfig, configPath, describeEnvOverrides, type Config } from "./config";
 import { getCwd } from "./runtime";
 import { Agent } from "./agent/agent";
 import { Tui } from "./ui/tui";
@@ -28,6 +28,10 @@ async function main(): Promise<void> {
   }
 
   const cfg = loadConfig();
+  // F5: loud, honest boot — environment overrides silently beat the config
+  // file (including baseURL, which decides where the conversation goes).
+  const envOverride = describeEnvOverrides();
+  if (envOverride) console.warn("⚠ " + envOverride);
   const tui = new Tui();
   const agent = new Agent(cfg, tui);
   tui.bind(agent, cfg);
