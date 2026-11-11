@@ -4257,6 +4257,14 @@ function openSettings() {
   // instead; a blank submission now means "keep the stored key" server-side
   $("cfg-apiKey").value = "";
   $("cfg-apiKey").placeholder = (S.stateFlags?.hasApiKey ?? c.hasApiKey) ? "••• stored — leave blank to keep" : "";
+  // F9: at-rest sealing hint — the file no longer holds the plaintext key
+  const hint = $("cfg-apikey-state");
+  if (hint) {
+    const sealed = S.stateFlags?.apiKeySealed === true;
+    hint.textContent = (S.stateFlags?.hasApiKey ?? c.hasApiKey)
+      ? (sealed ? "🔒 stored encrypted (AES-GCM, per-install key)" : "⚠ stored (will be encrypted on next save)")
+      : "";
+  }
   $("cfg-model").value = c.model;
   // MODEL LIST CACHE (2026-11-05): prefill the settings "Model name" datalist
   // from the last /api/models snapshot the moment settings opens — the list
@@ -4436,16 +4444,27 @@ async function saveSettings() {
   const r = await baseFetch("/api/config", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(patch),
+    body: JSON.stringify({ ...patch, confirmKeyMove: S.keyMoveArmed === true }),
   });
+  const saved = await r.json().catch(() => ({}));
+  if (saved && saved.ok === false) {
+    // F9: the baseURL-host-change gate — the FIRST save is refused with a
+    // review message; the user reading it and saving AGAIN arms the confirm.
+    // A blind local-API attacker never produces that second save.
+    if (/save again to confirm/i.test(String(saved.error || ""))) S.keyMoveArmed = true;
+    const st = $("cfg-status");
+    if (st) st.textContent = String(saved.error || "save failed").slice(0, 180);
+    return;
+  }
   if (r.ok) {
-    const saved = await r.json();
+    S.keyMoveArmed = false; // a clean save disarms the host-change confirm
     S.config = saved.config;
     // flags straight from the save response (a just-saved key must count as
     // stored IMMEDIATELY — the state poller may lag several seconds)
     S.stateFlags = {
       hasApiKey: saved.hasApiKey === true,
       hasFallbackApiKey: saved.hasFallbackApiKey === true,
+      apiKeySealed: saved.apiKeySealed === true,
     };
     // LIVE MODELS (2026-11-05 user report): the dropdown used to refresh only
     // after leaving/re-entering settings — refresh the moment the endpoint or

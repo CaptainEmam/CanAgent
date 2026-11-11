@@ -1651,3 +1651,6 @@ html[data-lang="ar"] .top-tagline { direction: rtl; }
 .welcome-icon .welcome-logo {
   width: 40px; height: 40px; border-radius: 9px; object-fit: cover; display: block;
 }
+
+/* F9: at-rest sealing hint under the API-key settings field */
+.field-hint { font-size: var(--fs-xs, 11px); color: var(--text-dim); opacity: 0.85; }

@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { isSealedSecret, openSecret, sealSecret } from "./util/secretbox";
 
 export interface Permissions {
   /** "ask" = prompt in the TUI, "allow" = auto-approve, "deny" = block */
@@ -280,6 +281,22 @@ export function loadConfig(): Config {
     browser: { ...(DEFAULTS.browser ?? {}), ...(raw.browser ?? {}) },
   };
 
+  // F9: the stored key may be SEALED at rest ("enc1:..." — AES-256-GCM under
+  // the per-install key). Resolve it for runtime use; a key sealed on a
+  // DIFFERENT machine/install cannot be opened here — fail loud and empty
+  // (the user re-enters it in Settings), never half-usable.
+  if (typeof cfg.apiKey === "string" && isSealedSecret(cfg.apiKey)) {
+    const opened = openSecret(cfg.apiKey);
+    if (opened !== null) cfg.apiKey = opened;
+    else {
+      console.warn(
+        "[config] the stored API key was sealed on a different machine/install and could not be decrypted here — " +
+          "re-enter it in Settings (it will be re-sealed for this install).",
+      );
+      cfg.apiKey = "";
+    }
+  }
+
   // Environment overrides (handy when pointing at a cloud API without editing the file)
   if (process.env.AGENT_BASE_URL) cfg.baseURL = process.env.AGENT_BASE_URL;
   if (process.env.AGENT_API_KEY) cfg.apiKey = process.env.AGENT_API_KEY;
@@ -334,6 +351,60 @@ export function describeEnvOverrides(): string | null {
     : null;
 }
 
+/** F9: baseURL change policy — the stored key is sent as Bearer to whatever
+ *  baseURL says, so a silent host change is a credential-theft vector (any
+ *  local process that can reach the settings API could repoint traffic and
+ *  harvest the next request). Rules:
+ *   1. plain http:// is refused for any non-local host (cleartext key+chat);
+ *   2. a host CHANGE while a key is stored requires confirmKeyMove:true —
+ *      the Settings UI arms it automatically on the second save, so a human
+ *      confirms once and a blind API attacker cannot. */
+export function validateBaseURLChange(
+  currentBaseURL: string,
+  nextBaseURL: string,
+  opts: { hasApiKey: boolean; confirmKeyMove?: boolean },
+): { ok: true } | { ok: false; error: string } {
+  let url: URL;
+  try {
+    url = new URL(nextBaseURL);
+  } catch {
+    return { ok: false, error: "baseURL must be a valid http(s) URL" };
+  }
+  if (url.protocol !== "http:" && url.protocol !== "https:") {
+    return { ok: false, error: "baseURL must be a valid http(s) URL" };
+  }
+  const host = url.hostname.toLowerCase();
+  const isLocal = host === "localhost" || host === "127.0.0.1" || host === "[::1]" || host === "::1";
+  if (url.protocol === "http:" && !isLocal) {
+    return { ok: false, error: "refused: plain http:// sends the API key and your conversation in cleartext — use https:// (localhost may stay http)" };
+  }
+  if (opts.hasApiKey) {
+    let curHost = "";
+    try {
+      curHost = new URL(currentBaseURL || "", "http://127.0.0.1").hostname.toLowerCase();
+    } catch { /* unparseable current → treat as a host change */ }
+    if (curHost !== host && opts.confirmKeyMove !== true) {
+      return {
+        ok: false,
+        error:
+          "baseURL host changed while an API key is stored — the stored key would be sent to the new host. " +
+          "Review the new endpoint and save again to confirm.",
+      };
+    }
+  }
+  return { ok: true };
+}
+
+/** F9: what the config FILE currently stores for apiKey — sealed at rest? */
+export function storedApiKeyIsSealed(): boolean {
+  try {
+    const parsed = JSON.parse(fs.readFileSync(configPath(), "utf8")) as { apiKey?: unknown };
+    return isSealedSecret(parsed.apiKey);
+  } catch {
+    return false;
+  }
+}
+
 export function saveConfigPartial(patch: Partial<Config>): void {
   const file = configPath();
   let current: Record<string, unknown> = {};
@@ -348,7 +419,15 @@ export function saveConfigPartial(patch: Partial<Config>): void {
       return;
     }
   }
-  const body = JSON.stringify({ ...current, ...patch }, null, 2) + "\n";
+  // F9: the file stores the API key SEALED — a plaintext key arriving through
+  // ANY write path (settings PATCH carries the in-memory plaintext) is sealed
+  // here, the single write door. The in-memory cfg keeps the plaintext for
+  // provider calls; /api/state still redacts it wholesale.
+  const sealedPatch: Record<string, unknown> = { ...patch };
+  if (typeof sealedPatch.apiKey === "string" && sealedPatch.apiKey !== "" && !isSealedSecret(sealedPatch.apiKey)) {
+    sealedPatch.apiKey = sealSecret(sealedPatch.apiKey);
+  }
+  const body = JSON.stringify({ ...current, ...sealedPatch }, null, 2) + "\n";
   const tmp = `${file}.${process.pid}.${Date.now()}.tmp`;
   try {
     fs.writeFileSync(tmp, body, "utf8");

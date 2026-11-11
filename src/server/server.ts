@@ -13,7 +13,7 @@ import fsp from "node:fs/promises";
 import zlib from "node:zlib";
 import { URL } from "node:url";
 
-import { loadConfig, saveConfigPartial, configPath, describeEnvOverrides, type Config } from "../config";
+import { loadConfig, saveConfigPartial, configPath, describeEnvOverrides, storedApiKeyIsSealed, validateBaseURLChange, type Config } from "../config";
 import { Agent } from "../agent/agent";
 import { ServerUi } from "./ui";
 import { getCwd, setWorkspace } from "../runtime";
@@ -235,9 +235,14 @@ function patchConfig(patch: Record<string, unknown>): { ok: boolean; error?: str
 
   if (typeof patch.model === "string") next.model = patch.model;
   if (typeof patch.baseURL === "string") {
-    if (!isValidHttpBaseUrl(patch.baseURL)) {
-      return { ok: false, error: "baseURL must be a valid http(s) URL" };
-    }
+    // F9: policy gate — cleartext http to remote hosts refused; a host change
+    // while a key is stored requires an explicit confirm (the Settings UI
+    // arms it on the second save; a blind local-API attacker cannot).
+    const verdict = validateBaseURLChange(cfg.baseURL, patch.baseURL, {
+      hasApiKey: Boolean(String(cfg.apiKey ?? "").trim()),
+      confirmKeyMove: patch.confirmKeyMove === true,
+    });
+    if (!verdict.ok) return verdict;
     next.baseURL = patch.baseURL.trim();
   }
   // apiKey: /api/state REDACTS the stored key (deep audit P1-3) — the settings
@@ -670,6 +675,8 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
         // F5: non-null when AGENT_* env vars silently beat the config file —
         // the UI surfaces it once as a warning banner.
         envOverride: describeEnvOverrides(),
+        // F9: the at-rest sealing hint (Settings shows "stored encrypted").
+        apiKeySealed: storedApiKeyIsSealed(),
         queue: steerQueue, // pending steering notes — the UI re-renders chips after refresh
       });
     }
@@ -1080,6 +1087,7 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
         // "••• stored" instead of looking wiped
         hasApiKey: Boolean(String(cfg.apiKey ?? "").trim()),
         hasFallbackApiKey: Boolean(String((cfg.fallback as { apiKey?: string } | undefined)?.apiKey ?? "").trim()),
+        apiKeySealed: storedApiKeyIsSealed(),
       });
     }
 
