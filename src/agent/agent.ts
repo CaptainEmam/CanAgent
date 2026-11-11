@@ -892,6 +892,8 @@ export class Agent {
    * Failing ATTEMPTS don't invalidate the anchor (they never touched the
    * disk); only SUCCESSFUL write/edit calls do. */
   private roundCounter = 0;
+  private lastToolRound = 0; // W2: roundCounter value at the last executed tool
+  private w2Escalations = 0; // W2: force-action escalation count
   private lastGreenVerificationStep = -1;
   private editsAfterLastGreen = 0;
 
@@ -1589,6 +1591,8 @@ export class Agent {
     // reset and read but NEVER incremented (the anchor was a boolean in
     // disguise); the round loop increments it now.
     this.roundCounter = 0;
+    this.lastToolRound = 0; // W2 (E2E 11/11): analysis-paralysis guard baseline
+    this.w2Escalations = 0;
     this.lastGreenVerificationStep = -1;
     this.editsAfterLastGreen = 0;
     this.forceWriteOnlyForFile = "";
@@ -1619,6 +1623,21 @@ export class Agent {
       // model round about to start (request latency = visible thinking time)
       if (typeof (this.ui as AgentUi).roundStart === "function") (this.ui as AgentUi).roundStart!();
       this.roundCounter++; // audit P3: real step counter for the reality anchor
+      // W2 — ANALYSIS-PARALYSIS GUARD (E2E 11/11 snake/library RCA): with a
+      // huge restored context the model spiraled in thinking-only rounds
+      // (19,819 events, ZERO tool executions) on a two-line fix. After 4
+      // tool-less rounds inject force-action; the existing empty-response
+      // machinery stays the honest backstop if it still cannot act.
+      if (this.roundCounter - this.lastToolRound >= 4 && this.roundCounter - this.lastToolRound < 4 + (this.w2Escalations * 2 || 0) + 1) {
+        if (this.w2Escalations < 3) {
+          this.w2Escalations++;
+          this.pushToolResult('protocol',
+            'ANALYSIS PARALYSIS: you have spent ' + (this.roundCounter - this.lastToolRound) + ' rounds with ZERO tool execution. ' +
+            'Stop analyzing. Issue ONE tool call NOW: read the exact file you intend to change, or run the ONE command that unblocks you — then edit. ' +
+            'Thinking without executing is the failure mode itself.');
+          this.ui.warn('⚠ ' + (this.roundCounter - this.lastToolRound) + ' rounds without any tool execution — force-action sent (' + this.w2Escalations + ')');
+        }
+      }
       // WORKSPACE MAP refresh (ROADMAP 1.4): rebuild the system prompt every
       // round — files the model just created appear in its own map instantly.
       // A2 — sysprobe lands before the rebuild so round 1 already carries it.
@@ -3125,6 +3144,7 @@ export class Agent {
       }
 
       this.ui.toolStarted(call.name, call.args);
+      this.lastToolRound = this.roundCounter; // W2: marks real action (attempted counts — failed edits are action too)
       // HANG-WATCH: while a hang is suspected, bash attempts get the 30s
       // fast-fail budget (types.ts ToolContext.bashTimeoutOverrideMs)
       const runCtx =
