@@ -390,6 +390,21 @@ html, body, #app { direction: ltr; }
      each line stays natural RTL via unicode-bidi:plaintext above. */
   text-align: left;
 }
+/* R-A (live RCA 11/11, markdown-editor video): a pre-tool narration is ONE
+   compact line — the full round text (plan recaps, multi-paragraph updates)
+   collapses into a click-open body INSIDE the bubble, so long-winded model
+   output can never flood the feed below the timeline. Full prose is reserved
+   for the final answer. */
+.msg.narration.has-more { cursor: pointer; }
+.msg.narration .narr-body {
+  display: none; flex-basis: 100%; margin-top: 6px; padding-top: 8px;
+  border-top: 1px solid var(--border); font-size: 13px; color: var(--text-dim);
+  line-height: 1.55; overflow-wrap: anywhere;
+}
+.msg.narration .narr-body p { margin: 0 0 6px; }
+.msg.narration.open .narr-body { display: block; }
+.narr-bump { color: var(--text-faint); font-size: var(--fs-xs); flex: none; }
+.msg.narration.open { background: color-mix(in srgb, var(--surface-2) 55%, transparent); }
 .msg.narration.tg-narr code { padding: 0 4px; }
 .msg.dim, .dim { align-self: center; color: var(--text-faint); font-size: var(--fs-sm); }
 

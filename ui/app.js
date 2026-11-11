@@ -260,6 +260,12 @@ const $ = (id) => document.getElementById(id);
 const chat = $("chat");
 let assistantBuf = null;   // streaming assistant <div>
 let lastFlushedNarration = null; // A0-fix: the narration bubble flushed at tool-start this round
+// R-A/R-B (live RCA 11/11, markdown-editor video): pre-tool narration renders
+// as ONE compact line — multi-paragraph plans collapse behind a click-open
+// body INSIDE the bubble, and near-identical consecutive narrations merge
+// with a ×N bump. The full-prose form is reserved for the FINAL answer.
+let lastNarrBubble = null; // { el, sig, count }
+let roundHadTools = false; // did the current round execute any tool? (gates prose promotion)
 let toolCounter = 0;
 
 /* Activity persistence constants + merge-chain state live HERE (top scope):
@@ -2695,6 +2701,7 @@ function handleEvent(ev) {
     case "tool-start": {
       if (thinkEl) stopThinking(); // a tool fired = thinking over
       flushAssistant(true); // streamed text so far = progress narration
+      roundHadTools = true; // R-A: this round has tool cards → narration stays compact
       toolMeta.set(ev.id, { name: ev.name, args: ev.args || {} });
       addToolChip(ev.id, ev.name, ev.args || {});
       // live activity trail: every executed step lands in the panel (the
@@ -2824,23 +2831,40 @@ function handleEvent(ev) {
         // between tool rows. (Normally addToolChip consumes it first.)
         const mergedClean = flushed && !(flushed.el && flushed.el.dataset.tgNarr);
         const cleanFull = sanitizeAssistant(ev.text || "").trim();
+        // R-A (live RCA 11/11 video): a round WITH tool cards keeps its
+        // narration as a compact one-line bubble — the clean round text that
+        // extends it parks behind the line's toggle, never as a full prose
+        // bubble flooding the feed below the timeline (the English-session
+        // disorder was exactly this promotion + the model restating its plan).
         if (
           mergedClean && flushed.el && document.body.contains(flushed.el) &&
-          assistantBuf && cleanFull
+          assistantBuf && cleanFull && roundHadTools
         ) {
           const pre = flushed.text.trim();
           if (pre && cleanFull !== pre && cleanFull.startsWith(pre.slice(0, Math.min(60, pre.length)))) {
-            flushed.el.className = "msg assistant";
-            flushed.el.innerHTML = mdRender(cleanFull);
-            enhanceCodeBlocks(flushed.el);
-            wrapFilePills(flushed.el);
-            lastAssistantEl = flushed.el;
-            lastAssistantText = cleanFull;
+            flushed.el.className = "msg narration tg-narr has-more";
+            const oneLine = cleanFull.replace(/\s+/g, " ").trim();
+            const head = oneLine.length > 140 ? oneLine.slice(0, 137) + "…" : oneLine;
+            let body = flushed.el.querySelector(".narr-body");
+            if (!body) {
+              body = document.createElement("div");
+              body.className = "narr-body";
+              flushed.el.appendChild(body);
+              flushed.el.addEventListener("click", () => { flushed.el.classList.toggle("open"); body.classList.toggle("hidden"); });
+            }
+            flushed.el.innerHTML = esc(head);
+            flushed.el.innerHTML = esc(head);
+            body.innerHTML = mdRender(cleanFull);
+            wrapFilePills(body);
+            body.classList.add("hidden");
+            flushed.el.append(body);
             assistantBuf.remove();
             assistantBuf = null;
+            lastNarrBubble = { el: flushed.el, sig: oneLine.slice(0, 160), count: 1 };
             break;
           }
         }
+        roundHadTools = false; // R-A: round closed — the next one re-arms on its own tool-start
       }
       // the agent's CLEAN round text (protocol noise stripped server-side) —
       // replace the accumulated raw deltas so tel leaks never stay on screen
@@ -2908,6 +2932,7 @@ function handleEvent(ev) {
     }
     case "fatal": {
       flushAssistant();
+      lastNarrBubble = null; // R-B: fresh narration chain next turn
       addActivity("err", "⛔ fatal — " + ev.error);
       const isArabic = S.lang === "ar";
       const title = isArabic ? "خطأ في الاتصال بمزود الخدمة" : "Provider API Error";
@@ -2943,6 +2968,7 @@ function handleEvent(ev) {
       stopThinking(); // freeze any live counter
       hideSpinner();
       flushAssistant();
+      lastNarrBubble = null; // R-B: a new turn starts a fresh narration chain
       collapsePastWork();
       closeWorkGroup(); // UX 2.0: freeze + collapse the work summary
       $("approval").classList.add("hidden");
@@ -3264,9 +3290,19 @@ function renderRestored(messages, sessionName) {
         Array.isArray(m.toolCalls) && m.toolCalls.length > 0;
       if (nextHasCards) {
         const el = document.createElement("div");
-        el.className = "msg narration";
-        el.classList.add("tg-narr"); // OPTION A — same compact timeline look as live
-        el.innerHTML = mdRender(narr); // UX 2.1 — same rich prose as live
+        el.className = "msg narration tg-narr has-more";
+        // R-A (live RCA 11/11): restored sessions render narration EXACTLY as
+        // live — one compact line, the full text behind a click-open body
+        // (was: full prose bubble → the detached-text disorder on replay).
+        const oneLine = narr.replace(/\s+/g, " ").trim();
+        const head = oneLine.length > 140 ? oneLine.slice(0, 137) + "…" : oneLine;
+        const body = document.createElement("div");
+        body.className = "narr-body hidden";
+        body.innerHTML = mdRender(narr);
+        body.addEventListener("click", (e) => e.stopPropagation());
+        el.innerHTML = esc(head);
+        el.append(body);
+        el.addEventListener("click", () => { el.classList.toggle("open"); body.classList.toggle("hidden"); });
         wrapFilePills(el);
         // A0 — live parity: narration renders at ROOT and closes the open
         // work summary, so the following tools open a NEW group BELOW this
@@ -3757,6 +3793,30 @@ function clearActivity() {
  * Empty turns (pure tool call, no visible text) → element is removed,
  * so they never render as ugly thin "lines".
  */
+/* R-B (live RCA 11/11 video): the model restates its plan across consecutive
+ * rounds — near-identical narration bubbles merge into one ×N line instead of
+ * stacking duplicated prose below the timeline. Normalized-signature equality
+ * plus a Levenshtein ratio ≥ 0.8 (cheap: signatures are capped at 160 chars). */
+function narrSimilar(a, b) {
+  if (!a || !b) return false;
+  if (a === b) return true;
+  const d = narrLev(a, b);
+  return 1 - d / Math.max(a.length, b.length, 1) >= 0.8;
+}
+function narrLev(a, b) {
+  const m = a.length, n = b.length;
+  if (!m) return n;
+  if (!n) return m;
+  let prev = new Array(n + 1), cur = new Array(n + 1);
+  for (let j = 0; j <= n; j++) prev[j] = j;
+  for (let i = 1; i <= m; i++) {
+    cur[0] = i;
+    for (let j = 1; j <= n; j++)
+      cur[j] = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+    const tmp = prev; prev = cur; cur = tmp;
+  }
+  return prev[n];
+}
 function flushAssistant(asNarration) {
   if (assistantBuf) {
     const raw = sanitizeAssistant(assistantBuf.dataset.raw || "").trim();
@@ -3767,20 +3827,56 @@ function flushAssistant(asNarration) {
         // announces (the old merge moved it one step down into the NEXT
         // group's body → 'Planning…' rendered under the executions above it).
         // Compact tg-narr look without relocating the element.
-        assistantBuf.className = "msg narration tg-narr";
-        // UX 2.1 — narration renders as real prose (bold + inline code chips),
-        // Z.ai-style, not a dim caption
-        assistantBuf.innerHTML = mdRender(raw);
-        wrapFilePills(assistantBuf); // file mentions become gray capsules
-        // A0 — strict chronology: the narration bubble already lives at ROOT
-        // (ensureAssistantStream) and STAYS there. Closing the open work
-        // summary makes any following tool open a NEW group BELOW this text.
-        // (Was: moved back up into the single per-turn group → in long
-        // write→test→fix turns the edits appeared ABOVE the narration.)
-        closeWorkGroup();
-        // A0-fix — remember it: assistant-round may need to MERGE the full
-        // round text here instead of duplicating the pre-tool part below it
-        lastFlushedNarration = { el: assistantBuf, text: raw };
+        // R-A (RCA 11/11 video): the bubble is ONE compact line; anything
+        // longer collapses into a click-open body inside the bubble. Full
+        // prose is reserved for the final answer (flushAssistant(false)).
+        assistantBuf.className = "msg narration tg-narr has-more";
+        const oneLine = raw.replace(/\s+/g, " ").trim();
+        const head = oneLine.length > 140 ? oneLine.slice(0, 137) + "…" : oneLine;
+        assistantBuf.innerHTML = esc(head);
+        let body = assistantBuf.querySelector(".narr-body");
+        if (!body) {
+          body = document.createElement("div");
+          body.className = "narr-body";
+          body.innerHTML = mdRender(raw);
+          wrapFilePills(body);
+          body.addEventListener("click", (e) => { e.stopPropagation(); });
+          assistantBuf.appendChild(body);
+        }
+        const openToggle = () => assistantBuf.classList.toggle("open");
+        assistantBuf.addEventListener("click", openToggle);
+        // R-B: near-identical consecutive narrations merge with a ×N bump
+        const sig = oneLine.slice(0, 160);
+        let merged = false;
+        if (
+          lastNarrBubble && lastNarrBubble.el && document.body.contains(lastNarrBubble.el) &&
+          !lastNarrBubble.el.classList.contains("final") &&
+          (lastNarrBubble.sig === sig || narrSimilar(lastNarrBubble.sig, sig))
+        ) {
+          lastNarrBubble.count++;
+          let bump = lastNarrBubble.el.querySelector(".narr-bump");
+          if (!bump) {
+            bump = document.createElement("span");
+            bump.className = "narr-bump mono";
+            lastNarrBubble.el.appendChild(bump);
+          }
+          bump.textContent = " ×" + lastNarrBubble.count;
+          assistantBuf.remove(); // the duplicate bubble never renders
+          assistantBuf = null;
+          merged = true;
+        } else {
+          lastNarrBubble = { el: assistantBuf, sig, count: 1 };
+          // A0 — strict chronology: the narration bubble already lives at ROOT
+          // (ensureAssistantStream) and STAYS there. Closing the open work
+          // summary makes any following tool open a NEW group BELOW this text.
+          // (Was: moved back up into the single per-turn group → in long
+          // write→test→fix turns the edits appeared ABOVE the narration.)
+          closeWorkGroup();
+          // A0-fix — remember it: assistant-round may need to MERGE the full
+          // round text here instead of duplicating the pre-tool part below it
+          lastFlushedNarration = { el: assistantBuf, text: raw };
+        }
+        if (merged) return;
       } else {
         // final answer lives at ROOT — close the work summary above it
         lastFlushedNarration = null; // a final answer is never a pre-tool line
