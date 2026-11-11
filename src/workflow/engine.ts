@@ -37,7 +37,7 @@ import { FACADE_DTS, SNIPPET_EXTRA_DTS, SNIPPET_FORBIDDEN } from "./facade";
 import { OpenAIProvider } from "../providers/openai";
 import { classifyBashCommand } from "../tools/bashguard";
 import type { Config } from "../config";
-import type { Tool, ToolContext } from "../types";
+import type { Tool, ToolContext, WorkflowPermissionGate } from "../types";
 
 /* ─────────────────────────── types ─────────────────────────── */
 
@@ -117,6 +117,10 @@ export interface EngineOpts {
   makeProvider?: (cfg: Config) => OpenAIProvider;
   /** storage root override (tests) */
   stateDir?: string;
+  /** F1: permission gate for subagent tool calls — the host resolves
+   *  needsPermission like the main loop (deny/ask/allow + classifier
+   *  escalations). Absent → mutating tools are DENIED (default-deny). */
+  permissionGate?: WorkflowPermissionGate;
 }
 
 /* ─────────────────────────── engine ─────────────────────────── */
@@ -149,6 +153,9 @@ class WorkflowEngine {
   getCwd: () => string = () => process.cwd();
   emit: (ev: unknown) => void = () => {};
   makeProvider: (cfg: Config) => OpenAIProvider = (cfg) => new OpenAIProvider(cfg);
+  /** F1: subagent permission gate — null until a host wires one; while null,
+   *  every needsPermission tool call from a subagent is DENIED. */
+  permissionGate: WorkflowPermissionGate | null = null;
   stateDir = path.join(".canagent", "workflows");
   runs = new Map<string, WorkflowRun>();
   aborts = new Map<string, AbortController>();
@@ -164,6 +171,7 @@ class WorkflowEngine {
     if (opts.emit !== undefined) this.emit = opts.emit;
     if (opts.makeProvider !== undefined) this.makeProvider = opts.makeProvider;
     if (opts.stateDir !== undefined) this.stateDir = opts.stateDir;
+    if (opts.permissionGate !== undefined) this.permissionGate = opts.permissionGate;
   }
 
   absState(sub: string): string {
@@ -686,21 +694,50 @@ class WorkflowEngine {
       "(read/list/glob/grep/walk/write/edit/bash and more). Do the task with real tool calls, cite paths as path:line, " +
       "never claim a check you did not run, and say plainly what you could not do. Finish with your final answer and " +
       "STOP calling tools. " +
+      "Mutating tools (bash/write/edit) ride the user's permission gates: a call answered with " +
+      "ERROR: permission denied was NOT executed — continue without it or take a different approach, and never re-issue it verbatim. " +
       "If the task is impossible to complete as specified, say exactly what blocks it instead of improvising around it.";
     const cwd = this.getCwd();
     const messages: Array<{ role: "system" | "user" | "assistant" | "tool"; content: string; tool_call_id?: string; toolCalls?: Array<{ id: string; name: string; args: Record<string, unknown> }> }> = [
       { role: "system", content: system },
       { role: "user", content: prompt },
     ];
-    const ctx: ToolContext = {
-      cwd,
-      approve: async () => true, // the user approved the workflow run
-      signal,
-      status: (m) => this.send(run, { wfEvent: "log", line: `[${handle.name || "subagent"}] ${m}` }),
-    };
+    /* F1 (production hardening 2026-11-11): the OLD ctx here carried
+     * `approve: async () => true` and execCall NEVER consulted
+     * spec.needsPermission — one workflow-script approval silently became
+     * blanket consent for every bash/write/edit its subagents issued, even
+     * under permissions.bash = "ask". A subagent now rides the SAME gates as
+     * the main loop: the host-injected permissionGate resolves deny/ask/allow
+     * (ask = the SAME approval UI), and absent a gate, mutating tools are
+     * DENIED — never silently executed. The context is built per call so
+     * classifier escalations (bashguard ask-verdicts, AGENTS.md memory guard)
+     * can carry the offending call to the same gate instead of dying
+     * silently in the no-channel path. */
     const execCall = async (name: string, args: Record<string, unknown>): Promise<string> => {
       const tool = this.tools.find((t) => t.spec.name === name);
       if (!tool) return `ERROR: unknown tool "${name}"`;
+      const permKey = tool.spec.needsPermission;
+      if (permKey) {
+        const approved = this.permissionGate
+          ? await this.permissionGate({ permKey, toolName: name, args })
+          : false; // no gate wired → default-deny, never silent execution
+        if (!approved) {
+          return (
+            `ERROR: permission denied. "${name}" requires "${permKey}" permission and was not approved ` +
+            `(workflow subagents ride the same permission gates as the main loop). ` +
+            `Continue without this call — use a read-only tool, propose the change in your answer, or take a different approach.`
+          );
+        }
+      }
+      const ctx: ToolContext = {
+        cwd,
+        approve: async () => true, // per-call gate handled above (main-loop parity)
+        signal,
+        status: (m) => this.send(run, { wfEvent: "log", line: `[${handle.name || "subagent"}] ${m}` }),
+        requestApproval: this.permissionGate
+          ? (reason) => this.permissionGate!({ permKey: permKey ?? "bash", toolName: name, args, reason })
+          : undefined, // no gate → escalations stay denied (types.ts contract)
+      };
       try {
         const r = await tool.run(args, ctx);
         if (name === "write" || name === "edit" || name === "bash") onLiveWrite();

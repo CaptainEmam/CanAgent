@@ -289,7 +289,11 @@ export const workflowTools: Tool[] = [
   {
     spec: {
       name: "resume_workflow_run",
-      description: "Resume a STOPPED run unchanged (same id, journal, script). A completed/errored run is not resumable — amend it.",
+      description:
+        "Resume a STOPPED run unchanged (same id, journal, script). A completed/errored run is not resumable — amend it. " +
+        "Rides the workflow permission like create/amend: the user explicitly confirms the resumption, because the replay " +
+        "re-executes the run's remaining work.",
+      needsPermission: "workflow",
       parameters: { run_id: "the stopped run's id" },
     },
     run: async (args) => {

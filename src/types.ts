@@ -47,6 +47,23 @@ export interface ToolContext {
   ) => Promise<{ summary: string; rounds: number; aborted: boolean }>;
 }
 
+/** F1 (production hardening 2026-11-11): permission gate for workflow-run
+ *  subagents. The host (Agent — shared by server + TUI) injects it via
+ *  workflowEngine.configure() and resolves needsPermission EXACTLY like the
+ *  main loop: config "deny" → false, "ask" → the SAME approval UI, "allow" →
+ *  true; a safety-classifier `reason` forces an explicit user yes even under
+ *  "allow". NO gate wired (bare engine hosts / old tests) → mutating tools
+ *  are DENIED, never silently executed: approving a workflow script is not
+ *  blanket consent for every call its subagents make. */
+export type WorkflowPermissionGate = (req: {
+  permKey: NonNullable<ToolSpec["needsPermission"]>;
+  toolName: string;
+  args: Record<string, unknown>;
+  /** present when the call is a safety-classifier escalation (bashguard
+   *  ask-verdict, AGENTS.md memory guard) rather than a plain config ask. */
+  reason?: string;
+}) => Promise<boolean>;
+
 export class ToolError extends Error {}
 
 export interface ToolResult {

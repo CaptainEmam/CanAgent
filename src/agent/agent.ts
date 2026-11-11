@@ -16,6 +16,11 @@ import { extractSpawnPorts, teardownSpawned } from "./teardown";
 import { commitSnapshot, lastSnapshotHash } from "../snapshot";
 import { estimateMessagesTokens, estimateTokens } from "../tokens";
 import { createSubagent } from "./subagent";
+// F1: workflow subagents must ride the SAME permission gates as this loop —
+// the engine module has no path back into agent.ts (no cycle; it lazily
+// imports toolparse only), so the gate flows outward through configure().
+import { workflowEngine } from "../workflow/engine";
+import type { WorkflowPermissionGate } from "../types";
 import { createRescuer, rescueEnabled, type RescuePayload, type Rescuer } from "./rescue";
 import { buildRoundBase, compressToolMsg, sanitizeToolPairs, estimateRoundTokens } from "./round-context";
 import { RoundGuards } from "./round-guards";
@@ -1189,9 +1194,35 @@ export class Agent {
       this.ui.warn("⚠ nativeTools=true ignored: the native wire mode is harmony/gemma-family (gpt-oss / gemma) only — " + cfg.model + " runs the proven text protocol.");
     }
     this.resetHistory();
+    this.wireWorkflowPermissionGate();
     // A2 — fire the system-env probe NOW so it overlaps the user's first
     // typing time; the first round's await hits the in-flight/cached promise.
     void this.ensureSysEnv();
+  }
+
+  /** F1 (production hardening 2026-11-11): workflow subagents ride the SAME
+   *  permission gates as the main loop. Approving a workflow SCRIPT is not
+   *  blanket consent for every mutating call its subagents issue — until this
+   *  gate existed, a subagent's execCall never consulted spec.needsPermission
+   *  and its ctx approved everything. Semantics mirror execToolCall's gate:
+   *  config "deny" → refused, "ask" → the SAME approval UI, "allow" → allowed;
+   *  a safety-classifier escalation (bashguard ask-verdict, AGENTS.md memory
+   *  guard) asks EVEN under "allow". Wired from the Agent so the server AND
+   *  the TUI entry points inherit it — configure() merges partial options, so
+   *  the entry points' later configure calls never overwrite this. */
+  private wireWorkflowPermissionGate(): void {
+    const gate: WorkflowPermissionGate = async ({ permKey, toolName, args, reason }) => {
+      if (reason) {
+        // classifier escalation: ALWAYS an explicit user decision
+        return this.ui.approveTool(permKey, { name: toolName, args: { ...args, _safety_reason: reason } });
+      }
+      // ROADMAP 1.5 parity: bash ALWAYS asks in plan mode, config aside
+      const mode = this.mode === "plan" && permKey === "bash" ? "ask" : this.cfg.permissions[permKey];
+      if (mode === "deny") return false;
+      if (mode === "ask") return this.ui.approveTool(permKey, { name: toolName, args });
+      return true;
+    };
+    workflowEngine.configure({ permissionGate: gate });
   }
 
   /** A2 — cached per workspace: probes once, re-probes only when the
@@ -3050,7 +3081,19 @@ export class Agent {
           this.ui.toolError(call.name, `blocked by config (permissions.${tool.spec.needsPermission} = "deny")`);
           return;
         }
-        if (mode === "ask" && !(await awaitApproval(tool.spec.needsPermission, call))) {
+        // F2 (production hardening 2026-11-11): resuming replays the run's
+        // RECORDED journal and re-executes its remaining work — the approval
+        // card must show WHAT is being resumed (name + script head), not a
+        // bare run id. Display-only copy: the model's history keeps the
+        // original args untouched.
+        let approveCall = call;
+        if (call.name === "resume_workflow_run" && typeof call.args.run_id === "string") {
+          const target = workflowEngine.getRun(String(call.args.run_id));
+          if (target) {
+            approveCall = { name: call.name, args: { ...call.args, _resuming: `${target.name} — ${target.source.slice(0, 400)}` } };
+          }
+        }
+        if (mode === "ask" && !(await awaitApproval(tool.spec.needsPermission, approveCall))) {
           putResult("ERROR: the user DENIED this action. Offer an alternative or stop.");
           this.ui.toolError(call.name, "denied by user");
           return;

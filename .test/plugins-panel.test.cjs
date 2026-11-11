@@ -26,22 +26,25 @@ const CONFIG_BACKUP = fs.readFileSync(CONFIG_FILE, "utf8");
   child.stderr.on("data", (d) => { stderrTail = (stderrTail + d).slice(-1500); });
 
   try {
-    // wait for the ready line
-    const port = await new Promise((resolve, reject) => {
+    // wait for the ready line (+ the F3 API token — this test is a NON-browser
+    // client, so it authenticates with X-CanAgent-Token like any script)
+    const { port, token } = await new Promise((resolve, reject) => {
       let buf = "";
       const timer = setTimeout(() => reject(new Error("server ready line timeout — " + stderrTail.slice(-200))), 20_000);
       child.stdout.on("data", (d) => {
         buf += d.toString();
-        const m = /CANAGENT_SERVER_READY (\d+)/.exec(buf);
-        if (m) { clearTimeout(timer); resolve(parseInt(m[1], 10)); }
+        const ready = /CANAGENT_SERVER_READY (\d+)/.exec(buf);
+        const tok = /CANAGENT_API_TOKEN ([0-9a-f]+)/.exec(buf);
+        if (ready && tok) { clearTimeout(timer); resolve({ port: parseInt(ready[1], 10), token: tok[1] }); }
       });
       child.on("exit", (c) => { clearTimeout(timer); reject(new Error("server exited early code=" + c + " " + stderrTail.slice(-300))); });
     });
     assert(port > 0, `server booted on port ${port}`);
     const base = `http://127.0.0.1:${port}`;
+    const auth = { "X-CanAgent-Token": token };
 
     // (a) GET /api/plugins — the full catalog with per-plugin active flags
-    const r1 = await fetch(`${base}/api/plugins`);
+    const r1 = await fetch(`${base}/api/plugins`, { headers: auth });
     const d1 = await r1.json();
     assert(Array.isArray(d1.plugins) && d1.plugins.length >= 10, `catalog lists all discoverable first-party plugins (got ${d1.plugins && d1.plugins.length})`);
     const doc = d1.plugins.find((p) => p.name === "canagent-guide");
@@ -64,14 +67,14 @@ const CONFIG_BACKUP = fs.readFileSync(CONFIG_FILE, "utf8");
     // (b) per-plugin toggle: write an EXPLICIT partial list (2 checkboxes)
     const r2 = await fetch(`${base}/api/config`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: { ...auth, "Content-Type": "application/json" },
       body: JSON.stringify({ plugins: { enabled: true, allow: ["canagent-guide", "browser"] } }),
     });
     const d2 = await r2.json();
     assert(d2.ok === true, "POST /api/config accepts the explicit plugins allow array");
 
     // (c) the panel read-back honors it EXACTLY (individual switches)
-    const r3 = await fetch(`${base}/api/plugins`);
+    const r3 = await fetch(`${base}/api/plugins`, { headers: auth });
     const d3 = await r3.json();
     const act = (n) => (d3.plugins.find((p) => p.name === n) || {}).active;
     assert(act("canagent-guide") === true, "canagent-guide → active (checked)");
@@ -84,11 +87,11 @@ const CONFIG_BACKUP = fs.readFileSync(CONFIG_FILE, "utf8");
     // (d) empty allow = NOTHING active (the all-unchecked panel state)
     const r4 = await fetch(`${base}/api/config`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: { ...auth, "Content-Type": "application/json" },
       body: JSON.stringify({ plugins: { enabled: true, allow: [] } }),
     });
     assert((await r4.json()).ok === true, "empty allow accepted (every checkbox off)");
-    const r5 = await fetch(`${base}/api/plugins`);
+    const r5 = await fetch(`${base}/api/plugins`, { headers: auth });
     const d5 = await r5.json();
     assert(d5.plugins.every((p) => p.active === false), "empty allow → every plugin inactive");
   } finally {

@@ -26,6 +26,8 @@ import { ensureSnapshotRepo, listSnapshots, undoLastSnapshot } from "../snapshot
  * module, unit-testable without booting the server). */
 import { SessionStore, sessionRowsToMsgs } from "../sessionStore";
 import { createTurnRecorder, listTurns, readTurn, safeTurnName, type TurnRecorder } from "./telemetry";
+// F3: the local API token gate — pure helpers, unit-tested without booting.
+import { needsToken, presentedToken, tokenMatches } from "./auth";
 
 /* ─── args + bootstrap ─────────────────────────────────────────── */
 
@@ -53,8 +55,10 @@ import { workflowEngine } from "../workflow/engine";
 import { TOOLS } from "../tools";
 import { classifyBashCommand } from "../tools/bashguard";
 
+// F3: the token ALWAYS gates the local API — Electron provides it via env
+// (CANAGENT_SERVER_TOKEN); standalone generates one at boot and prints it
+// once (the CANAGENT_API_TOKEN line in the listen block).
 const SERVER_TOKEN = process.env.CANAGENT_SERVER_TOKEN || crypto.randomBytes(24).toString("hex");
-const REQUIRE_SERVER_TOKEN = Boolean(process.env.CANAGENT_SERVER_TOKEN);
 workflowEngine.configure({
   tools: TOOLS,
   getCfg: () => cfg,
@@ -621,14 +625,19 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
       if (fetchSite === "cross-site") {
         return json(res, 403, { error: "cross-site request blocked" });
       }
-      // Server session token check (enforced when spawned with CANAGENT_SERVER_TOKEN by Electron,
-      // or whenever a client presents X-CanAgent-Token / ca_token cookie)
-      const hdrTok = String(req.headers["x-canagent-token"] ?? "").trim();
-      const cookieHeader = String(req.headers.cookie ?? "");
-      const cookieMatch = /(?:^|;\s*)ca_token=([^;\s]+)/.exec(cookieHeader);
-      const cookieTok = cookieMatch ? cookieMatch[1] : "";
-      const presented = hdrTok || cookieTok;
-      if ((REQUIRE_SERVER_TOKEN || presented) && presented !== SERVER_TOKEN) {
+    }
+
+    // F3 (production hardening 2026-11-11): the token gates EVERY /api/*
+    // request — the old gate covered non-GET only, so ANY local process could
+    // read the conversation (/api/history), file trees, the live terminal
+    // SSE, the browser screencast and telemetry replays with zero auth. The
+    // data-free liveness probe /api/health stays open (supervisor/reconnect
+    // use it, it exposes no credentials or content). The bundled UI
+    // authenticates transparently: the ca_token cookie is set on the
+    // index.html response and rides every same-origin fetch/EventSource;
+    // non-browser clients pass X-CanAgent-Token.
+    if (needsToken(p, req.method)) {
+      if (!tokenMatches(presentedToken(req.headers), SERVER_TOKEN)) {
         return json(res, 403, { error: "unauthorized: invalid or missing server token" });
       }
     }
@@ -1424,6 +1433,12 @@ server.listen(requestedPort, "127.0.0.1", () => {
     process.stdout.write(`CANAGENT_PORT_BUSY ${requestedPort} — serving on ${port} instead\n`);
   }
   process.stdout.write(`CANAGENT_SERVER_READY ${port}${cwdArg ? ` ${getCwd()}` : ""}\n`);
+  // F3: standalone boot — hand the token to the human ONCE (the bundled UI
+  // needs nothing: index.html sets the ca_token cookie on load; curl/scripts
+  // pass it as the X-CanAgent-Token header).
+  if (!process.env.CANAGENT_SERVER_TOKEN) {
+    process.stdout.write(`CANAGENT_API_TOKEN ${SERVER_TOKEN}\n`);
+  }
   // STARTUP GENERATION-CAP PROBE (radical RCA): a long-running Kobold fills
   // its context and starves every new generation to a few hundred tokens —
   // measure ONCE at boot (async, never blocks) so the user learns in the
