@@ -152,6 +152,10 @@ function outsidePaths(cmd: string, cwd: string): string[] {
 }
 
 const PROTECTED_CONFIG_FILE = /(?:^|[\s"'\\/])canagent\.config\.json(?:[\s"']|$)/i;
+/** F8: the workflow-record signing key — shell READS outside the workspace
+ *  are not gated by the outside-write scanner, so the filename is denied
+ *  outright (the key must never reach the model, or signatures are forgeable). */
+const PROTECTED_INSTALL_KEY = /(?:^|[\s"'\\/])install\.key(?:[\s"']|$)/i;
 const TEMP_SCRIPT_EXEC_RE =
   /(?:%(?:temp|tmp)%|\\AppData\\Local\\Temp|\\Temp|\/tmp)[\\/][^\s"'&|;]*\.(?:ps1|cmd|bat|vbs|hta|exe|com|scr|msi)\b/i;
 
@@ -164,6 +168,15 @@ export function classifyBashCommand(command: string, cwd: string): BashVerdict {
     return {
       verdict: "deny",
       reason: "refused by safety policy — canagent.config.json holds credentials and permission settings and cannot be accessed via shell commands.",
+    };
+  }
+
+  // F8: protect the workflow-record signing key (reads AND writes — if the
+  // model can read it, it can forge run-record signatures)
+  if (PROTECTED_INSTALL_KEY.test(command)) {
+    return {
+      verdict: "deny",
+      reason: "refused by safety policy — install.key is the workflow-integrity signing key and cannot be accessed via shell commands.",
     };
   }
 

@@ -36,6 +36,7 @@ import { compileWorkflow, readScriptFile, type CompiledWorkflow, type WorkflowDi
 import { FACADE_DTS, SNIPPET_EXTRA_DTS, SNIPPET_FORBIDDEN } from "./facade";
 import { OpenAIProvider } from "../providers/openai";
 import { classifyBashCommand } from "../tools/bashguard";
+import { hmacHex, verifyHmacHex } from "../util/installkey";
 import type { Config } from "../config";
 import type { Tool, ToolContext, WorkflowPermissionGate } from "../types";
 
@@ -105,6 +106,9 @@ export interface WorkflowRun {
   /** per-run counters for journal keys */
   counters: Record<string, number>;
   cacheValid: boolean; // flips false after the first LIVE world.run / subagent write
+  /** F8: HMAC-SHA256 over the record minus this field — verified before any
+   *  journal replay (resume/amend/fill/answer). Never part of the payload. */
+  _sig?: string;
 }
 
 export interface EngineOpts {
@@ -308,13 +312,54 @@ class WorkflowEngine {
   }
 
   /* ── persistence ── */
+
+  /** F8: HMAC over the record minus the signature field itself. Key order is
+   *  stable (insertion order survives a save/load round-trip; `_sig` is
+   *  always assigned last), so the canonical payload is reproducible. */
+  private signRun(run: WorkflowRun): string {
+    const { _sig, ...payload } = run;
+    void _sig;
+    return hmacHex(JSON.stringify(payload));
+  }
+
   private persist(run: WorkflowRun): void {
     try {
       const dir = this.absState("runs");
       fs.mkdirSync(dir, { recursive: true });
       run.updatedAt = new Date().toISOString();
+      run._sig = this.signRun(run);
       fs.writeFileSync(path.join(dir, `${run.id}.json`), JSON.stringify(run), "utf8");
     } catch { /* persistence must never kill a run */ }
+  }
+
+  /** F8: integrity verdict for a loaded record. "tampered" refuses every
+   *  journal-replay path; "unsigned" (pre-F8 legacy) replays NOTHING — the
+   *  journal is cleared and the run re-executes fresh. */
+  private integrity(run: WorkflowRun): "ok" | "unsigned" | "tampered" {
+    const sig = run._sig;
+    if (!sig) return "unsigned";
+    const { _sig, ...payload } = run;
+    void _sig;
+    return verifyHmacHex(JSON.stringify(payload), sig) ? "ok" : "tampered";
+  }
+
+  /** F8: the replay gate shared by resume/amend/fill/answer. */
+  private integrityGate(run: WorkflowRun, action: string): { ok: boolean; error?: string } {
+    const verdict = this.integrity(run);
+    if (verdict === "tampered") {
+      return {
+        ok: false,
+        error:
+          `${action}: run record failed the integrity check (signature mismatch) — it cannot be replayed. ` +
+          `Start a new workflow (create_workflow) instead; the record is preserved for inspection.`,
+      };
+    }
+    if (verdict === "unsigned") {
+      run.journal = [];
+      run.cacheValid = false;
+      this.send(run, { wfEvent: "log", line: "[integrity] unsigned legacy run record — journal replay disabled, the run re-executes fresh" });
+    }
+    return { ok: true };
   }
 
   loadPersisted(): void {
@@ -397,6 +442,24 @@ class WorkflowEngine {
       run.cacheValid = false;
     }
     this.persist(run);
+    // F8: WALL-CLOCK DEADLINE — the vm timeout covers only the synchronous
+    // prelude and the watchdog only channel deadlocks; an async stage that
+    // never settles burned model spend forever. On expiry the run stops
+    // through the SAME path as a user stop (abort → signal-aware ops settle).
+    const timeoutCfg = Number(this.getCfg().workflowRunTimeoutMs);
+    const deadlineMs = Number.isFinite(timeoutCfg) && timeoutCfg > 0 ? Math.max(1_000, timeoutCfg) : 1_800_000;
+    const deadlineTimer = setTimeout(() => {
+      const line = `[deadline] run exceeded ${Math.round(deadlineMs / 60_000)} min — stopping (workflowRunTimeoutMs)`;
+      run.logs.push(line); // the record must carry the reason, not just the live SSE event
+      if (run.logs.length > MAX_LOGS) run.logs.splice(0, run.logs.length - MAX_LOGS);
+      this.send(run, { wfEvent: "log", line });
+      void this.stop(run.id);
+      // HARD FAILSAFE: a script parked on a promise NOTHING can reject (a
+      // bare `await new Promise(() => {})`) never observes the abort — after
+      // a grace window, finalize the record and drop the tracking; a zombie
+      // vm promise is ignored via the aborts-token guard below.
+      setTimeout(() => this.forceFinalize(run, abort), 15_000);
+    }, deadlineMs);
     try {
       const sandbox = this.buildSandbox(run, compiled, wfArgs, cacheFrom, abort.signal);
       this.watchdogStart(run, abort);
@@ -409,10 +472,12 @@ class WorkflowEngine {
       const main = new vm.Script(compiled.js as string, { filename: run.scriptPath });
       const promise = main.runInContext(context, { timeout: 60_000 }) as Promise<unknown>;
       const result = await promise;
+      if (this.aborts.get(run.id) !== abort) return; // deadline-finalized while this vm promise was still parked
       run.status = "completed";
       run.result = this.jsonSafe(result, "return value");
       this.send(run, { wfEvent: "done", result: run.result, artifacts: run.artifacts });
     } catch (e) {
+      if (this.aborts.get(run.id) !== abort) return; // deadline-finalized — never overwrite the forced outcome
       const signal = parseWfSignal(e);
       if (signal?.kind === "hole" && signal.hole) {
         run.status = "waiting-hole";
@@ -431,10 +496,20 @@ class WorkflowEngine {
         this.send(run, { wfEvent: "done", errored: true, error: run.error });
       }
     } finally {
-      this.aborts.delete(run.id);
-      this.watchdogStop(run.id);
-      this.markSettled(run);
-      this.persist(run);
+      clearTimeout(deadlineTimer);
+      // OWNERSHIP GUARD (F8, race found live): when a stop lands while the vm
+      // promise is still draining across the realm boundary, a resume can
+      // start execute#2 BEFORE execute#1's finally runs — the stale finally
+      // then deleted execute#2's aborts entry (and killed its watchdog), so
+      // execute#2's completion token-guard bailed and the run froze at
+      // "running" forever. Only the OWNING execution cleans up; a superseded
+      // finally is a no-op (the map entry was already replaced by #2's).
+      if (this.aborts.get(run.id) === abort) {
+        this.aborts.delete(run.id);
+        this.watchdogStop(run.id);
+        this.markSettled(run);
+        this.persist(run);
+      }
     }
   }
 
@@ -484,6 +559,11 @@ class WorkflowEngine {
   private static WATCHDOG_STRIKES = 2;
   private watchdogs = new Map<string, ReturnType<typeof setInterval>>();
   private watchdogStart(run: WorkflowRun, abort: AbortController): void {
+    // a superseded execution's interval is OVERWRITTEN in the map, never
+    // stopped (its finally is ownership-guarded) — clear it here or it ticks
+    // forever and pins the process
+    const stale = this.watchdogs.get(run.id);
+    if (stale) { clearInterval(stale); this.watchdogs.delete(run.id); }
     const rt = this.runtime.get(run.id);
     if (!rt) return;
     let strikes = 0;
@@ -509,6 +589,25 @@ class WorkflowEngine {
     const wd = this.watchdogs.get(id);
     if (wd) { clearInterval(wd); this.watchdogs.delete(id); }
     this.runtime.delete(id);
+  }
+
+  /** F8 — deadline failsafe: finalize a run whose vm promise can never
+   *  settle (a bare `await new Promise(() => {})` observes no abort and no
+   *  watchdog deadlock). Force-stops the record and drops ALL tracking —
+   *  the watchdog interval of a parked run would otherwise tick forever —
+   *  while the aborts-token guard in execute() keeps the zombie promise
+   *  from ever overwriting this outcome if it settles later. */
+  private forceFinalize(run: WorkflowRun, abort: AbortController): void {
+    if (this.aborts.get(run.id) !== abort) return; // already settled
+    if (!abort.signal.aborted) abort.abort();
+    run.status = "stopped";
+    run.waitingHole = undefined;
+    run.pendingQuestion = undefined;
+    this.send(run, { wfEvent: "done", stopped: true });
+    this.aborts.delete(run.id);
+    this.watchdogStop(run.id);
+    this.markSettled(run);
+    this.persist(run);
   }
 
   /* ── sandbox construction ── */
@@ -1274,6 +1373,8 @@ class WorkflowEngine {
     }
     const q = run.pendingQuestion;
     if (typeof answer !== "string" || answer.length > 100_000) return { ok: false, error: "answer must be a string of at most 100,000 characters" };
+    const gate = this.integrityGate(run, "answer_workflow_question");
+    if (!gate.ok) return { ok: false, error: gate.error };
     // rebuild the deterministic escalation key: ordinals replay identically,
     // and the hash matches only if the SAME question re-parks — guard anyway
     const findEscalationKey = (): string | undefined => {
@@ -1306,6 +1407,8 @@ class WorkflowEngine {
     if (!run) return { ok: false, error: "run not found" };
     if (run.status !== "waiting-hole" || !run.waitingHole) return { ok: false, error: "hole_not_waiting — the run is not waiting at that hole" };
     if (run.waitingHole.holeId !== holeId) return { ok: false, error: `hole_not_waiting — waiting at ${run.waitingHole.holeId} (${run.waitingHole.name}), not ${holeId}` };
+    const gate = this.integrityGate(run, "fill_workflow_hole");
+    if (!gate.ok) return { ok: false, error: gate.error };
     const name = run.waitingHole.name;
 
     // splice: hole("Name", …last-arg) gains `, async () => { …body… }` before
@@ -1443,6 +1546,8 @@ class WorkflowEngine {
     const run = this.runs.get(runId);
     if (!run) return { ok: false, error: "run not found" };
     if (run.status === "running") return { ok: false, error: "run is already running" };
+    const gate = this.integrityGate(run, "resume_workflow_run");
+    if (!gate.ok) return { ok: false, error: gate.error };
     const compiled = compileWorkflow(run.source, { facadeDts: FACADE_DTS, virtualName: `${run.name}.ts` });
     if (!compiled.js) return { ok: false, error: "the run's script no longer compiles: " + (compiled.diagnostics[0]?.message ?? "?") };
     run.status = "running";
@@ -1454,6 +1559,8 @@ class WorkflowEngine {
   async amend(runId: string, opts: { script?: string; path?: string; name?: string; maxConcurrency?: number | null }): Promise<{ ok: boolean; error?: string; diagnostics?: WorkflowDiagnostic[]; newRunId?: string; draftPath?: string }> {
     const prev = this.runs.get(runId);
     if (!prev) return { ok: false, error: "run not found" };
+    const gate = this.integrityGate(prev, "amend_workflow");
+    if (!gate.ok) return { ok: false, error: gate.error };
     let source: string;
     if (typeof opts.script === "string") source = opts.script;
     else if (typeof opts.path === "string") source = readScriptFile(this.resolveWorkspace(opts.path));

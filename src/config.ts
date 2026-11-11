@@ -160,6 +160,8 @@ export interface Config {
   requestTimeoutMs: number;
   maxTokens: number | null;
   contextCharLimit: number;
+  /** F8: wall-clock cap for one workflow run (resume/amend restart it). */
+  workflowRunTimeoutMs: number;
   permissions: Permissions;
   autoSession: boolean;
   /** Persisted workspace folder chosen in the desktop app ("" = not chosen yet). */
@@ -184,6 +186,9 @@ export const DEFAULTS: Config = {
   requestTimeoutMs: 300_000,
   maxTokens: null,
   contextCharLimit: 200_000,
+  // F8: a workflow run may not burn model spend forever — 30 min per run,
+  // stopped through the same path as a user stop (config-raised freely).
+  workflowRunTimeoutMs: 1_800_000,
   permissions: {
     bash: "ask",
     write: "allow",
@@ -248,7 +253,7 @@ export function loadConfig(): Config {
   }
   // DEEP AUDIT P2-4: hand-edited numeric fields as strings ("4096") were
   // serialized verbatim into the wire body. Coerce the known numerics.
-  for (const k of ["maxTokens", "nativeMaxTokens", "maxIterations", "requestTimeoutMs", "contextCharLimit"] as const) {
+  for (const k of ["maxTokens", "nativeMaxTokens", "maxIterations", "requestTimeoutMs", "contextCharLimit", "workflowRunTimeoutMs"] as const) {
     const v = (raw as Record<string, unknown>)[k];
     if (typeof v === "string" && v.trim() !== "" && Number.isFinite(Number(v))) {
       (raw as Record<string, unknown>)[k] = Number(v);
