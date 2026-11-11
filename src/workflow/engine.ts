@@ -125,6 +125,134 @@ export interface EngineOpts {
 
 /* ─────────────────────────── engine ─────────────────────────── */
 
+/* ── F7 (production hardening 2026-11-12): VM REALM ISOLATION ───────────
+ * The sandbox used to hand the script the raw host API — and EVERY host
+ * object is an escape hatch: files.read.constructor IS the host Function,
+ * so `files.read.constructor("return process")()` compiled and ran host
+ * code (child_process, fs, process.env with the API key). Empirical finding
+ * (2026-11-12): vm's codeGeneration:{strings:false} does NOT govern
+ * HOST-realm constructors — it only blocks code generation for the context
+ * itself. So the boundary is not a flag; it is REACHABILITY:
+ *
+ *   1. buildSandbox's raw API is stashed on __rawApi and never handed to
+ *      the script. REALM_BOOTSTRAP (host-compiled, runs once per context)
+ *      rebuilds the facade globals as CONTEXT-realm wrappers: data crosses
+ *      as JSON (deep-copied in-context), host functions become in-context
+ *      async wrappers, host throws cross as TAGGED context Errors
+ *      ("__wf_signal:{...}" — a host Error instance handed to the script
+ *      would itself be an escape: its .constructor is a host function).
+ *      __rawApi is then deleted — no host object is reachable, ever.
+ *   2. codeGeneration:{strings:false, wasm:false} makes every in-context
+ *      code-generation path (eval, new Function, any reachable
+ *      .constructor chain — Error.cls, JSON.parse.cls, ...) throw EvalError.
+ *
+ * Residual honesty: the isolation is same-process. Structural isolation
+ * (a child-process runner with capability RPC) remains the endgame. */
+const WF_SIGNAL_PREFIX = "__wf_signal:";
+interface WfSignalTag { kind: "hole" | "ask" | "stop"; hole?: HoleWait; question?: PendingQuestion }
+function parseWfSignal(e: unknown): WfSignalTag | null {
+  // NB: a context-realm Error is NOT `instanceof Error` on the host side
+  // (different prototype chain) and String() prefixes "Error: " — read
+  // .message directly when it exists.
+  const msg = typeof (e as { message?: unknown })?.message === "string"
+    ? (e as { message: string }).message
+    : String(e);
+  if (msg.startsWith(WF_SIGNAL_PREFIX)) {
+    try {
+      const tag = JSON.parse(msg.slice(WF_SIGNAL_PREFIX.length)) as WfSignalTag;
+      if (tag && (tag.kind === "hole" || tag.kind === "ask" || tag.kind === "stop")) return tag;
+    } catch { /* malformed tag → fall through to instanceof */ }
+  }
+  // host-realm rejections (pre-bootstrap failures, direct host throws) keep
+  // the original instanceof path
+  if (e instanceof HoleSignal) return { kind: "hole", hole: e.hole };
+  if (e instanceof AskUserSignal) return { kind: "ask", question: e.question };
+  if (e instanceof StopSignal) return { kind: "stop" };
+  return null;
+}
+
+const REALM_BOOTSTRAP = new vm.Script(`
+"use strict";
+const raw = globalThis.__rawApi;
+delete globalThis.__rawApi;
+const classify = raw.__classify;
+// host throw -> context Error. Engine signals become TAGGED errors the host
+// parses back on rejection; every other host error degrades to its message.
+function errIn(e) {
+  let tag = null;
+  try { tag = classify(e); } catch (ignored) { tag = null; }
+  if (tag) { const x = new Error("__wf_signal:" + JSON.stringify(tag)); x.name = "WfSignal"; return x; }
+  return new Error(String((e && e.message) || e));
+}
+// host value -> context value. Only JSON data crosses; a host function
+// reaching here is a boundary bug and is refused, not passed.
+function out(v) {
+  if (v === null || v === undefined) return v;
+  const t = typeof v;
+  if (t !== "object" && t !== "function") return v;
+  if (typeof v.then === "function") return new Promise((res, rej) => { v.then((x) => res(out(x)), (e) => rej(errIn(e))); });
+  if (t === "function") throw new Error("host function leaked across the sandbox boundary");
+  return JSON.parse(JSON.stringify(v));
+}
+function fn(hostFn) {
+  return async function (...args) {
+    let r;
+    try { r = hostFn(...args); } catch (e) { throw errIn(e); }
+    return out(r);
+  };
+}
+function objOf(hostObj, names) {
+  const o = {};
+  for (const k of names) o[k] = fn(hostObj[k].bind(hostObj));
+  return o;
+}
+globalThis.args = JSON.parse(JSON.stringify(raw.args ?? {}));
+globalThis.run = JSON.parse(JSON.stringify(raw.run ?? {}));
+// pure context-side factory — never needed a host round-trip
+globalThis.model = (id) => ({ __modelRef: String(id) });
+if (raw.phase) globalThis.phase = fn(raw.phase);
+if (raw.log) globalThis.log = fn(raw.log);
+if (raw.report) globalThis.report = fn(raw.report);
+if (raw.artifact) globalThis.artifact = objOf(raw.artifact, ["markdown", "file", "chart", "table", "metrics", "board"]);
+if (raw.hole) globalThis.hole = fn(raw.hole);
+if (raw.askUser) globalThis.askUser = fn(raw.askUser);
+if (raw.files) globalThis.files = objOf(raw.files, ["glob", "read", "grep"]);
+if (raw.git) globalThis.git = objOf(raw.git, Object.keys(raw.git));
+if (raw.world) globalThis.world = objOf(raw.world, ["run"]);
+globalThis.future = (body) => body();
+if (raw.agent) {
+  const handles = new Map();
+  globalThis.agent = (name, persona) => {
+    const h = raw.agent(name, persona);
+    const key = String(name ?? "");
+    if (handles.has(key)) return handles.get(key);
+    const wrapped = { name: String(h.name ?? key), ask: fn((...a) => h.ask(...a)) };
+    handles.set(key, wrapped);
+    return wrapped;
+  };
+}
+if (raw.channel) {
+  globalThis.channel = (name) => {
+    const ch = raw.channel(name);
+    return {
+      name: String(ch.name ?? ""),
+      send: fn(ch.send.bind(ch)),
+      close: fn(ch.close.bind(ch)),
+      [Symbol.asyncIterator]() {
+        const it = ch[Symbol.asyncIterator]();
+        return {
+          next: async () => {
+            let r;
+            try { r = await it.next(); } catch (e) { throw errIn(e); }
+            return { value: out(r.value), done: r.done };
+          },
+        };
+      },
+    };
+  };
+}
+`, { filename: "workflow-realm-bootstrap.js" });
+
 const MAX_JOURNAL = 4096;
 const MAX_REPORTS = 2048;
 const MAX_LOGS = 600;
@@ -272,7 +400,12 @@ class WorkflowEngine {
     try {
       const sandbox = this.buildSandbox(run, compiled, wfArgs, cacheFrom, abort.signal);
       this.watchdogStart(run, abort);
-      const context = vm.createContext(sandbox, { name: `workflow:${run.id}` });
+      // F7: realm isolation — see the block comment at WF_SIGNAL_PREFIX.
+      const context = vm.createContext({ __rawApi: sandbox }, {
+        name: `workflow:${run.id}`,
+        codeGeneration: { strings: false, wasm: false },
+      });
+      REALM_BOOTSTRAP.runInContext(context, { timeout: 5_000 });
       const main = new vm.Script(compiled.js as string, { filename: run.scriptPath });
       const promise = main.runInContext(context, { timeout: 60_000 }) as Promise<unknown>;
       const result = await promise;
@@ -280,15 +413,16 @@ class WorkflowEngine {
       run.result = this.jsonSafe(result, "return value");
       this.send(run, { wfEvent: "done", result: run.result, artifacts: run.artifacts });
     } catch (e) {
-      if (e instanceof HoleSignal) {
+      const signal = parseWfSignal(e);
+      if (signal?.kind === "hole" && signal.hole) {
         run.status = "waiting-hole";
-        run.waitingHole = e.hole;
-        this.send(run, { wfEvent: "hole", hole: e.hole, phases: run.phases });
-      } else if (e instanceof AskUserSignal) {
+        run.waitingHole = signal.hole;
+        this.send(run, { wfEvent: "hole", hole: run.waitingHole, phases: run.phases });
+      } else if (signal?.kind === "ask" && signal.question) {
         run.status = "waiting-question";
-        run.pendingQuestion = e.question;
-        this.send(run, { wfEvent: "question", question: e.question, phases: run.phases });
-      } else if (e instanceof StopSignal) {
+        run.pendingQuestion = signal.question;
+        this.send(run, { wfEvent: "question", question: run.pendingQuestion, phases: run.phases });
+      } else if (signal?.kind === "stop") {
         run.status = "stopped";
         this.send(run, { wfEvent: "done", stopped: true });
       } else {
@@ -656,19 +790,30 @@ class WorkflowEngine {
       throw new AskUserSignal({ questionId: `question#${hash8(`${run.id}:${seq}:${question}`)}`, question });
     };
 
-    /* ── the sandbox globals ── */
+    /* ── the RAW sandbox API ──
+     * F7: this object NEVER reaches the script — REALM_BOOTSTRAP exposes
+     * context-realm wrappers and drops the reference. The old `__wf`
+     * (interfaces/send/pushJournal/cacheLookup) had zero consumers anywhere
+     * in src/, tests or the skill docs — dead surface handed to every
+     * script for free; removed. */
     return {
       args: Object.freeze({ ...wfArgs }),
       run: Object.freeze({ id: run.id, ...(run.resumedFrom ? { resumedFrom: run.resumedFrom } : {}) }),
-      model: (id: string) => ({ __modelRef: String(id) }),
       phase, log, report, artifact,
-      agent, hole, channel, future, askUser,
+      agent, hole, channel, askUser,
       files: { glob: filesGlob, read: filesRead, grep: filesGrep },
       git: { changedFiles: gitChanged, diff: gitDiff, status: gitStatus, log: gitLog },
       world: { run: worldRun },
+      // F7: the bootstrap's errIn asks this to convert engine signals into
+      // tagged context-realm errors (see WF_SIGNAL_PREFIX block comment).
+      __classify: (e: unknown): Record<string, unknown> | null => {
+        if (e instanceof HoleSignal) return { kind: "hole", hole: (e as HoleSignal).hole };
+        if (e instanceof AskUserSignal) return { kind: "ask", question: (e as AskUserSignal).question };
+        if (e instanceof StopSignal) return { kind: "stop" };
+        return null;
+      },
       // sandbox plumbing (CommonJS wrapper the compiler emitted)
       require: undefined, module: undefined, exports: undefined,
-      __wf: { interfaces, send, pushJournal, cacheLookup },
     };
   }
 
@@ -1426,10 +1571,15 @@ class WorkflowEngine {
       },
       world: { run: (cmd: string, args?: string[], opts?: { timeoutMs?: number }) => this.execWorld(cmd, (args ?? []).map(String), opts ?? {}, this.getCwd(), new AbortController().signal) },
       channel: <T,>(n?: string) => new ChannelImpl<T>(n ?? "channel"),
-      future: <T,>(b: () => Promise<T>) => b(),
+      __classify: (e: unknown): Record<string, unknown> | null => (e instanceof StopSignal ? { kind: "stop" } : null),
       require: undefined, module: undefined, exports: undefined,
     };
-    const context = vm.createContext(sandbox, { name: "workflow-snippet" });
+    // F7: same realm isolation as real runs — see WF_SIGNAL_PREFIX block.
+    const context = vm.createContext({ __rawApi: sandbox }, {
+      name: "workflow-snippet",
+      codeGeneration: { strings: false, wasm: false },
+    });
+    REALM_BOOTSTRAP.runInContext(context, { timeout: 5_000 });
     const script = new vm.Script(compiled.js, { filename: "snippet.ts" });
     const result = await Promise.race([
       script.runInContext(context, { timeout: 60_000 }) as Promise<unknown>,
