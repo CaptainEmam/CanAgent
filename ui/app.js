@@ -2872,10 +2872,39 @@ function handleEvent(ev) {
         const clean = sanitizeAssistant(ev.text || "").trim();
         assistantBuf.dataset.raw = ev.text || "";
         if (clean) {
-          // DEDUP: models love repeating their summary every round (live:
-          // "تم إنشاء الملف…" ×3 in separate bubbles) — identical text updates
-          // the PREVIOUS final bubble in place instead of stacking another
-          if (clean === lastAssistantText && lastAssistantEl && document.body.contains(lastAssistantEl)) {
+          // R-A COMPLETION (live RCA 11/11, 3js session): a tool-LESS round
+          // (generation-cap cut, malformed retry before any tool) bypassed the
+          // roundHadTools gate and rendered as a full "msg assistant" prose
+          // bubble — no tg-narr, no left alignment → the RTL detachment
+          // reappeared for exactly those recovered rounds. A step
+          // announcement (→ / جاري… / Running… / Creating…) renders COMPACT
+          // like every other narration line, joins the R-B dedup chain, and
+          // is re-expanded to full prose at "done" if the turn ends on it.
+          const isStepAnnouncement =
+            /^(?:→|جاري|سأ(?:بدأ|نفذ|نش)|Running|Creating|Writing|Fixing|Checking|Launching|Verifying|Planning|Testing|Stopping|Building|Adding|Updating|Removing)\b/i.test(clean) ||
+            clean.startsWith("→");
+          if (isStepAnnouncement) {
+            assistantBuf.className = "msg narration tg-narr has-more";
+            assistantBuf.dataset.narrFull = clean;
+            const oneLine = clean.replace(/\s+/g, " ").trim();
+            const head = oneLine.length > 140 ? oneLine.slice(0, 137) + "…" : oneLine;
+            const rest = oneLine.length > 140 ? clean : "";
+            let body = assistantBuf.querySelector(".narr-body");
+            if (!body) {
+              body = document.createElement("div");
+              body.className = "narr-body hidden";
+              body.addEventListener("click", (e) => e.stopPropagation());
+              assistantBuf.appendChild(body);
+              assistantBuf.addEventListener("click", () => {
+                assistantBuf.classList.toggle("open");
+                body.classList.toggle("hidden");
+              });
+            }
+            assistantBuf.innerHTML = esc(head);
+            if (rest) body.innerHTML = mdRender(rest);
+            assistantBuf.append(body);
+            lastNarrBubble = { el: assistantBuf, sig: oneLine.slice(0, 160), count: 1 };
+          } else if (clean === lastAssistantText && lastAssistantEl && document.body.contains(lastAssistantEl)) {
             assistantBuf.remove();
           } else {
             assistantBuf.innerHTML = mdRender(clean);
@@ -2968,6 +2997,25 @@ function handleEvent(ev) {
       stopThinking(); // freeze any live counter
       hideSpinner();
       flushAssistant();
+      // R-A completion: if the turn ENDED on a tool-less recovery round, its
+      // compact announcement line IS the final answer — expand it back to
+      // full prose so the report is never folded inside a one-line bubble.
+      {
+        const lastEl = lastNarrBubble && lastNarrBubble.el && document.body.contains(lastNarrBubble.el) ? lastNarrBubble.el : null;
+        if (lastEl && lastEl.dataset.narrFull) {
+          const kids = [...chat.children];
+          const after = kids.slice(kids.indexOf(lastEl) + 1);
+          const toolAfter = after.some((k) => k.classList && k.classList.contains("tool-group"));
+          if (!toolAfter) {
+            lastEl.className = "msg assistant";
+            lastEl.innerHTML = mdRender(lastEl.dataset.narrFull);
+            enhanceCodeBlocks(lastEl);
+            wrapFilePills(lastEl);
+            lastAssistantEl = lastEl;
+            lastAssistantText = lastEl.dataset.narrFull;
+          }
+        }
+      }
       lastNarrBubble = null; // R-B: a new turn starts a fresh narration chain
       collapsePastWork();
       closeWorkGroup(); // UX 2.0: freeze + collapse the work summary
