@@ -182,6 +182,56 @@ Write-Output "OK"
   await runPs(script, 15_000);
 }
 
+/** F14: the FOCUSED window's process name + title — the shell-focus gate's
+ *  observation (real keystrokes into a terminal ARE command execution). */
+export interface FocusedWindow {
+  process: string;
+  title: string;
+}
+
+export async function psFocusedWindow(): Promise<FocusedWindow> {
+  const script = `\$ErrorActionPreference='Stop'
+[Console]::OutputEncoding=[System.Text.Encoding]::UTF8
+Add-Type @'
+using System;
+using System.Text;
+using System.Runtime.InteropServices;
+public static class FgWin {
+  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll")] public static extern int GetWindowText(IntPtr h, StringBuilder t, int n);
+  [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+}
+'@
+\$h=[FgWin]::GetForegroundWindow()
+\$sb=New-Object System.Text.StringBuilder 512
+[void][FgWin]::GetWindowText(\$h,\$sb,512)
+\$pidOut=0
+[void][FgWin]::GetWindowThreadProcessId(\$h,[ref]\$pidOut)
+\$p=Get-Process -Id \$pidOut -ErrorAction SilentlyContinue
+Write-Output ((\$(if (\$p) { \$p.ProcessName } else { '' })) + '|' + \$sb.ToString())
+`;
+  const out = await runPs(script, 15_000);
+  const i = out.indexOf("|");
+  if (i < 0) return { process: "", title: out };
+  return { process: out.slice(0, i).trim(), title: out.slice(i + 1).trim() };
+}
+
+/* ── F14: the SHELL-FOCUS classifier (pure, unit-tested) ────────────────
+ * Real keystrokes into a focused terminal/Run dialog ARE command execution
+ * on the user's machine — those windows force the approval gate. Fail-safe
+ * direction: an over-match costs one confirmation, an under-match costs a
+ * compromised machine. */
+const SHELL_PROCESS_RE = /terminal|cmd|powershell|pwsh|conhost|openconsole|bash|zsh|sh$|wsl|ssh|putty|cmder|alacritty|wezterm|kitty/i;
+const SHELL_TITLE_RE = /command prompt|windows powershell|developer command prompt|terminal|^run$|run dialog|shell|git bash/i;
+
+export function isShellFocus(processName: string, title: string): boolean {
+  const p = String(processName ?? "").toLowerCase().trim();
+  const t = String(title ?? "").toLowerCase().trim();
+  if (SHELL_PROCESS_RE.test(p)) return true;
+  if (SHELL_TITLE_RE.test(t)) return true;
+  return false;
+}
+
 /** UI Automation text tree of the OPEN WINDOWS (depth-capped) — the
  *  vision-free observation channel for the model: element types + names +
  *  real screen rectangles it can click. */

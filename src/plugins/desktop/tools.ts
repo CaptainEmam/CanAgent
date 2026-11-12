@@ -8,8 +8,8 @@
 
 import fs from "node:fs";
 import path from "node:path";
-import type { Tool, ToolResult } from "../../types";
-import { psClick, psKey, psScreenshot, psScroll, psTree, psType, resolveChord } from "./ps";
+import type { Tool, ToolContext, ToolResult } from "../../types";
+import { isShellFocus, psClick, psFocusedWindow, psKey, psScreenshot, psScroll, psTree, psType, resolveChord } from "./ps";
 
 export interface ComputerToolOpts {
   workspace: () => string;
@@ -25,6 +25,44 @@ function savePng(dir: string, prefix: string, buf: Buffer): { file: string; widt
   const file = path.join(dir, `${prefix}-${new Date().toISOString().replace(/[:.]/g, "-")}.png`);
   fs.writeFileSync(file, buf);
   return { file, width: buf.readUInt32BE(16), height: buf.readUInt32BE(20) };
+}
+
+/** F14: the SHELL-FOCUS GATE — real keystrokes into a focused terminal ARE
+ *  command execution on the user's machine. When the focused window is a
+ *  shell/terminal/Run dialog, the action asks through the SAME approval UI
+ *  (regardless of permissions.computer) with the window title visible, and
+ *  the focus is RE-VERIFIED immediately before the action: an approval takes
+ *  seconds and the user may have switched windows in between. Returns an
+ *  error output when refused / when the focus moved after approval. */
+async function shellFocusGate(ctx: ToolContext | undefined, what: string): Promise<ToolResult | null> {
+  let focus: { process: string; title: string };
+  try {
+    focus = await psFocusedWindow();
+  } catch {
+    return null; // observation failed → the config permission gate alone stands
+  }
+  if (!isShellFocus(focus.process, focus.title)) return null;
+  const ok = ctx?.requestApproval
+    ? await ctx.requestApproval(
+        `the FOCUSED window is a SHELL — "${focus.title.slice(0, 80)}" (${focus.process}) — typed text becomes EXECUTED commands. Confirm ${what} into it`,
+      )
+    : false;
+  if (!ok) {
+    return {
+      output:
+        `ERROR: refused — the focused window is a shell ("${focus.title.slice(0, 80)}" / ${focus.process}) and ${what} was not approved. ` +
+        `Click the intended application first (computer_click), then re-issue.`,
+    };
+  }
+  try {
+    const now = await psFocusedWindow();
+    if (!isShellFocus(now.process, now.title)) {
+      return {
+        output: `ERROR: focus changed after approval — the SHELL is no longer focused (now "${now.title.slice(0, 80)}"). Re-issue ${what}; the keystrokes would land in the wrong application.`,
+      };
+    }
+  } catch { /* unverifiable re-check → proceed with the approved action */ }
+  return null;
 }
 
 export function makeComputerTools(opts: ComputerToolOpts): Tool[] {
@@ -106,11 +144,14 @@ export function makeComputerTools(opts: ComputerToolOpts): Tool[] {
       parameters: { text: "text to type (required)" },
       needsPermission: "computer",
     },
-    run: async (args): Promise<ToolResult> => {
+    run: async (args, ctx): Promise<ToolResult> => {
       const guard = winOnly();
       if (guard) return guard;
       const text = String(args.text ?? "");
       if (!text) return { output: "ERROR: computer_type needs {\"text\":\"…\"}" };
+      // F14: typed text into a focused shell = executed commands
+      const gate = await shellFocusGate(ctx, `typing ${text.length} chars`);
+      if (gate) return gate;
       await psType(text);
       return { output: `typed ${text.length} chars.` };
     },
@@ -125,11 +166,16 @@ export function makeComputerTools(opts: ComputerToolOpts): Tool[] {
       parameters: { key: "key or + chord, e.g. \"Enter\" or \"ctrl+s\" (required)" },
       needsPermission: "computer",
     },
-    run: async (args): Promise<ToolResult> => {
+    run: async (args, ctx): Promise<ToolResult> => {
       const guard = winOnly();
       if (guard) return guard;
       const chord = String(args.key ?? "").trim();
       if (!chord) return { output: "ERROR: computer_key needs {\"key\":\"Enter\"}" };
+      // F14: Enter in a focused shell/Run dialog EXECUTES the pending line
+      if (/\benter\b/i.test(chord)) {
+        const gate = await shellFocusGate(ctx, `pressing ${chord}`);
+        if (gate) return gate;
+      }
       const { vk, ctrl, alt, shift } = resolveChord(chord);
       await psKey(vk, ctrl, alt, shift);
       return { output: `pressed ${chord}.` };
