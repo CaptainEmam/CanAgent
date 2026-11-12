@@ -328,35 +328,35 @@
           <button class="nav-btn nav-save" id="btn-save-settings-top" data-i18n="saveBtn">Save</button>
           <button class="nav-btn nav-exit" id="btn-close-settings" data-i18n="exitBtn">Exit</button>
         </div>
-        <button class="snav active" data-sec="sec-general"><span class="snav-ico">⚙️</span><span data-i18n="secGeneral">عام</span></button>
-        <button class="snav" data-sec="sec-connection"><span class="snav-ico">🔌</span><span data-i18n="secConnection">الاتصال</span></button>
-        <button class="snav" data-sec="sec-generation"><span class="snav-ico">🎛️</span><span data-i18n="secGen">التوليد والسياق</span></button>
-        <button class="snav" data-sec="sec-permissions"><span class="snav-ico">🛡️</span><span data-i18n="secPermissions">الصلاحيات</span></button>
-        <button class="snav" data-sec="sec-workspace"><span class="snav-ico">📁</span><span data-i18n="secWorkspace">مجلد العمل</span></button>
-        <button class="snav" data-sec="sec-reasoning"><span class="snav-ico">🧠</span><span data-i18n="secReasoning">مستوى التفكير</span></button>
-        <button class="snav" data-sec="sec-browser"><span class="snav-ico">🌐</span><span data-i18n="secBrowser">المتصفح</span></button>
-        <button class="snav" data-sec="sec-plugins"><span class="snav-ico">🧩</span><span data-i18n="secPlugins">الإضافات</span></button>
-        <button class="snav" data-sec="sec-fallback"><span class="snav-ico">☁️</span><span data-i18n="fFallbackShort">إنقاذ سحابي</span></button>
+        <button class="snav active" data-sec="sec-general"><span data-i18n="secGeneral">عام</span></button>
+        <button class="snav" data-sec="sec-connection"><span data-i18n="secConnection">الاتصال</span></button>
+        <button class="snav" data-sec="sec-generation"><span data-i18n="secGen">التوليد والسياق</span></button>
+        <button class="snav" data-sec="sec-permissions"><span data-i18n="secPermissions">الصلاحيات</span></button>
+        <button class="snav" data-sec="sec-workspace"><span data-i18n="secWorkspace">مجلد العمل</span></button>
+        <button class="snav" data-sec="sec-reasoning"><span data-i18n="secReasoning">مستوى التفكير</span></button>
+        <button class="snav" data-sec="sec-browser"><span data-i18n="secBrowser">المتصفح</span></button>
+        <button class="snav" data-sec="sec-plugins"><span data-i18n="secPlugins">الإضافات</span></button>
+        <button class="snav" data-sec="sec-fallback"><span data-i18n="fFallbackShort">إنقاذ سحابي</span></button>
       </aside>
       <div class="settings-content" id="settings-content">
         <section class="settings-group" data-sec-group="sec-general">
           <h3 data-i18n="secAppearance">المظهر واللغة</h3>
           <div class="perm-row">
-            <span class="perm-name" data-i18n="fLang">🌐 اللغة</span>
+            <span class="perm-name" data-i18n="fLang">اللغة</span>
             <div class="perm-seg" id="cfg-lang">
               <button type="button" data-v="ar">العربية</button>
               <button type="button" data-v="en">English</button>
             </div>
           </div>
           <div class="perm-row">
-            <span class="perm-name" data-i18n="fTheme">🎨 الإضاءة والمظهر</span>
+            <span class="perm-name" data-i18n="fTheme">الإضاءة والمظهر</span>
             <div class="perm-seg" id="cfg-theme">
-              <button type="button" data-v="dark" data-i18n="themeDark">🌙 ليلي</button>
-              <button type="button" data-v="light" data-i18n="themeLight">☀️ نهاري</button>
+              <button type="button" data-v="dark" data-i18n="themeDark">ليلي</button>
+              <button type="button" data-v="light" data-i18n="themeLight">نهاري</button>
             </div>
           </div>
           <div class="perm-row">
-            <span class="perm-name" data-i18n="fTelemetry">📊 التسجيل المحلي (تيليمتري)</span>
+            <span class="perm-name" data-i18n="fTelemetry">التسجيل المحلي (تيليمتري)</span>
             <div class="perm-seg" id="cfg-telemetry">
               <button type="button" data-v="off" data-i18n="telOff">معطّل</button>
               <button type="button" data-v="on" data-i18n="telOn">مُفعّل</button>
@@ -415,7 +415,7 @@
         <section class="settings-group" data-sec-group="sec-permissions">
           <h3 data-i18n="secPermissions">الصلاحيات</h3>
           <div class="perm-row" data-perm="bash">
-            <span class="perm-name" data-i18n="permBash">⚙️ أوامر الشل (bash)</span>
+            <span class="perm-name" data-i18n="permBash">أوامر الشل (bash)</span>
             <div class="perm-seg" data-key="bash">
               <button data-v="allow" data-i18n="pAllow">تلقائي</button>
               <button data-v="ask" data-i18n="pAsk">أسألني</button>
@@ -423,7 +423,7 @@
             </div>
           </div>
           <div class="perm-row" data-perm="write">
-            <span class="perm-name" data-i18n="permWrite">✍️ إنشاء ملفات (write)</span>
+            <span class="perm-name" data-i18n="permWrite">إنشاء ملفات (write)</span>
             <div class="perm-seg" data-key="write">
               <button data-v="allow" data-i18n="pAllow">تلقائي</button>
               <button data-v="ask" data-i18n="pAsk">أسألني</button>
@@ -431,7 +431,7 @@
             </div>
           </div>
           <div class="perm-row" data-perm="edit">
-            <span class="perm-name" data-i18n="permEdit">✏️ تعديل ملفات (edit)</span>
+            <span class="perm-name" data-i18n="permEdit">تعديل ملفات (edit)</span>
             <div class="perm-seg" data-key="edit">
               <button data-v="allow" data-i18n="pAllow">تلقائي</button>
               <button data-v="ask" data-i18n="pAsk">أسألني</button>
@@ -439,7 +439,7 @@
             </div>
           </div>
           <div class="perm-row" data-perm="mcp">
-            <span class="perm-name" data-i18n="permMcp">🔌 أدوات البلوجنات الخارجية (MCP)</span>
+            <span class="perm-name" data-i18n="permMcp">أدوات البلوجنات الخارجية (MCP)</span>
             <div class="perm-seg" data-key="mcp">
               <button data-v="allow" data-i18n="pAllow">تلقائي</button>
               <button data-v="ask" data-i18n="pAsk">أسألني</button>

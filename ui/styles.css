@@ -70,39 +70,46 @@
   --term-bg: #14141a;
   --term-fg: #d4d4d4;
   --letterbox: #0c0c11;
+  /* scrollbar (UX polish 12/11) — token-driven per theme */
+  --scroll-thumb: #2c2c33;
+  --scroll-thumb-hover: #4a4a55;
 }
 
 [data-theme="light"] {
   color-scheme: light;
-  --bg: #f7f8fa;
-  --surface-1: #ffffff;
-  --surface-2: #eff1f4;
-  --surface-3: #e4e7ec;
-  --border: #e3e6ea;
-  --border-strong: #ccd2d9;
-  --text: #171a20;
-  --text-dim: #5c6470;
-  --text-faint: #8a919c;
+  /* LIGHT POLISH (12/11 user spec): token-driven palette — chat bg slightly
+   * off-white, sidebar a shade darker, cards WHITE with a hairline border
+   * instead of gray fills. --text-faint is tuned for WCAG AA (≥4.5:1 on
+   * #FAFAFB — the old #8a919c measured ≈3.2:1 and failed). */
+  --bg: #fafafb;
+  --surface-1: #f4f4f7;
+  --surface-2: #ffffff;
+  --surface-3: #ececf1;
+  --border: #e6e6ec;
+  --border-strong: #d6d6de;
+  --text: #1a1a22;
+  --text-dim: #5b5b6b;
+  --text-faint: #6e6e7e;
   --accent: #6c5ce7;
   --accent-strong: #5a4bd6;
-  --accent-soft: rgba(108, 92, 231, 0.10);
+  --accent-soft: #eeebff;
   --accent-line: rgba(108, 92, 231, 0.35);
   --accent-2: #0e7fb0;
-  --success: #16a34a;
-  --success-soft: rgba(22, 163, 74, 0.10);
-  --danger: #dc2626;
-  --danger-soft: rgba(220, 38, 38, 0.09);
+  --success: #1a7f37;
+  --success-soft: rgba(26, 127, 55, 0.10);
+  --danger: #cf222e;
+  --danger-soft: rgba(207, 34, 46, 0.09);
   --warn: #b45309;
   --warn-soft: rgba(180, 83, 9, 0.10);
-  --code-bg: #f2f4f7;
-  --msg-user: #eef0fb;
-  --diff-add: rgba(22, 163, 74, 0.09);
-  --diff-del: rgba(220, 38, 38, 0.08);
-  --diff-add-word: rgba(22, 163, 74, 0.26);
-  --diff-del-word: rgba(220, 38, 38, 0.24);
+  --code-bg: #f1f0fb;
+  --msg-user: #ffffff;
+  --diff-add: rgba(26, 127, 55, 0.09);
+  --diff-del: rgba(207, 34, 46, 0.08);
+  --diff-add-word: rgba(26, 127, 55, 0.26);
+  --diff-del-word: rgba(207, 34, 46, 0.24);
   --diff-num: #b6bcc6;
-  --diff-head: #eef1f5;
-  --shadow: 0 12px 32px rgba(23, 26, 32, 0.14);
+  --diff-head: #f0f1f5;
+  --shadow: 0 12px 32px rgba(20, 20, 40, 0.10);
   /* panel theme mirrors (see dark block note) — the right panel now follows
    * the daylight theme: chips/cards/menus/tree + terminal + browser frame */
   --bg-raise: var(--surface-2);
@@ -110,7 +117,10 @@
   --hover: rgba(23, 26, 32, 0.06);
   --term-bg: #ffffff;
   --term-fg: #1f2328;
-  --letterbox: #dfe3e8;
+  --letterbox: #e7e7ee;
+  /* scrollbar (UX polish 12/11): slim neutral thumb, darker on hover */
+  --scroll-thumb: #d4d4dc;
+  --scroll-thumb-hover: #b9b9c4;
 }
 
 /* ─── 2. Base ───────────────────────────────────────────────────────── */
@@ -161,8 +171,8 @@ body.no-chrome .tb-win { display: none; } /* browser mode — no window to contr
 ::selection { background: var(--accent-line); }
 :focus-visible { outline: 2px solid var(--accent-line); outline-offset: 1px; border-radius: var(--r-sm); }
 ::-webkit-scrollbar { width: 8px; height: 8px; }
-::-webkit-scrollbar-thumb { background: var(--border-strong); border-radius: var(--r-pill); }
-::-webkit-scrollbar-thumb:hover { background: var(--text-faint); }
+::-webkit-scrollbar-thumb { background: var(--scroll-thumb, var(--border-strong)); border-radius: var(--r-pill); }
+::-webkit-scrollbar-thumb:hover { background: var(--scroll-thumb-hover, var(--text-faint)); }
 ::-webkit-scrollbar-track { background: transparent; }
 * { scrollbar-width: thin; scrollbar-color: var(--border-strong) transparent; }
 .mono { font-family: var(--font-mono); }
@@ -228,7 +238,14 @@ html, body, #app { direction: ltr; }
   transition: background var(--t-fast) var(--ease), color var(--t-fast) var(--ease);
 }
 .session-item:hover { background: var(--surface-2); color: var(--text); }
-.session-item.active { background: var(--accent-soft); color: var(--text); border-color: var(--accent-line); }
+/* UX polish 12/11 — the ACTIVE session reads unambiguously: accent-soft fill,
+ * accent text, and a slim accent bar on the inline-start edge (html is RTL →
+ * inset -3px = the start edge; the card shadow rides along). */
+.session-item.active {
+  background: var(--accent-soft); color: var(--accent-strong);
+  border-color: var(--accent-line);
+  box-shadow: inset -3px 0 0 var(--accent), 0 1px 2px rgba(20, 20, 40, 0.06);
+}
 .s-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .s-del, .s-replay, .s-edit {
   background: none; border: none; cursor: pointer; color: var(--text-faint);
@@ -334,7 +351,7 @@ html, body, #app { direction: ltr; }
 .chat {
   flex: 1; overflow-y: auto; padding: 20px max(24px, calc(50% - 595px));
   display: flex; flex-direction: column;
-  gap: 14px; min-width: 0; scroll-behavior: smooth;
+  gap: 12px; min-width: 0; scroll-behavior: smooth; /* UX polish 12/11: even 8-12px rhythm between timeline items */
 }
 .chat.agent-streaming { scroll-behavior: auto; }
 
@@ -522,7 +539,7 @@ html, body, #app { direction: ltr; }
   flex-wrap: wrap; border-radius: var(--r-md); font-size: var(--fs-md); border: 1px solid transparent;
   transition: background var(--t-fast) var(--ease);
 }
-.tl-row:hover { background: color-mix(in srgb, var(--surface-2) 55%, transparent); }
+.tl-row:hover { background: var(--surface-1); } /* UX polish 12/11: hover = sidebar tone (#F4F4F7 light) */
 /* UI polish #2: the row's inline content lives in ONE nowrap line so a long
    target SHRINKS with ellipsis (never wraps to a second line) while the
    hover-only chevron stays glued to the text end. Detail blocks (diffs,
@@ -721,6 +738,21 @@ html, body, #app { direction: ltr; }
    card (which anchors at bottom:110px, well above this bar). */
 .working-bar { flex: none; padding: 0 max(24px, calc(50% - 595px)); }
 .working-bar.hidden { display: none; }
+/* ─── UX polish (12/11 user spec): light-mode quality pass ──────────────── */
+/* inline code (NOT code blocks): violet-tinted chip, AA text */
+[data-theme="light"] .md code { color: #4b3fc4; }
+[data-theme="light"] .md pre code { color: var(--text); }
+/* every control gets a visible keyboard-focus ring; disabled reads dead */
+:is(button, .btn, .icon-btn, .snav, .perm-seg button, .session-item):focus-visible {
+  outline: 2px solid var(--accent); outline-offset: 2px;
+}
+.btn:disabled, button:disabled { opacity: 0.5; cursor: not-allowed; }
+/* primary button: darker hover, even darker while pressed */
+.btn-accent:active { background: var(--accent-strong); border-color: var(--accent-strong); filter: brightness(0.92); }
+/* cards keep a whisper of depth instead of flat gray fills (light only) */
+[data-theme="light"] .session-item,
+[data-theme="light"] .nt-card { box-shadow: 0 1px 2px rgba(20, 20, 40, 0.06); }
+
 /* UX 2.1 — live status row (Z.ai "Working 2m 13s") */
 .live-spinner {
   display: inline-flex; align-items: center; gap: 8px; align-self: stretch;
@@ -754,11 +786,16 @@ html, body, #app { direction: ltr; }
    bar below: + · build/plan · permission pill · context chip · … · model pill · send) ─ */
 .composer { border-top: none; padding: 12px max(24px, calc(50% - 595px)) 16px; }
 .composer-card {
-  background: var(--surface-1); border: 1px solid var(--border-strong);
+  background: var(--surface-2); border: 1px solid var(--border);
   border-radius: 16px; padding: 6px 8px 8px;
-  transition: border-color var(--t-fast) var(--ease);
+  transition: border-color var(--t-fast) var(--ease), box-shadow var(--t-fast) var(--ease);
+  box-shadow: 0 1px 2px rgba(20, 20, 40, 0.06);
 }
-.composer-card:focus-within { border-color: var(--border-strong); }
+/* UX polish 12/11 — focus: accent border + a soft violet ring */
+.composer-card:focus-within {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px rgba(108, 92, 231, 0.18), 0 1px 2px rgba(20, 20, 40, 0.06);
+}
 #input {
   display: block; width: 100%; resize: none; background: none; border: none;
   color: var(--text); padding: 10px 10px 6px; font-size: var(--fs-base);
@@ -989,7 +1026,12 @@ body.panel-resizing { cursor: col-resize; user-select: none; }
   transition: all var(--t-fast) var(--ease);
 }
 .perm-seg button:hover { color: var(--text); }
-.perm-seg button.active { background: var(--surface-3); color: var(--text); }
+/* UX polish 12/11 — the SELECTED toggle: white pill + accent border inside a
+ * white seg, or accent-soft fill with accent text (works on both skins) */
+.perm-seg button.active {
+  background: var(--accent-soft); color: var(--accent);
+  border: 1px solid var(--accent-line);
+}
 .perm-seg button.active.sel-allow { color: var(--success); }
 .perm-seg button.active.sel-ask { color: var(--warn); }
 .perm-seg button.active.sel-deny { color: var(--danger); }
