@@ -206,6 +206,64 @@ const ctx = { cwd, approve: async () => true, status: () => {} };
   assert(fs.readFileSync(path.join(cwd, "tail_nl.py"), "utf8") === "first\nlast line edited\n",
     "tail: \\n-terminated file + \\n-terminated oldString unchanged behavior");
 
+  // (k) INDENT SAFETY on indentation-sensitive formats
+  // (a) YAML: constant delta corrected ON newString too → tree survives
+  await writeTool.run({
+    path: "tree.yml",
+    content: "services:\n    web:\n        image: nginx\n        ports:\n            - \"8080\"\n",
+  }, ctx);
+  const yamlEd = await editTool.run({
+    path: "tree.yml",
+    oldString: "    image: nginx\n    ports:\n        - \"8080\"",
+    newString: "  image: redis\n  ports:\n      - \"6379\"",
+  }, ctx);
+  assert(fs.readFileSync(path.join(cwd, "tree.yml"), "utf8") ===
+    "services:\n    web:\n      image: redis\n      ports:\n          - \"6379\"\n",
+    "indent a) YAML tree preserved: image/ports still under web (constant delta +4 applied to newString)");
+  assert(yamlEd.output.includes("whitespace auto-corrected") && yamlEd.output.includes("Context around the edit"),
+    "indent a) auto-corrected result carries 3-line context");
+
+  // (b) Makefile: 4-space oldString vs tab recipes → tab swap on newString
+  await writeTool.run({ path: "Makefile", content: "target:\n\techo hello\n\techo world\n" }, ctx);
+  await editTool.run({
+    path: "Makefile",
+    oldString: "    echo hello\n    echo world",
+    newString: "    echo HI\n    echo WORLD",
+  }, ctx);
+  assert(fs.readFileSync(path.join(cwd, "Makefile"), "utf8") === "target:\n\techo HI\n\techo WORLD\n",
+    "indent b) Makefile recipes stay TABS (4-spaces ↔ tab swap applied to newString)");
+
+  // (c) Python: constant delta (4 vs 0) corrects; non-constant (2/8 vs 4/8) rejects
+  await writeTool.run({ path: "indent_c.py", content: "def f():\n    if x:\n        y()\n" }, ctx);
+  await editTool.run({
+    path: "indent_c.py",
+    oldString: "if x:\n    y()",
+    newString: "if x:\n    z()",
+  }, ctx);
+  assert(fs.readFileSync(path.join(cwd, "indent_c.py"), "utf8") === "def f():\n    if x:\n        z()\n",
+    "indent c1) Python constant delta (missing 4) corrected on newString → structure kept");
+  let indentMsg = "";
+  try {
+    await editTool.run({
+      path: "indent_c.py",
+      oldString: "  if x:\n    z()", // deltas 2 and 4 — NOT constant, NOT a literal substring
+      newString: "  if x:\n    w()",
+    }, ctx);
+  } catch (e) { indentMsg = e.message; }
+  assert(indentMsg.includes("oldString not found") && indentMsg.includes("Closest matching section"),
+    "indent c2) non-constant delta REJECTED with closest-match diagnostics (no guessing)");
+  assert(fs.readFileSync(path.join(cwd, "indent_c.py"), "utf8") === "def f():\n    if x:\n        z()\n",
+    "indent c2) rejected edit left the file untouched");
+
+  // brace language keeps the verbatim auto-apply (no transform required)
+  await writeTool.run({ path: "brace.js", content: "function step() {\n    const x = 10;\n    return x;\n}\n" }, ctx);
+  const braceEd = await editTool.run({
+    path: "brace.js",
+    oldString: "  const x = 10;\n  return x;",
+    newString: "const x = 10;\nreturn x;",
+  }, ctx);
+  assert(braceEd.output.includes("whitespace auto-corrected"), "indent d) brace language auto-apply unchanged (verbatim)");
+
   console.log(fail === 0 ? `\nLINE-NUM TESTS: ${pass} PASS / 0 FAIL` : `\nLINE-NUM TESTS: ${pass} PASS / ${fail} FAIL`);
   process.exit(fail ? 1 : 0);
 })().catch((e) => { console.error("HARNESS ERROR:", e.message); process.exit(1); });

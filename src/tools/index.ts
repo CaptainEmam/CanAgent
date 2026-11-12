@@ -614,6 +614,69 @@ async function atomicWrite(abs: string, data: string): Promise<void> {
   }
 }
 
+/* ── INDENT SAFETY (2026-11-13 probe): whitespace auto-apply on files where
+ *  indentation IS semantics. The correction is allowed only when it is a
+ *  CONSTANT prefix delta (file lines carry the same extra prefix vs oldString
+ *  — or the reverse) or a fixed tab↔4-spaces swap; the SAME transform is then
+ *  applied to newString's leading whitespace so the tree survives. A
+ *  non-constant delta (mixed 2/4 vs 4/8) returns null → the edit is refused
+ *  with the closest-match diagnostics instead of guessing a broken tree.
+ *  Scope: .py / .yml / .yaml / Makefile / .mk only — brace languages keep the
+ *  verbatim behavior. ── */
+function isIndentSensitive(abs: string): boolean {
+  const ext = path.extname(abs).toLowerCase();
+  if (ext === ".py" || ext === ".yml" || ext === ".yaml" || ext === ".mk") return true;
+  return /^makefile$/i.test(path.basename(abs));
+}
+
+function findWsTransform(oldLines: string[], windowLines: string[]): ((line: string) => string | null) | null {
+  if (oldLines.length !== windowLines.length) return null;
+  const lead = (s: string) => /^[ \t]*/.exec(s)?.[0] ?? "";
+  const pairs: Array<[string, string]> = [];
+  for (let i = 0; i < oldLines.length; i++) {
+    const blankO = oldLines[i].trim() === "";
+    const blankF = windowLines[i].trim() === "";
+    if (blankO && blankF) continue; // blank lines carry no indent to correct
+    if (blankO !== blankF) return null; // structure differs beyond whitespace
+    pairs.push([lead(oldLines[i]), lead(windowLines[i])]);
+  }
+  if (!pairs.length) return null;
+  const all = (fn: (o: string) => string) => pairs.every(([o, f]) => fn(o) === f);
+  if (all((o) => o)) return (line) => line; // identity — difference is inside lines only
+  // constant prefix MISSING from oldString (file lines carry extra indent D)
+  const extras = pairs.map(([o, f]) => (f.startsWith(o) ? f.slice(o.length) : null));
+  if (extras.every((e) => e !== null) && new Set(extras).size === 1) {
+    const d = extras[0]!;
+    return (line) => {
+      const m = /^[ \t]*/.exec(line)?.[0] ?? "";
+      return m + d + line.slice(m.length);
+    };
+  }
+  // constant prefix EXTRA in oldString (file lines carry less indent D)
+  const extras2 = pairs.map(([o, f]) => (o.startsWith(f) ? o.slice(f.length) : null));
+  if (extras2.every((e) => e !== null) && new Set(extras2).size === 1) {
+    const d = extras2[0]!;
+    return (line) => {
+      const m = /^[ \t]*/.exec(line)?.[0] ?? "";
+      return m.startsWith(d) ? m.slice(d.length) + line.slice(m.length) : null;
+    };
+  }
+  // fixed tab↔4-spaces swap
+  const t2s = (s: string) => s.replace(/\t/g, "    ");
+  const s2t = (s: string) => s.replace(/ {4}/g, "\t");
+  if (all((o) => t2s(o)))
+    return (line) => {
+      const m = /^[ \t]*/.exec(line)?.[0] ?? "";
+      return t2s(m) + line.slice(m.length);
+    };
+  if (all((o) => s2t(o)))
+    return (line) => {
+      const m = /^[ \t]*/.exec(line)?.[0] ?? "";
+      return s2t(m) + line.slice(m.length);
+    };
+  return null; // not a constant correction — refuse on strict files
+}
+
 /** Shared edit core: exact find/replace with uniqueness rules + positioned
  *  diff (used by editTool and the write→edit lift). */
 async function editImpl(abs: string, p: string, oldStr: string, newStr: string, replaceAll: boolean): Promise<ToolResult> {
@@ -716,32 +779,74 @@ async function editImpl(abs: string, p: string, oldStr: string, newStr: string, 
     }
 
     // WHITESPACE AUTO-APPLY (session RCA 06/11: every whitespace mismatch was
-    // an ERROR round — ~90s each — while the match itself was proven). The
-    // window EQUALS oldString modulo whitespace, so APPLY the edit against the
-    // real file lines instead of lecturing; newString is inserted verbatim.
+    // an ERROR round — ~90s each — while the match itself was proven).
+    // INDENT SAFETY (2026-11-13 probe): on indentation-SENSITIVE formats
+    // (.py/.yml/.yaml/Makefile/.mk) the correction must be a CONSTANT prefix
+    // delta (or a fixed tab↔4-spaces swap) and the SAME transform is applied
+    // to newString, so the tree survives. A non-constant delta (mixed 2/4 vs
+    // 4/8) is REJECTED with the LITERAL closest section — never guess a
+    // broken tree. Brace languages keep the old verbatim behavior.
     if (wsWindow && matchLineIdx > 0) {
-      const normalized = content.replace(/\r\n/g, "\n");
-      const newStrN = newStr.replace(/\r\n/g, "\n");
-      const pos = normalized.indexOf(wsWindow);
-      if (pos !== -1) {
-        const updatedN = normalized.slice(0, pos) + newStrN + normalized.slice(pos + wsWindow.length);
-        // preserve the file's dominant CRLF style
-        const updated = /\r\n/.test(content) ? updatedN.replace(/\r?\n/g, "\r\n") : updatedN;
+      const strictIndent = isIndentSensitive(abs);
+      const transform = findWsTransform(oldLines, wsWindow.split("\n"));
+      const tf: ((line: string) => string | null) | null = !strictIndent
+        ? (line: string) => line
+        : transform;
+      const origLines = content.split("\n");
+      const windowLineIdx = matchLineIdx - 1;
+      const newLinesRaw = newStr.replace(/\r\n/g, "\n").split("\n");
+      const applied: Array<string | null> | null = tf ? newLinesRaw.map((l) => tf(l)) : null;
+      if (applied && applied.every((l): l is string => l !== null)) {
+        // line-wise splice in ORIGINAL space: untouched lines keep their exact
+        // bytes (incl. \r). Inserted lines carry the window's OWN ending style
+        // as a trailing "\r" (CRLF files); join("\n") supplies the "\n" — the
+        // EOF newline count never doubles.
+        const sep = (origLines[windowLineIdx] ?? "").endsWith("\r") ? "\r" : "";
+        const inserted = applied.map((l, i) => (i === applied.length - 1 ? l : l + sep)).join("\n");
+        const updated = [
+          ...origLines.slice(0, windowLineIdx),
+          inserted,
+          ...origLines.slice(windowLineIdx + oldLinesCount),
+        ].join("\n");
         await atomicWrite(abs, updated);
         const nowLines = countLines(updated);
         let meta2;
-        try { meta2 = diffForEdit(wsWindow, newStrN, matchLineIdx, matchLineIdx); } catch { meta2 = undefined; }
+        try { meta2 = diffForEdit(wsWindow, newLinesRaw.join("\n"), matchLineIdx, matchLineIdx); } catch { meta2 = undefined; }
         let lintNote2: string | null = null;
         try { lintNote2 = await postWriteLint(abs, path.dirname(abs)); } catch { /* best-effort */ }
+        // 3 lines of context before/after the corrected edit (the model
+        // verifies the landed shape without another read round)
+        const updLines = updated.split("\n");
+        const ctxFrom = Math.max(0, windowLineIdx - 3);
+        const ctxTo = Math.min(updLines.length - 1, windowLineIdx + applied.length + 2);
+        const context = updLines
+          .slice(ctxFrom, ctxTo + 1)
+          .map((l, i) => `   ${ctxFrom + i + 1}: ${l}`)
+          .join("\n");
         return {
           output:
             `Edited ${p}: 1 replacement (now ${nowLines} lines; line ${matchLineIdx}, whitespace auto-corrected — oldString had mismatched indentation/EOL).` +
+            `\nContext around the edit:\n${context}` +
             (lintNote2 ? `\n${lintNote2}` : ""),
           meta: meta2,
         };
       }
-      // indexOf failed (pathological content) → fall through to the
-      // closest-match diagnostics below rather than guessing.
+      // INDENT SAFETY REFUSAL (strict file, non-constant delta or an
+      // inexpressible newString transform): the match is PROVEN, but guessing
+      // the indentation would break the tree — refuse with the literal
+      // section (file lines, raw) instead of a generic "not found".
+      const refFrom = Math.max(0, windowLineIdx - 2);
+      const refTo = Math.min(contentLines.length, windowLineIdx + oldLinesCount + 2);
+      const refSnippet = contentLines
+        .slice(refFrom, refTo)
+        .map((l, k) => `   ${refFrom + k + 1}: ${l}`)
+        .join("\n");
+      throw new ToolError(
+        `oldString not found in ${p}.\n` +
+          `Closest matching section in ${p} (near line ${matchLineIdx}):\n${refSnippet}\n` +
+          `The text matches ONLY modulo whitespace, and the difference is NOT a constant indent correction ` +
+          `(${path.basename(abs)} is indentation-sensitive). Copy the EXACT raw lines — indentation included — then retry. Nothing was modified.`,
+      );
     }
 
     // Closest matching section by first substantial line or token overlap
