@@ -887,6 +887,22 @@ const writeTool: Tool = {
           `. Your file was NOT modified.`,
       );
     }
+    // READ-OUTPUT POLLUTION GUARD (2026-11-13): the model pastes WHOLE read
+    // results into write content — the numbered `   N: ` prefixes and the
+    // `[file: N lines total]` metadata line are read decorations, never file
+    // text (same disease as the oldString contamination catch). Numbered-line
+    // pollution needs ≥3 hits so genuinely numbered content never trips it.
+    const mdHits = (args.content.match(/\[file: \d+ lines? total\]/g) || []).length;
+    const numHits = (args.content.match(/^\s*\d{1,5}:\s/gm) || []).length;
+    if (mdHits > 0 || numHits >= 3) {
+      throw new ToolError(
+        `WRITE REJECTED — the content looks like raw read-tool OUTPUT, not file text: ` +
+          (mdHits > 0 ? `it contains the read metadata line \`[file: N lines total]\` (${mdHits}×). ` : "") +
+          (numHits >= 3 ? `it contains ${numHits} lines with read's \`   N: \` line-number prefixes. ` : "") +
+          `Those are read decorations, NEVER file content. Write the RAW text only — drop every \`   N: \` prefix and the \`[file: ...]\` line. Your file was NOT written. ` +
+          `(If such text is genuinely intended as file content, build it so the pattern differs — e.g. quote the bracket or use a leading marker per line.)`,
+      );
+    }
     const p = str(args, "path");
     const abs = await resolveMutableInCwd(ctx, p);
     return writeImpl(abs, p, args.content, ctx.cwd);

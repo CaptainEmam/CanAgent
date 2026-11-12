@@ -124,6 +124,41 @@ const ctx = { cwd, approve: async () => true, status: () => {} };
     }
   }
 
+  // (i) WRITE POLLUTION GUARD — read decorations pasted into content are rejected
+  let polMsg = "";
+  try {
+    await writeTool.run(
+      { path: "polluted_meta.py", content: "print(1)\nprint(2)\n\n[file: 5 lines total]" },
+      ctx,
+    );
+  } catch (e) { polMsg = e.message; }
+  assert(polMsg.includes("WRITE REJECTED") && polMsg.includes("metadata line"),
+    "write pollution: metadata line in content rejected with targeted hint");
+  assert(!fs.existsSync(path.join(cwd, "polluted_meta.py")), "write pollution: rejected write left NO file on disk");
+
+  polMsg = "";
+  try {
+    await writeTool.run(
+      { path: "polluted_num.py", content: "   1: first\n   2: second\n   3: third\n   4: fourth" },
+      ctx,
+    );
+  } catch (e) { polMsg = e.message; }
+  assert(polMsg.includes("WRITE REJECTED") && polMsg.includes("line-number prefixes"),
+    "write pollution: ≥3 numbered lines rejected with targeted hint");
+  assert(!fs.existsSync(path.join(cwd, "polluted_num.py")), "write pollution: numbered-paste write left NO file on disk");
+
+  // NO false positive: 1-2 numbered lines or normal colon content pass through
+  const okNum = await writeTool.run(
+    { path: "few_numbers.py", content: "steps:\n  10: do one thing\n  20: do another" },
+    ctx,
+  );
+  assert(okNum.output.includes("(now"), "write pollution: 2 numbered lines do NOT trip the guard (no false positive)");
+  const okColon = await writeTool.run(
+    { path: "plain_colon.py", content: "key: value\nother: 10: not at line start" },
+    ctx,
+  );
+  assert(okColon.output.includes("(now"), "write pollution: ordinary colon content passes untouched");
+
   console.log(fail === 0 ? `\nLINE-NUM TESTS: ${pass} PASS / 0 FAIL` : `\nLINE-NUM TESTS: ${pass} PASS / ${fail} FAIL`);
   process.exit(fail ? 1 : 0);
 })().catch((e) => { console.error("HARNESS ERROR:", e.message); process.exit(1); });
