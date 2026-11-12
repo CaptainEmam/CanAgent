@@ -3,10 +3,22 @@
  *  const/let there are temporal-dead-zone kills. Functions hoist; state does
  *  not. Every panel-section state lives HERE. ── */
 const PTABS_KEY = "ca-panel-tabs";
+/* UX polish 12/11 — open-tab chips use the ONE outline icon family (the same
+ * SVGs as the panel rail) instead of emoji baked into the I18N labels. */
+const PTAB_ICONS = {
+  tree: `<svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" style="display:block;flex:none"><path d="M1.8 4.1c0-.7.6-1.3 1.3-1.3h2.9l1.4 1.5h5.5c.7 0 1.3.6 1.3 1.3v6.2c0 .7-.6 1.3-1.3 1.3H3.1c-.7 0-1.3-.6-1.3-1.3V4.1z"/></svg>`,
+  activity: `<svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" style="display:block;flex:none"><path d="M1.8 8h3l1.7-4.4 2.5 8.8 1.8-4.4h3.4"/></svg>`,
+  browser: `<svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" style="display:block;flex:none"><circle cx="8" cy="8" r="6.2"/><path d="M1.8 8h12.4M8 1.8c1.9 1.7 2.8 3.7 2.8 6.2s-.9 4.5-2.8 6.2c-1.9-1.7-2.8-3.7-2.8-6.2s.9-4.5 2.8-6.2z"/></svg>`,
+  terminal: `<svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" style="display:block;flex:none"><rect x="2.2" y="3" width="11.6" height="10" rx="1.5"/><path d="M4.6 6l2.4 2-2.4 2M8.6 10.4h3"/></svg>`,
+};
+/* file-tree row icons — same family at 12px (folder / document) */
+const TREE_ICON_DIR = `<svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" style="display:block"><path d="M1.8 4.1c0-.7.6-1.3 1.3-1.3h2.9l1.4 1.5h5.5c.7 0 1.3.6 1.3 1.3v6.2c0 .7-.6 1.3-1.3 1.3H3.1c-.7 0-1.3-.6-1.3-1.3V4.1z"/></svg>`;
+const TREE_ICON_FILE = `<svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" style="display:block"><path d="M3.5 1.8h5.2L12.2 5.3v8.9c0 .7-.6 1.3-1.3 1.3H3.5c-.7 0-1.3-.6-1.3-1.3V3.1c0-.7.6-1.3 1.3-1.3z"/><path d="M8.7 1.8v3.5h3.5"/></svg>`;
 // i18n-aware (2026-11-05): tab titles follow the interface language
 function ptabTitle(t) {
   const I = I18N[S.lang] || I18N.ar;
-  return I["ptab" + t.charAt(0).toUpperCase() + t.slice(1)] || t;
+  const label = I["ptab" + t.charAt(0).toUpperCase() + t.slice(1)] || t;
+  return (PTAB_ICONS[t] || "") + " " + label;
 }
 let treeData = null;
 const treeExpanded = new Set([""]);
@@ -50,11 +62,11 @@ const I18N = {
   ar: {
     subtitle: "وكيل الأكواد المحلي", newSession: "محادثة جديدة", sessions: "الجلسات",
     modelSection: "الموديل",
-    workspaceNone: "اختر مجلدًا للعمل…", needWorkspace: "📁 أول حاجة اختار مجلد العمل اللي شغال فيه",
+    workspaceNone: "اختر مجلدًا للعمل…", needWorkspace: "أول حاجة اختار مجلد العمل اللي شغال فيه",
     fProvider: "مزود الخدمة",
     checking: "جارٍ الاتصال…", connected: "متصل", disconnected: "غير متصل",
     workspace: "مجلد العمل", workspaceLabel: "مساحة العمل", chooseFolder: "تغيير مساحة العمل", undoBtn: "تراجع عن آخر دفعة", settings: "الإعدادات",
-    running: "يعمل الآن", stop: "إيقاف", send: "➤",
+    running: "يعمل الآن", stop: "إيقاف", send: "<svg viewBox='0 0 16 16' width='14' height='14' fill='none' stroke='currentColor' stroke-width='1.4' stroke-linecap='round' stroke-linejoin='round' style='display:block'><path d='M14.2 1.8L7.3 14l-2.5-5.5L1.8 6l12.4-4.2z'/><path d='M14.2 1.8L4.8 8.5'/></svg>",
     welcomeTitle: "جاهز ننفذ أول مهمة؟",
     welcomeSub: "اكتب مهمة برمجية وسأنفذها داخل مجلد العمل — قراءة، تعديل، تشغيل أوامر — خطوة بخطوة أمامك.",
     sugTour: "فهم بنية المشروع", sugTests: "اكتب اختبارات", sugRefactor: "حسّن كودًا", sugBug: "أصلح خطأً",
@@ -92,7 +104,7 @@ const I18N = {
     outUnverified: "⚠ الجولة انتهت والتحقق ما اتشغلش — الكود المكتوب غير مُتحقق منه.",
     filesTab: "الملفات", activityTab: "النشاط",
     browserTab: "المتصفح",
-    ptabTree: "📁 الملفات", ptabActivity: "≡ النشاط", ptabBrowser: "🌐 المتصفح", ptabTerminal: "⌨ التيرمنال",
+    ptabTree: "الملفات", ptabActivity: "النشاط", ptabBrowser: "المتصفح", ptabTerminal: "التيرمنال",
     newtabTitle: "تبويب جديد",
     ntTree: "الملفات", ntTreeHint: "شجرة مجلد مساحة العمل",
     ntActivity: "النشاط", ntActivityHint: "سجل أعمال الوكيل الحية",
@@ -117,7 +129,7 @@ const I18N = {
     taglineA: "أنت تحلم و", taglineB: "يبنى. معاً",
     browserGo: "اذهب",
     browserClosedHint: "المتصفح المدمج يبدأ تلقائياً — انقر واكتب داخله مباشرة، أو اكتب عنواناً في الشريط أعلاه",
-    filesPanel: "📁 الملفات", activityPanel: "⚡ النشاط",
+    filesPanel: "الملفات", activityPanel: "النشاط",
     pendingTag: "في الانتظار", attachMax: "أقصى عدد مرفقات: 10",
     pendingEdit: "تعديل الرسالة", pendingSendNow: "إرسال فورًا (يوقف المهمة الحالية)", pendingDelete: "حذف من الطابور",
     pendingSave: "حفظ التعديل", pendingCancelEdit: "إلغاء",
@@ -148,11 +160,11 @@ const I18N = {
   en: {
     subtitle: "your local code agent", newSession: "New chat", sessions: "Sessions",
     modelSection: "Model",
-    workspaceNone: "Pick a workspace folder…", needWorkspace: "📁 First, pick the workspace folder you're working in",
+    workspaceNone: "Pick a workspace folder…", needWorkspace: "First, pick the workspace folder you're working in",
     fProvider: "API provider",
     checking: "Connecting…", connected: "Connected", disconnected: "Offline",
     workspace: "Workspace", workspaceLabel: "Workspace", chooseFolder: "Change workspace", undoBtn: "Undo last batch", settings: "Settings",
-    running: "Running", stop: "Stop", send: "➤",
+    running: "Running", stop: "Stop", send: "<svg viewBox='0 0 16 16' width='14' height='14' fill='none' stroke='currentColor' stroke-width='1.4' stroke-linecap='round' stroke-linejoin='round' style='display:block'><path d='M14.2 1.8L7.3 14l-2.5-5.5L1.8 6l12.4-4.2z'/><path d='M14.2 1.8L4.8 8.5'/></svg>",
     welcomeTitle: "Ready for your first task?",
     welcomeSub: "Describe a coding task and I'll execute it inside the workspace — read, edit, run commands — step by step, live.",
     sugTour: "Understand the codebase", sugTests: "Write tests", sugRefactor: "Refactor code", sugBug: "Fix a bug",
@@ -190,7 +202,7 @@ const I18N = {
     outUnverified: "⚠ Turn ended without running verification — written code is UNVERIFIED.",
     filesTab: "Files", activityTab: "Activity",
     browserTab: "Browser",
-    ptabTree: "📁 Files", ptabActivity: "≡ Activity", ptabBrowser: "🌐 Browser", ptabTerminal: "⌨ Terminal",
+    ptabTree: "Files", ptabActivity: "Activity", ptabBrowser: "Browser", ptabTerminal: "Terminal",
     newtabTitle: "New tab",
     ntTree: "Files", ntTreeHint: "workspace folder tree",
     ntActivity: "Activity", ntActivityHint: "live agent work log",
@@ -215,7 +227,7 @@ const I18N = {
     taglineA: "You dream it.", taglineB: "builds it. Together",
     browserGo: "Go",
     browserClosedHint: "The embedded browser starts automatically — click and type right inside it, or enter a URL above.",
-    filesPanel: "📁 Files", activityPanel: "⚡ Activity",
+    filesPanel: "Files", activityPanel: "Activity",
     pendingTag: "Pending", attachMax: "Max 10 attachments",
     pendingEdit: "Edit message", pendingSendNow: "Send now (stops the current task)", pendingDelete: "Remove from queue",
     pendingSave: "Save edit", pendingCancelEdit: "Cancel",
@@ -927,7 +939,7 @@ function renderAttachments() {
   row.classList.toggle("hidden", !S.attachments.length);
   // VIDEO-SPEC: the composer bar shows the live context count "◱ N"
   const cc = $("ctx-chip");
-  if (cc) cc.textContent = "◱ " + S.attachments.length;
+  if (cc) { const n = cc.querySelector("#ctx-count"); if (n) n.textContent = String(S.attachments.length); else cc.textContent = "◱ " + S.attachments.length; }
   for (const a of S.attachments) {
     const chip = document.createElement("div");
     chip.className = "attach-chip" + (a.error ? " bad" : "") + (a.loading ? " loading" : "");
@@ -1735,7 +1747,7 @@ function treeNodeEl(node) {
   row.dataset.rel = node.rel || node.name;
   row.innerHTML =
     '<span class="tw">' + (node.dir ? (node.truncated ? "…" : hasKids ? (open ? "▾" : "▸") : "·") : "") + "</span>" +
-    '<span class="t-ico">' + (node.dir ? "📁" : "📄") + "</span>" +
+    '<span class="t-ico">' + (node.dir ? TREE_ICON_DIR : TREE_ICON_FILE) + "</span>" +
     '<span class="t-name">' + esc(node.name) + "</span>";
   wrap.appendChild(row);
   const kids = document.createElement("div");
@@ -2094,7 +2106,7 @@ function bindTreePane() {
     menu.dataset.rel = row.dataset.rel || "";
     menu.dataset.dir = row.classList.contains("folder") ? "1" : "";
     const I = I18N[S.lang] || I18N.ar;
-    menu.querySelector('[data-act="open"]').textContent = "📄 " + I.ctxOpen;
+    menu.querySelector('[data-act="open"]').textContent = I.ctxOpen;
     menu.querySelector('[data-act="edit"]').textContent = "✏️ " + I.ctxEdit;
     menu.querySelector('[data-act="copy"]').textContent = "📋 " + I.ctxCopy;
     menu.querySelector('[data-act="paste"]').textContent = "📥 " + I.ctxPaste;

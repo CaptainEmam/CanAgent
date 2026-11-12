@@ -228,6 +228,12 @@ html, body, #app { direction: ltr; }
 .side-section-grow { flex: 1; min-height: 0; }
 .side-label { font-size: var(--fs-xs); color: var(--text-faint); padding: 0 6px; text-transform: uppercase; letter-spacing: 0.06em; }
 .side-ico { width: 16px; text-align: center; flex: none; }
+/* UX polish 12/11 — one icon family: SVG icons center inside the legacy
+ * glyph boxes (side rows, panel rail, new-tab cards) */
+.side-ico svg, .rail-btn svg, .icon-btn svg, .nt-ico svg { display: block; margin: 0 auto; }
+.rail-btn svg, .icon-btn svg { margin: auto; }
+.nt-card .nt-ico { display: inline-flex; align-items: center; justify-content: center; font-size: inherit; }
+.nt-card .nt-ico svg { width: 18px; height: 18px; }
 .side-label-el { display: flex; align-items: center; gap: 6px; }
 
 #sessions-list { display: flex; flex-direction: column; gap: 2px; overflow-y: auto; min-height: 0; flex: 1; }
@@ -1228,6 +1234,10 @@ body.panel-resizing { cursor: col-resize; user-select: none; }
 .tree-row:hover { background: var(--hover); }
 .tree-row .tw { width: 14px; text-align: center; color: var(--text-dim, #888); font-size: 10px; flex: none; }
 .tree-row .t-ico { width: 16px; text-align: center; flex: none; }
+/* UX polish 12/11 — svg icons center inside the legacy text-glyph boxes */
+.tree-row .t-ico svg { display: block; margin: 0 auto; }
+.ptab-chip > span:first-child { display: inline-flex; align-items: center; gap: 5px; }
+.ptab-chip svg { display: block; }
 .tree-row.folder { font-weight: 600; }
 .tree-row.match { outline: 1px solid var(--accent, #7c5cff); }
 .tree-children { margin-inline-start: 14px; border-inline-start: 1px solid var(--border, #2a2a2a); padding-inline-start: 4px; }
@@ -1356,6 +1366,13 @@ body.panel-resizing { cursor: col-resize; user-select: none; }
 }
 .snav:hover { background: var(--hover); color: var(--text, #eee); }
 .snav.active { background: var(--accent, #7c5cff)1f; background: #7c5cff22; color: var(--text, #fff); }
+/* UX polish 12/11 — ONE icon family everywhere: the snav icons are inline
+ * SVGs from the same 16×16 outline set the timeline uses (stroke 1.4,
+ * currentColor) — dim by default, accent when the section is active. */
+.snav-ico { display: inline-flex; width: 16px; color: var(--text-dim, #999); flex: none; }
+.snav-ico svg { display: block; }
+.snav:hover .snav-ico { color: var(--text, #eee); }
+.snav.active .snav-ico { color: var(--accent); }
 .snav.active .snav-ico { filter: none; }
 .settings-nav-head { display: flex; align-items: center; gap: 6px; margin: 0 4px 14px; }
 .settings-nav-head h2 { flex: 1; margin: 0; font-size: 17px; }

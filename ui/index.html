@@ -43,7 +43,7 @@
       </div>
 
       <button class="btn btn-accent w-full" id="btn-new-chat">
-        <span class="side-ico">✚</span><span class="side-label-el" data-i18n="newSession">محادثة جديدة</span>
+        <span class="side-ico"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" style="display:block"><path d="M8 3v10M3 8h10"/></svg></span><span class="side-label-el" data-i18n="newSession">محادثة جديدة</span>
       </button>
 
       <div class="side-section side-section-grow">
@@ -55,15 +55,15 @@
         <!-- SERVER ROW FIRST (user spec): the connection lamp leads the card;
              the workspace label sits LEFT of the folder name (one row). -->
         <div class="server-row">
-          <span class="server-label"><span class="side-ico">⛁</span> <span data-i18n="serverRow">Server</span></span>
+          <span class="server-label"><span class="side-ico"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" style="display:block"><rect x="2.2" y="2.6" width="11.6" height="4.3" rx="1.2"/><rect x="2.2" y="9.1" width="11.6" height="4.3" rx="1.2"/><path d="M4.8 4.75h.01M4.8 11.25h.01"/></svg></span> <span data-i18n="serverRow">Server</span></span>
           <span class="server-status">
             <span id="conn-text" class="conn-text" data-i18n="checking">جارٍ الاتصال…</span>
             <span id="conn-dot" class="dot server-lamp" title=""></span>
-            <button class="icon-btn" id="btn-recheck" title="Recheck">⟳</button>
+            <button class="icon-btn" id="btn-recheck" title="Recheck"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" style="display:block"><path d="M13.4 8A5.4 5.4 0 112.7 6.1"/><path d="M13.5 2.2v3.3h-3.3"/></svg></button>
           </span>
         </div>
         <div class="ws-path-row">
-          <span class="ws-label"><span class="side-ico">▣</span> <span data-i18n="workspaceLabel">Workspace</span></span>
+          <span class="ws-label"><span class="side-ico"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" style="display:block"><path d="M1.8 4.1c0-.7.6-1.3 1.3-1.3h2.9l1.4 1.5h5.5c.7 0 1.3.6 1.3 1.3v6.2c0 .7-.6 1.3-1.3 1.3H3.1c-.7 0-1.3-.6-1.3-1.3V4.1z"/></svg></span> <span data-i18n="workspaceLabel">Workspace</span></span>
           <span id="workspace-path" class="workspace-path" title="">—</span>
         </div>
         <button class="btn btn-ghost btn-sm w-full" id="btn-workspace">
@@ -156,7 +156,7 @@
                     <span data-i18n="modePlanShort">Plan</span>
                   </button>
                 </div>
-                <span class="ctx-chip mono" id="ctx-chip" title="المرفقات">◱ 0</span>
+                <span class="ctx-chip mono" id="ctx-chip" title="المرفقات"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" style="display:block"><path d="m14.3 7.4-6.1 6.1a4 4 0 0 1-5.7-5.7l5.7-5.7a2.7 2.7 0 0 1 3.8 3.8l-5.7 5.7a1.3 1.3 0 0 1-1.9-1.9l5.7-5.6"/></svg> <span id="ctx-count">0</span></span>
                 <span class="bar-spacer"></span>
                 <button id="model-pill" class="model-pill" title="الموديل — افتح الإعدادات">
                   <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="2.5" y="2.5" width="11" height="11" rx="3"/><circle cx="8" cy="8" r="2.2"/></svg>
@@ -175,7 +175,7 @@
                     <button data-v="high">high</button>
                   </div>
                 </div>
-                <button class="btn-send" id="btn-send" data-i18n="send">➤</button>
+                <button class="btn-send" id="btn-send" title="Send (Enter)" aria-label="Send"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" style="display:block"><path d="M14.2 1.8L7.3 14l-2.5-5.5L1.8 6l12.4-4.2z"/><path d="M14.2 1.8L4.8 8.5"/></svg></button>
               </div>
             </div>
             <input type="file" id="file-input" multiple class="hidden" />
@@ -186,31 +186,31 @@
         <aside id="activity-panel" class="activity-panel">
          <div class="panel-frame">
           <div class="panel-rail" id="panel-rail">
-            <button class="rail-btn" data-open="tree" title="الملفات">📁</button>
-            <button class="rail-btn" data-open="activity" title="النشاط">≡</button>
-            <button class="rail-btn" data-open="browser" title="المتصفح">🌐</button>
-            <button class="rail-btn" data-open="terminal" title="التيرمنال">⌨️</button>
+            <button class="rail-btn" data-open="tree" title="الملفات"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" style="display:block"><path d="M1.8 4.1c0-.7.6-1.3 1.3-1.3h2.9l1.4 1.5h5.5c.7 0 1.3.6 1.3 1.3v6.2c0 .7-.6 1.3-1.3 1.3H3.1c-.7 0-1.3-.6-1.3-1.3V4.1z"/></svg></button>
+            <button class="rail-btn" data-open="activity" title="النشاط"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" style="display:block"><path d="M1.8 8h3l1.7-4.4 2.5 8.8 1.8-4.4h3.4"/></svg></button>
+            <button class="rail-btn" data-open="browser" title="المتصفح"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" style="display:block"><circle cx="8" cy="8" r="6.2"/><path d="M1.8 8h12.4M8 1.8c1.9 1.7 2.8 3.7 2.8 6.2s-.9 4.5-2.8 6.2c-1.9-1.7-2.8-3.7-2.8-6.2s.9-4.5 2.8-6.2z"/></svg></button>
+            <button class="rail-btn" data-open="terminal" title="التيرمنال"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" style="display:block"><rect x="2.2" y="3" width="11.6" height="10" rx="1.5"/><path d="M4.6 6l2.4 2-2.4 2M8.6 10.4h3"/></svg></button>
           </div>
           <div class="panel-main">
           <div class="panel-tabs">
             <div id="ptabs" class="ptabs"><!-- open-tab chips render here --></div>
-            <button class="icon-btn" id="btn-new-tab" title="تبويب جديد">+</button>
-            <button class="icon-btn" id="btn-panel-expand2" title="توسيع بملء العرض">⤢</button>
-            <button class="icon-btn ptab-collapse" id="btn-panel-collapse" title="إخفاء اللوحة">›</button>
+            <button class="icon-btn" id="btn-new-tab" title="تبويب جديد"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" style="display:block"><path d="M8 3v10M3 8h10"/></svg></button>
+            <button class="icon-btn" id="btn-panel-expand2" title="توسيع بملء العرض"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" style="display:block"><path d="M2 6V2h4M10 2h4v4M14 10v4h-4M6 14H2v-4"/></svg></button>
+            <button class="icon-btn ptab-collapse" id="btn-panel-collapse" title="إخفاء اللوحة"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" style="display:block"><path d="M6 3.5L10.5 8 6 12.5"/></svg></button>
           </div>
 
           <div class="panel-body tab-newtab hidden" id="pane-newtab">
             <div class="nt-title">تبويب جديد</div>
-            <button class="nt-card" data-open="tree"><span class="nt-ico">📁</span><span><b>الملفات</b><small>شجرة مجلد مساحة العمل</small></span></button>
-            <button class="nt-card" data-open="activity"><span class="nt-ico">≡</span><span><b>النشاط</b><small>سجل أعمال الوكيل الحية</small></span></button>
-            <button class="nt-card" data-open="browser"><span class="nt-ico">🌐</span><span><b>المتصفح</b><small>تصفح مواقع وتطبيقات بنفسك</small></span></button>
-            <button class="nt-card" data-open="terminal"><span class="nt-ico">⌨️</span><span><b>التيرمنال</b><small>أوامر حية بمسارات متعددة</small></span></button>
+            <button class="nt-card" data-open="tree"><span class="nt-ico"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" style="display:block"><path d="M1.8 4.1c0-.7.6-1.3 1.3-1.3h2.9l1.4 1.5h5.5c.7 0 1.3.6 1.3 1.3v6.2c0 .7-.6 1.3-1.3 1.3H3.1c-.7 0-1.3-.6-1.3-1.3V4.1z"/></svg></span><span><b>الملفات</b><small>شجرة مجلد مساحة العمل</small></span></button>
+            <button class="nt-card" data-open="activity"><span class="nt-ico"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" style="display:block"><path d="M1.8 8h3l1.7-4.4 2.5 8.8 1.8-4.4h3.4"/></svg></span><span><b>النشاط</b><small>سجل أعمال الوكيل الحية</small></span></button>
+            <button class="nt-card" data-open="browser"><span class="nt-ico"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" style="display:block"><circle cx="8" cy="8" r="6.2"/><path d="M1.8 8h12.4M8 1.8c1.9 1.7 2.8 3.7 2.8 6.2s-.9 4.5-2.8 6.2c-1.9-1.7-2.8-3.7-2.8-6.2s.9-4.5 2.8-6.2z"/></svg></span><span><b>المتصفح</b><small>تصفح مواقع وتطبيقات بنفسك</small></span></button>
+            <button class="nt-card" data-open="terminal"><span class="nt-ico"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" style="display:block"><rect x="2.2" y="3" width="11.6" height="10" rx="1.5"/><path d="M4.6 6l2.4 2-2.4 2M8.6 10.4h3"/></svg></span><span><b>التيرمنال</b><small>أوامر حية بمسارات متعددة</small></span></button>
           </div>
 
           <div class="panel-body tab-tree hidden" id="pane-tree">
             <div class="pane-toolbar">
               <input id="tree-search" class="input" placeholder="بحث في الملفات…" spellcheck="false" />
-              <button class="icon-btn" id="btn-tree-refresh" title="تحديث">⟳</button>
+              <button class="icon-btn" id="btn-tree-refresh" title="تحديث"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" style="display:block"><path d="M13.4 8A5.4 5.4 0 112.7 6.1"/><path d="M13.5 2.2v3.3h-3.3"/></svg></button>
             </div>
             <div id="file-tree" class="file-tree mono" dir="ltr"></div>
             <div id="tree-ctx" class="tree-ctx hidden">
@@ -233,7 +233,7 @@
             <div class="browser-toolbar">
               <button class="icon-btn" id="btn-browser-back" title="رجوع">←</button>
               <button class="icon-btn" id="btn-browser-forward" title="تقدّم">→</button>
-              <button class="icon-btn" id="btn-browser-reload" title="تحديث">⟳</button>
+              <button class="icon-btn" id="btn-browser-reload" title="تحديث"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" style="display:block"><path d="M13.4 8A5.4 5.4 0 112.7 6.1"/><path d="M13.5 2.2v3.3h-3.3"/></svg></button>
               <input id="browser-url" class="input mono" dir="ltr" placeholder="Enter a URL and press Enter" spellcheck="false" />
               <button class="btn btn-sm btn-accent" id="btn-browser-go" data-i18n="browserGo">اذهب</button>
               <button class="icon-btn" id="btn-browser-pointer" title="وضع المؤشر الدقيق">✛</button>
@@ -328,15 +328,15 @@
           <button class="nav-btn nav-save" id="btn-save-settings-top" data-i18n="saveBtn">Save</button>
           <button class="nav-btn nav-exit" id="btn-close-settings" data-i18n="exitBtn">Exit</button>
         </div>
-        <button class="snav active" data-sec="sec-general"><span data-i18n="secGeneral">عام</span></button>
-        <button class="snav" data-sec="sec-connection"><span data-i18n="secConnection">الاتصال</span></button>
-        <button class="snav" data-sec="sec-generation"><span data-i18n="secGen">التوليد والسياق</span></button>
-        <button class="snav" data-sec="sec-permissions"><span data-i18n="secPermissions">الصلاحيات</span></button>
-        <button class="snav" data-sec="sec-workspace"><span data-i18n="secWorkspace">مجلد العمل</span></button>
-        <button class="snav" data-sec="sec-reasoning"><span data-i18n="secReasoning">مستوى التفكير</span></button>
-        <button class="snav" data-sec="sec-browser"><span data-i18n="secBrowser">المتصفح</span></button>
-        <button class="snav" data-sec="sec-plugins"><span data-i18n="secPlugins">الإضافات</span></button>
-        <button class="snav" data-sec="sec-fallback"><span data-i18n="fFallbackShort">إنقاذ سحابي</span></button>
+        <button class="snav active" data-sec="sec-general"><span class="snav-ico"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" style="display:block"><circle cx="8" cy="8" r="2.3"/><path d="M8 1.6v2.2M8 12.2v2.2M1.6 8h2.2M12.2 8h2.2M3.5 3.5L5 5M11 11l1.5 1.5M12.5 3.5L11 5M5 11l-1.5 1.5"/></svg></span><span data-i18n="secGeneral">عام</span></button>
+        <button class="snav" data-sec="sec-connection"><span class="snav-ico"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" style="display:block"><path d="M5.5 1.8v3M10.5 1.8v3"/><path d="M3.8 4.8h8.4v3.2a4.2 4.2 0 01-8.4 0V4.8z"/><path d="M8 12.2v2"/></svg></span><span data-i18n="secConnection">الاتصال</span></button>
+        <button class="snav" data-sec="sec-generation"><span class="snav-ico"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" style="display:block"><path d="M2.2 5h5.6M10.6 5h3.2M2.2 11h3.2M8.2 11h5.6"/><circle cx="9.2" cy="5" r="1.7"/><circle cx="6.2" cy="11" r="1.7"/></svg></span><span data-i18n="secGen">التوليد والسياق</span></button>
+        <button class="snav" data-sec="sec-permissions"><span class="snav-ico"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" style="display:block"><path d="M8 1.7l5.2 1.9v3.5c0 3.3-2.2 5.6-5.2 7.2-3-1.6-5.2-3.9-5.2-7.2V3.6L8 1.7z"/></svg></span><span data-i18n="secPermissions">الصلاحيات</span></button>
+        <button class="snav" data-sec="sec-workspace"><span class="snav-ico"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" style="display:block"><path d="M1.8 4.1c0-.7.6-1.3 1.3-1.3h2.9l1.4 1.5h5.5c.7 0 1.3.6 1.3 1.3v6.2c0 .7-.6 1.3-1.3 1.3H3.1c-.7 0-1.3-.6-1.3-1.3V4.1z"/></svg></span><span data-i18n="secWorkspace">مجلد العمل</span></button>
+        <button class="snav" data-sec="sec-reasoning"><span class="snav-ico"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" style="display:block"><path d="M8 2l1.3 3.7L13 7l-3.7 1.3L8 12l-1.3-3.7L3 7l3.7-1.3z"/></svg></span><span data-i18n="secReasoning">مستوى التفكير</span></button>
+        <button class="snav" data-sec="sec-browser"><span class="snav-ico"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" style="display:block"><circle cx="8" cy="8" r="6.2"/><path d="M1.8 8h12.4M8 1.8c1.9 1.7 2.8 3.7 2.8 6.2s-.9 4.5-2.8 6.2c-1.9-1.7-2.8-3.7-2.8-6.2s.9-4.5 2.8-6.2z"/></svg></span><span data-i18n="secBrowser">المتصفح</span></button>
+        <button class="snav" data-sec="sec-plugins"><span class="snav-ico"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" style="display:block"><rect x="2.2" y="2.2" width="5.2" height="5.2" rx="1.1"/><rect x="8.6" y="8.6" width="5.2" height="5.2" rx="1.1"/><path d="M8.6 4.8h1.9a1.6 1.6 0 011.6 1.6v1.9M4.8 8.6v1.9a1.6 1.6 0 001.6 1.6h1.9"/></svg></span><span data-i18n="secPlugins">الإضافات</span></button>
+        <button class="snav" data-sec="sec-fallback"><span class="snav-ico"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" style="display:block"><path d="M4.8 12.6h6.4a2.6 2.6 0 00.4-5.2 3.6 3.6 0 00-7-.9 2.8 2.8 0 00.2 6.1z"/></svg></span><span data-i18n="fFallbackShort">إنقاذ سحابي</span></button>
       </aside>
       <div class="settings-content" id="settings-content">
         <section class="settings-group" data-sec-group="sec-general">
@@ -528,7 +528,7 @@
       <div class="settings-foot">
         <span id="cfg-status" class="cfg-status"></span>
         <button class="btn btn-ghost" id="btn-cancel-settings" data-i18n="cancel">إلغاء</button>
-        <button class="btn btn-accent" id="btn-save-settings" data-i18n="save">💾 حفظ</button>
+        <button class="btn btn-accent" id="btn-save-settings" data-i18n="save">حفظ</button>
       </div>
     </div><!-- /settings-page -->
   </div>
