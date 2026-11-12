@@ -72,6 +72,7 @@ const I18N = {
     saved: "تم الحفظ ✓", savedNoRestart: "الإعدادات طبّقت فورًا بدون إعادة تشغيل",
     secAppearance: "المظهر واللغة", fLang: "🌐 اللغة", fTheme: "🎨 الإضاءة والمظهر",
     fTelemetry: "📊 التسجيل المحلي (تيليمتري)", telOff: "معطّل", telOn: "مُفعّل",
+    permMcp: "🔌 أدوات البلوجنات الخارجية (MCP)",
     themeDark: "🌙 ليلي", themeLight: "☀️ نهاري", renameSession: "تسمية الجلسة",
     secConnection: "الاتصال", secGen: "التوليد والسياق", secPermissions: "الصلاحيات", secWorkspace: "مجلد العمل",
     fBaseURL: "عنوان الـ API (مع /v1)", fApiKey: "مفتاح API (للسحابة فقط)", fModel: "اسم الموديل",
@@ -169,6 +170,7 @@ const I18N = {
     saved: "Saved ✓", savedNoRestart: "Applied instantly — no restart needed",
     secAppearance: "Appearance & Language", fLang: "🌐 Language", fTheme: "🎨 Theme",
     fTelemetry: "📊 Local telemetry", telOff: "Off", telOn: "On",
+    permMcp: "🔌 External plugin tools (MCP)",
     themeDark: "🌙 Dark", themeLight: "☀️ Light", renameSession: "Rename session",
     secConnection: "Connection", secGen: "Generation & context", secPermissions: "Permissions", secWorkspace: "Workspace",
     fBaseURL: "API endpoint (with /v1)", fApiKey: "API key (cloud only)", fModel: "Model name",
@@ -4372,10 +4374,14 @@ async function refreshPlugins() {
         p.skills ? p.skills + " " + t.plSkills : "",
         p.kind === "native" ? t.plNative : "",
       ].filter(Boolean).join(" · ");
+      // F10: the launch surface is visible BEFORE enabling — no checkbox hides a command
+      const cmds = Array.isArray(p.commands) && p.commands.length
+        ? `<span class="pcmd">${p.commands.map((c) => "▸ " + esc(c)).join("<br>")}</span>`
+        : "";
       el.innerHTML =
         `<input type="checkbox" data-name="${escAttr(p.name)}" ${p.active ? "checked" : ""}/>` +
         `<span class="pname">${esc(p.name)} <span class="pver">${escAttr(p.version)}</span></span>` +
-        `<span class="pmeta">${esc(meta)}</span>`;
+        `<span class="pmeta">${esc(meta)}</span>` + cmds;
       const box = el.querySelector("input");
       box.addEventListener("change", () => {
         el.className = "plugin-row" + (box.checked ? " on" : "");

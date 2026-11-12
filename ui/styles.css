@@ -1654,3 +1654,6 @@ html[data-lang="ar"] .top-tagline { direction: rtl; }
 
 /* F9: at-rest sealing hint under the API-key settings field */
 .field-hint { font-size: var(--fs-xs, 11px); color: var(--text-dim); opacity: 0.85; }
+
+/* F10: plugin server launch commands, visible before enabling */
+.plugin-row .pcmd { display: block; width: 100%; font-family: var(--mono, monospace); font-size: 11px; color: var(--text-dim); opacity: 0.9; word-break: break-all; }

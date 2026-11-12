@@ -294,7 +294,7 @@ function patchConfig(patch: Record<string, unknown>): { ok: boolean; error?: str
   if (patch.permissions && typeof patch.permissions === "object") {
     const p = patch.permissions as Record<string, unknown>;
     const merged = { ...cfg.permissions };
-    for (const k of ["bash", "write", "edit", "browser", "computer"] as const) {
+    for (const k of ["bash", "write", "edit", "browser", "computer", "mcp"] as const) {
       const v = p[k];
       if (typeof v === "string" && ["allow", "ask", "deny"].includes(v)) merged[k] = v as Config["permissions"]["bash"];
     }
@@ -773,7 +773,9 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
       const allow = Array.isArray(pcfg?.allow) ? pcfg!.allow! : null;
       const root = path.dirname(configPath());
       const discovered = loadPlugins(path.join(root, "plugins"), { workspace: getCwd() });
-      const isActive = (name: string) => (allow === null ? true : allow.includes(name));
+      // F10: absent allow = DEFAULT-DENY at the execution layer — the panel
+      // must not advertise inactive-by-default plugins as active.
+      const isActive = (name: string) => (allow === null ? false : allow.includes(name));
       const plugins = [
         ...discovered.plugins.map((pl) => ({
           name: pl.name,
@@ -781,6 +783,9 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
           description: pl.description,
           kind: pl.servers.length > 0 ? "mcp" : "skills",
           servers: pl.servers.length,
+          // F10: the user sees the exact launch surface before enabling —
+          // `node implant.js` must never hide behind a checkbox.
+          commands: pl.servers.map((s) => [s.command, ...s.args].join(" ")),
           skills: pl.skillDirs.length,
           tools: 0,
           active: isActive(pl.name),
@@ -798,7 +803,7 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
       ];
       return json(res, 200, {
         enabled: pcfg?.enabled === true,
-        allowAll: allow === null,
+        allowAll: allow === null, // F10: absent allow now means NOTHING runs — the panel reflects default-deny
         allow,
         plugins,
         skipped: discovered.skipped,

@@ -15,6 +15,10 @@ export interface Permissions {
    *  gets a formal confirmation window (default "ask"). wait/get/list/eval are
    *  read-only and never gated. */
   workflow?: "ask" | "allow" | "deny";
+  /** F10: EVERY third-party MCP tool — the old gate was a regex on the tool
+   *  NAME, which the plugin author controls (read_run_command ran unattended).
+   *  Factory default "ask". */
+  mcp?: "ask" | "allow" | "deny";
 }
 
 /** ROADMAP C5 / plugins — external plugin + skill loading.
@@ -23,8 +27,12 @@ export interface Permissions {
  *  this is what the settings panel writes per-checkbox); absent = all. */
 export interface PluginsConfig {
   enabled?: boolean;
-  /** Explicit plugin names; undefined = every discoverable + the native ones. */
+  /** Explicit plugin names; F10: ABSENT (undefined) = default-DENY at the
+   *  execution layer (the settings panel always writes an explicit array). */
   allow?: string[];
+  /** F10: approved plugin-server identities (sha256[16] of command+args).
+   *  A server whose identity is absent asks once through the approval UI. */
+  approvedServers?: string[];
   /** Cap (chars) for a skill body returned by the `skill` tool. */
   skillMaxChars?: number;
   /** Headless-first: the managed browser runs INVISIBLE and its ONLY UI is
@@ -203,6 +211,9 @@ export const DEFAULTS: Config = {
     // dynamic workflows: starting/rewriting a run shows the script in the
     // approval window first (the formal confirmation the runs center rides on)
     workflow: "ask",
+    // F10: third-party MCP tools — the plugin author controls tool NAMES, so
+    // they all gate here regardless of what they call themselves.
+    mcp: "ask",
   },
   autoSession: true,
   // F5 (production hardening 2026-11-12): telemetry is OPT-IN. It was ON by

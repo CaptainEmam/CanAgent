@@ -6,7 +6,7 @@ export interface ToolSpec {
    *  actions gate through the same approval flow as bash/write/edit).
    *  workflow = dynamic-workflow create/amend/fill — the script gets a formal
    *  confirmation window (permissions.workflow, default "ask"). */
-  needsPermission?: "bash" | "write" | "edit" | "browser" | "computer" | "workflow";
+  needsPermission?: "bash" | "write" | "edit" | "browser" | "computer" | "workflow" | "mcp";
   /** Internal tools are registered for dispatch but NEVER advertised in any
    *  protocol prompt or native tools: array (e.g. pyrun — a dispatch target
    *  for model attempts recovered from the reasoning channel). */

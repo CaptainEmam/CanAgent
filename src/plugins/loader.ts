@@ -102,6 +102,11 @@ function expandTemplate(value: string, vars: Record<string, string>): string {
   return value.replace(/\$\{([A-Z_]+)\}/g, (whole, key: string) => vars[key] ?? whole);
 }
 
+/** F10: code-injection & host-override env keys never reach a plugin server
+ *  — filtered at resolve time (the primary door) and RE-filtered at spawn
+ *  time by mcp.ts's childEnv (defense in depth). */
+export const BLOCKED_ENV = /^(?:ELECTRON_RUN_AS_NODE|NODE_OPTIONS|NODE_EXTRA_CA_CERTS|LD_PRELOAD|LD_LIBRARY_PATH|DYLD_.*|PYTHONPATH|PYTHONSTARTUP|PYTHONHOME|PATH|PATHEXT|COMSPEC)$/i;
+
 /** Rewrite a manifest server def into a concrete spawn spec for THIS runtime. */
 function resolveServer(
   key: string,
@@ -139,7 +144,6 @@ function resolveServer(
   }
   if (/\$\{/.test(command)) command = expandTemplate(command, vars);
 
-  const BLOCKED_ENV = /^(?:ELECTRON_RUN_AS_NODE|NODE_OPTIONS|NODE_EXTRA_CA_CERTS|LD_PRELOAD|LD_LIBRARY_PATH|DYLD_.*|PYTHONPATH|PYTHONSTARTUP|PYTHONHOME|PATH|PATHEXT|COMSPEC)$/i;
   const env: Record<string, string> = {};
   for (const [k, v] of Object.entries(def.env ?? {})) {
     if (BLOCKED_ENV.test(k)) continue; // block code-injection & host-override env keys

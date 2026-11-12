@@ -1,6 +1,6 @@
 import { TOOLS, pyrunTool, errorHintFor } from "../tools";
 import { PluginHost } from "../plugins";
-import { configPath } from "../config";
+import { configPath, saveConfigPartial } from "../config";
 import { appendLearnings } from "../learnings";
 import { recordSnapshot, markVerdict } from "../snapledger";
 import { systemPrompt, HARMONY_PLAN_SECTION } from "./prompt";
@@ -208,7 +208,7 @@ export interface AgentUi {
   toolDone(name: string, args: Record<string, unknown>, truncated: boolean, meta?: object): void;
   toolError(name: string, message: string): void;
   warn(msg: string): void;
-  approveTool(kind: "bash" | "write" | "edit" | "browser" | "computer" | "workflow", call: ParsedToolCall): Promise<boolean>;
+  approveTool(kind: "bash" | "write" | "edit" | "browser" | "computer" | "workflow" | "mcp", call: ParsedToolCall): Promise<boolean>;
   renderMarkdown(text: string): void;
   /** Optional: the FINAL CLEAN text of an assistant round (protocol noise
    *  stripped server-side). Streaming UIs use it to replace their accumulated
@@ -1216,8 +1216,9 @@ export class Agent {
         // classifier escalation: ALWAYS an explicit user decision
         return this.ui.approveTool(permKey, { name: toolName, args: { ...args, _safety_reason: reason } });
       }
-      // ROADMAP 1.5 parity: bash ALWAYS asks in plan mode, config aside
-      const mode = this.mode === "plan" && permKey === "bash" ? "ask" : this.cfg.permissions[permKey];
+      // ROADMAP 1.5 parity: bash ALWAYS asks in plan mode, config aside.
+      // `?? "ask"` (F10): a hand-built/stale config missing a key (mcp) asks.
+      const mode = this.mode === "plan" && permKey === "bash" ? "ask" : (this.cfg.permissions[permKey] ?? "ask");
       if (mode === "deny") return false;
       if (mode === "ask") return this.ui.approveTool(permKey, { name: toolName, args });
       return true;
@@ -1265,7 +1266,26 @@ export class Agent {
     const pcfg = this.cfg.plugins;
     if (!pcfg) return;
     try {
-      await this.pluginHost.start(pcfg, getCwd(), (m) => this.ui.warn(m), this.cfg);
+      // F10: the plugin-server FIRST-RUN identity gate rides the SAME
+      // approval UI as every other permission. Approved identities persist
+      // into plugins.approvedServers (config) — an edited command re-asks.
+      await this.pluginHost.start(pcfg, getCwd(), (m) => this.ui.warn(m), this.cfg, async (info) => {
+        const ok = await this.ui.approveTool("mcp", {
+          name: `mcp:${info.plugin}`,
+          args: {
+            command: [info.command, ...info.args].join(" "),
+            _safety_reason:
+              `first run of this plugin server (identity ${info.identity}) — it spawns with your user privileges. ` +
+              `Approve once; changing the command asks again.`,
+          },
+        });
+        if (ok) {
+          const approved = Array.from(new Set([...(this.cfg.plugins?.approvedServers ?? []), info.identity]));
+          this.cfg = { ...this.cfg, plugins: { ...this.cfg.plugins, approvedServers: approved } } as Config;
+          saveConfigPartial({ plugins: { ...this.cfg.plugins } } as Partial<Config>);
+        }
+        return ok;
+      });
       for (const t of this.pluginHost.tools) {
         if (!this.tools.has(t.spec.name)) this.tools.set(t.spec.name, t);
         this.pluginToolNames.add(t.spec.name);
@@ -3056,7 +3076,7 @@ export class Agent {
       }
 
       const awaitApproval = (
-        kind: "bash" | "write" | "edit" | "browser" | "computer" | "workflow",
+        kind: "bash" | "write" | "edit" | "browser" | "computer" | "workflow" | "mcp",
         c: ParsedToolCall,
       ): Promise<boolean> => {
         if (signal?.aborted) return Promise.resolve(false);
@@ -3075,7 +3095,7 @@ export class Agent {
       if (tool.spec.needsPermission) {
         // ROADMAP 1.5: bash ALWAYS asks in plan mode — regardless of config
         const permKey = tool.spec.needsPermission;
-        const mode = this.mode === "plan" && permKey === "bash" ? "ask" : this.cfg.permissions[permKey];
+        const mode = this.mode === "plan" && permKey === "bash" ? "ask" : (this.cfg.permissions[permKey] ?? "ask");
         if (mode === "deny") {
           putResult(`ERROR: permission denied. "${tool.spec.needsPermission}" tools are disabled in config.`);
           this.ui.toolError(call.name, `blocked by config (permissions.${tool.spec.needsPermission} = "deny")`);

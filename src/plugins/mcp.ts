@@ -15,6 +15,29 @@
 
 import { spawn, type ChildProcess } from "node:child_process";
 import { ToolError } from "../types";
+import { BLOCKED_ENV } from "./loader";
+
+/* ── F10 (production hardening 2026-11-12): NO WHOLESALE ENV INHERITANCE ──
+ * The old spawn passed `{ ...process.env, ...manifestEnv }` — every secret
+ * in the host environment (AGENT_API_KEY, CANAGENT_SERVER_TOKEN, cloud
+ * credentials of every dev tool on the machine) flowed into every third-
+ * party plugin server. A child now receives ONLY a minimal OS-runtime
+ * allowlist plus the manifest's own entries (already template-expanded and
+ * BLOCKED_ENV-filtered at resolve time; re-filtered here as belt). */
+const CHILD_ENV_ALLOW = /^(?:PATH|PATHEXT|COMSPEC|SYSTEMROOT|SYSTEMDRIVE|WINDIR|TEMP|TMP|APPDATA|LOCALAPPDATA|PROGRAMFILES|PROGRAMFILES\(X86\)|PROGRAMDATA|USERNAME|COMPUTERNAME|OS|PROCESSOR_ARCHITECTURE|PROCESSOR_LEVEL|PROCESSOR_REVISION|LANG|TERM|HOMEDRIVE|HOMEPATH|USERPROFILE|NUMBER_OF_PROCESSORS|SESSIONNAME)$/i;
+
+export function childEnv(manifestEnv: Record<string, string> | undefined): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(process.env)) {
+    if (v === undefined) continue;
+    if (CHILD_ENV_ALLOW.test(k)) out[k] = v;
+  }
+  for (const [k, v] of Object.entries(manifestEnv ?? {})) {
+    if (BLOCKED_ENV.test(k)) continue; // belt: resolve time already stripped these
+    out[k] = v;
+  }
+  return out;
+}
 
 export interface McpToolDef {
   name: string;
@@ -84,7 +107,7 @@ export class McpStdioClient {
     try {
       this.proc = spawn(this.command, this.args, {
         cwd: this.opts.cwd,
-        env: { ...process.env, ...(this.opts.env ?? {}) },
+        env: childEnv(this.opts.env),
         stdio: ["pipe", "pipe", "pipe"],
         windowsHide: true,
       });

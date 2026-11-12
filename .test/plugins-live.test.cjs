@@ -22,9 +22,11 @@ const cfg = { model: "koboldcpp/gpt-oss-20b-F16", baseURL: "http://127.0.0.1:999
 
 (async () => {
   // ── (a) PluginHost live against the REAL fixture MCP server ──
+  // F10: the fixture is a TRUSTED test server — the first-run identity gate
+  // is auto-approved here (the gate itself is plugin-trust's subject).
   const host = new PluginHost(FIXTURE_ROOT);
   const warns = [];
-  await host.start({ enabled: true, allow: ["fixture-host"], skillMaxChars: 12000 }, ROOT, (m) => warns.push(m));
+  await host.start({ enabled: true, allow: ["fixture-host"], skillMaxChars: 12000 }, ROOT, (m) => warns.push(m), undefined, async () => true);
 
   const names = host.tools.map((t) => t.spec.name);
   assert(names.filter((n) => n.startsWith("mcp__fixture-host__")).length === 3, `host: MCP tools extracted from the live server (got ${names.filter((n) => n.startsWith("mcp__fixture-host__")).length})`);
