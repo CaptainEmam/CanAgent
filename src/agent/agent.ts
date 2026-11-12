@@ -1,7 +1,7 @@
 import { TOOLS, pyrunTool, errorHintFor } from "../tools";
 import { PluginHost } from "../plugins";
 import { skillTrust, skillContentHash, skillAutoLoadDecision } from "../plugins/skills";
-import { configPath, saveConfigPartial } from "../config";
+import { configPath, saveConfigPartial, endpointPort } from "../config";
 import { appendLearnings } from "../learnings";
 import { recordSnapshot, markVerdict } from "../snapledger";
 import { systemPrompt, HARMONY_PLAN_SECTION } from "./prompt";
@@ -828,9 +828,20 @@ export class Agent {
   private lastRoundFailed = false;
 
   /** Process lifecycle registry: ports this run SPAWNED via bash (start ""
-   *  /B recipe, uvicorn, http.server…). Cleared at the start of every turn;
-   *  still-listening owners are force-stopped at the end of the turn. */
-  private spawnedPorts = new Set<number>();
+   *  /B recipe, uvicorn, http.server…) → the registering command (used at
+   *  kill time to verify the listener we are about to stop is OURS).
+   *  Cleared at the start of every turn; still-listening owners are
+   *  force-stopped at the end of the turn. */
+  private spawnedPorts = new Map<number, string>();
+
+  /** ENDPOINT-PORT SHIELD (live RCA 2026-11-12): the port the model endpoint
+   *  itself listens on (parsed from baseURL). Two shields use it: the bash
+   *  classifier REFUSES commands that would LISTEN on it, and the teardown
+   *  registry never registers it (so it can never be force-stopped). */
+  private get endpointPorts(): number[] {
+    const p = endpointPort(this.cfg.baseURL);
+    return p === null ? [] : [p];
+  }
 
   /** Turn-level redundant-call ledger: callSignature → how many times that
    *  EXACT call already SUCCEEDED this turn. Identical re-runs after 2
@@ -2044,6 +2055,21 @@ export class Agent {
           : roundText;
       let visible = textClean.replace(TOOL_BLOCK_RE, "").trim();
       let roundThinking = reasoningText;
+      // ECHO DEDUP (live RCA 2026-11-12): hybrid-thinking models (Qwen) often
+      // state the SAME step sentence in <think> AND in content — the timeline
+      // then shows it twice (✦ Thought preview + narration line). The content
+      // copy drives the narration; drop the thinking echo when it is that
+      // same short text (equality, or containment within a sentence budget).
+      {
+        const vt = visible.trim();
+        const tt = (roundThinking || "").trim();
+        if (
+          vt && tt && tt.length <= 200 &&
+          (tt === vt || (vt.length <= 200 && (vt.includes(tt) || tt.includes(vt))))
+        ) {
+          roundThinking = "";
+        }
+      }
       // Gemma parity with gpt-oss: on a native tool-calling round, all narration
       // belongs in the `✦ Thought` row (never as stray prose bubbles between
       // tool cards). If Gemma placed its brief rationale in `content` instead of
@@ -2180,10 +2206,15 @@ export class Agent {
       if (dupFeedbackSent && !toolsExecuted) continue;
 
       // Process-lifecycle registry: bash commands that SPAWNED something this
-      // run contribute their ports to the end-of-turn teardown harness.
+      // run contribute their ports to the end-of-turn teardown harness. The
+      // model endpoint's own port is NEVER registered (RCA 2026-11-12) — the
+      // classifier refuses binding it; this is the belt-and-braces half.
       for (const c of roundCalls) {
         if (c.name !== "bash" || typeof c.args.command !== "string") continue;
-        for (const p of extractSpawnPorts(c.args.command)) this.spawnedPorts.add(p);
+        for (const p of extractSpawnPorts(c.args.command)) {
+          if (this.endpointPorts.includes(p)) continue;
+          if (!this.spawnedPorts.has(p)) this.spawnedPorts.set(p, c.args.command);
+        }
       }
 
       // EDIT-CHURN circuit breaker: N consecutive rounds editing the SAME
@@ -2814,11 +2845,11 @@ export class Agent {
         }
       } catch { /* learning is best-effort — never breaks teardown */ }
     }
-    const ports = [...this.spawnedPorts];
+    const spawned = new Map(this.spawnedPorts);
     this.spawnedPorts.clear();
-    if (ports.length === 0) return;
+    if (spawned.size === 0) return;
     try {
-      const summary = await teardownSpawned(ports);
+      const summary = await teardownSpawned(spawned);
       if (summary) this.ui.warn(summary);
     } catch {
       /* teardown must never break the turn */
@@ -3206,6 +3237,10 @@ export class Agent {
       const ctx: ToolContext = {
         cwd: getCwd(),
         approve: async () => true, // gate handled above
+        // ENDPOINT-PORT SHIELD (RCA 2026-11-12): the bash classifier refuses
+        // any command that would LISTEN on the model endpoint's own port —
+        // a spawned server there dual-bind-hijacks the LLM traffic.
+        protectedPorts: this.endpointPorts,
         // Safety-classifier escalations (bashguard P0-1 + AGENTS.md memory
         // guard): ride the SAME approval UI as the config "ask" mode, with
         // the classifier's human-readable reason attached to the call.

@@ -366,6 +366,25 @@ export function describeEnvOverrides(): string | null {
     : null;
 }
 
+/** ENDPOINT-PORT SHIELD (live RCA 2026-11-12): the port the model endpoint
+ *  itself listens on, parsed from baseURL (explicit port, else the scheme's
+ *  default). The bash guard refuses commands that would LISTEN on it — a
+ *  static server binding the endpoint's port dual-bind-hijacks the LLM
+ *  traffic (python http.server + Windows SO_REUSEADDR) and the next model
+ *  round dies. Null when baseURL is unparseable (shield then inert). */
+export function endpointPort(baseURL: string | undefined): number | null {
+  if (!baseURL) return null;
+  try {
+    const url = new URL(baseURL);
+    if (url.port) return Number(url.port);
+    if (url.protocol === "https:") return 443;
+    if (url.protocol === "http:") return 80;
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 /** F9: baseURL change policy — the stored key is sent as Bearer to whatever
  *  baseURL says, so a silent host change is a credential-theft vector (any
  *  local process that can reach the settings API could repoint traffic and

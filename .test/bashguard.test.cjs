@@ -87,5 +87,25 @@ assert(v('git -c core.autocrlf=false reset --hard HEAD') === "ask", "ask: git -c
 assert(v('type canagent.config.json') === "deny", "deny: reading canagent.config.json via shell");
 assert(v('powershell -File %TEMP%\\drop.ps1') === "ask", "ask: executing script inside %TEMP%");
 
+/* ── ENDPOINT-PORT SHIELD (live RCA 2026-11-12): the agent's bash must never
+ * LISTEN on the model endpoint's own port — python's http.server dual-binds
+ * it via SO_REUSEADDR on Windows and the next model round POSTs into the
+ * static file server (the live 501-fatal incident). ── */
+const vp = (cmd, ports, cwd = WS) => classifyBashCommand(cmd, cwd, { protectedPorts: ports }).verdict;
+const INCIDENT = 'cd C:\\Users\\Dev\\Desktop\\Can_project && start "" /B cmd /c "python -m http.server 8080 > .run.log 2>&1 < NUL" && ping -n 3 127.0.0.1 > nul && curl -s -o NUL -w "%{http_code}" http://127.0.0.1:8080/index.html';
+assert(vp(INCIDENT, [8080]) === "deny", "deny: THE incident command — http.server on the endpoint's port 8080");
+assert(vp('python -m http.server 8080', [8080]) === "deny", "deny: bare http.server on the endpoint port");
+assert(vp('uvicorn main:app --port 8080', [8080]) === "deny", "deny: uvicorn on the endpoint port");
+assert(vp('node -e "require(\'http\').createServer().listen(8080)"', [8080]) === "deny", "deny: node .listen(8080)");
+assert(vp('nc -l 8080', [8080]) === "deny", "deny: netcat listener on the endpoint port");
+assert(vp('python -m http.server', [8000]) === "deny", "deny: http.server with NO port → default 8000 is protected");
+assert(vp('uvicorn main:app', [8000]) === "deny", "deny: uvicorn launch with no port → default 8000 is protected");
+assert(vp('start "" /B cmd /c "python -m http.server 8123 > .run.log 2>&1 < NUL"', [8080]) === "allow", "allow: serving on a DIFFERENT port (8123) stays free");
+assert(vp('curl -s http://127.0.0.1:8080/index.html', [8080]) === "allow", "allow: curling the endpoint port is a read, not a bind");
+assert(vp('curl -s http://127.0.0.1:8080/v1/models', [8080]) === "allow", "allow: endpoint health-check curl stays free");
+assert(vp('pip install uvicorn', [8000]) === "allow", "allow: pip install uvicorn is NOT a launch (default-port false positive closed)");
+assert(vp('npm run dev', [8080]) === "allow", "allow: npm run dev with no protected port harvested");
+assert(v(INCIDENT) !== "deny", "shield is inert without opts (the pre-existing outside-path ask on the URL stays — never a port-deny)");
+
 console.log(`\nBASHGUARD TESTS: ${pass} PASS / ${fail} FAIL`);
 process.exit(fail ? 1 : 0);

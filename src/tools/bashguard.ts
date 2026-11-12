@@ -159,8 +159,67 @@ const PROTECTED_INSTALL_KEY = /(?:^|[\s"'\\/])install\.key(?:[\s"']|$)/i;
 const TEMP_SCRIPT_EXEC_RE =
   /(?:%(?:temp|tmp)%|\\AppData\\Local\\Temp|\\Temp|\/tmp)[\\/][^\s"'&|;]*\.(?:ps1|cmd|bat|vbs|hta|exe|com|scr|msi)\b/i;
 
-/** Classify one bash command BEFORE execution. */
-export function classifyBashCommand(command: string, cwd: string): BashVerdict {
+/* ── ENDPOINT-PORT SHIELD (live RCA 2026-11-12) ─────────────────────────
+ *  `python -m http.server` sets SO_REUSEADDR — on Windows that lets it
+ *  DUAL-BIND a port already owned by another process, and new connections
+ *  are then served unpredictably by either listener. The live incident:
+ *  the agent served a preview on the model endpoint's own port (llama-
+ *  server's default IS 8080, this repo's baseURL), the next model round
+ *  POSTed straight into the static file server (501 + an HTML error page)
+ *  and the turn died fatal. These patterns detect a command that would
+ *  OPEN a listening socket so the guard can refuse the endpoint's port
+ *  outright — a plain `curl :8080` matches no LISTEN verb and stays
+ *  allowed. Heuristic, like everything else in this file. ── */
+
+/** Anything here makes a SEGMENT a listen/bind candidate (ports are then
+ *  harvested from that segment only — a `curl` in its own segment never
+ *  counts). */
+const LISTEN_RE =
+  /\bhttp\.server\b|\buvicorn\b|\bgunicorn\b|\bflask\s+run\b|\bhypercorn\b|\bdaphne\b|\bphp\s+(?:\S+\s+)?-S\b|\b(?:nc|netcat)\b\s+(?:-\w+\s+)*-\w*l|\bhttpd\b|\bhttps?_?listener\b|\bhttp\s+listener\b|\bvite\b|\bnext\s+(?:dev|start)\b|\bhttp-server\b|\blive-server\b|\bjson-server\b|\bnpx\s+[\w@/-]*serve\b|\bnpm\s+run\s+(?:dev|start|serve|preview)\b|\bnode\b[\s\S]{0,200}?\.listen\s*\(|\.listen\s*\(\s*["']?\d{2,5}/i;
+
+/** Port spellings harvested INSIDE a listen-candidate segment. */
+const PORT_HARVEST_RES: RegExp[] = [
+  /(?:--port[=\s]+|\bport\s+|\bhttp\.server\s+)(\d{1,5})/gi,
+  /(?:localhost:|127\.0\.0\.1:|0\.0\.0\.0:|\[::1?\]:|https?:\/\/[^\s'"<>]*?:)(\d{1,5})/gi,
+  /\b(?:nc|netcat)\s+(?:-l\w*\s+)?(?:--port\s+)?(\d{1,5})/gi,
+  /\.listen\s*\(\s*["']?(\d{1,5})/gi,
+];
+
+/** Ports a command would LISTEN/BIND — harvested per segment so a bare
+ *  `curl http://127.0.0.1:8080/` (no LISTEN verb in its segment) never
+ *  yields a candidate. Pure + unit-testable. */
+export function findBindPorts(command: string): number[] {
+  if (!command || !command.trim()) return [];
+  const out = new Set<number>();
+  for (const seg of command.split(/&&|\|\||\||;|&/)) {
+    if (!LISTEN_RE.test(seg)) continue;
+    let harvested = 0;
+    for (const re of PORT_HARVEST_RES) {
+      for (const m of seg.matchAll(re)) {
+        const p = Number(m[1]);
+        if (p >= 1 && p <= 65535) { out.add(p); harvested++; }
+      }
+    }
+    if (harvested === 0) {
+      // launcher verb with its well-known default port and no explicit one.
+      // Launch-SHAPED only: "pip install uvicorn" must NOT count (the verb
+      // appears in install commands too — require the run form).
+      const launchesUvicornFamily = /\b(?:uvicorn|hypercorn|daphne)\b[^;|&]*(?:[\w.]+:\w+|--host|--reload)/.test(seg);
+      if (/\bhttp\.server\b/.test(seg) || launchesUvicornFamily) out.add(8000);
+      else if (/\bflask\s+run\b/.test(seg)) out.add(5000);
+    }
+  }
+  return [...out];
+}
+
+/** Classify one bash command BEFORE execution. `opts.protectedPorts` —
+ *  ports the model endpoint itself listens on (parsed from baseURL);
+ *  a command that would bind one of them is DENIED (endpoint-port shield). */
+export function classifyBashCommand(
+  command: string,
+  cwd: string,
+  opts?: { protectedPorts?: number[] },
+): BashVerdict {
   if (!command || !command.trim()) return { verdict: "allow", reason: "" };
 
   // protect canagent.config.json (holds API keys & security permissions) from shell reads/writes
@@ -182,6 +241,24 @@ export function classifyBashCommand(command: string, cwd: string): BashVerdict {
 
   for (const [re, why] of DENY_PATTERNS) {
     if (re.test(command)) return { verdict: "deny", reason: `refused by safety policy — the command ${why}.` };
+  }
+
+  // ENDPOINT-PORT SHIELD: a listener on the model endpoint's port would
+  // dual-bind-hijack the LLM traffic itself (see findBindPorts comment).
+  // Deny with the fix baked into the reason so the model self-corrects to
+  // another port in the SAME round instead of dying on the next API call.
+  const protectedPorts = opts?.protectedPorts ?? [];
+  if (protectedPorts.length) {
+    for (const p of findBindPorts(command)) {
+      if (!protectedPorts.includes(p)) continue;
+      return {
+        verdict: "deny",
+        reason:
+          `refused by safety policy — this command would LISTEN on port ${p}, which is the model endpoint's own port (baseURL). ` +
+          `Binding it hijacks the LLM server (SO_REUSEADDR dual-bind on Windows), and the next model round would POST into this command and crash the turn. ` +
+          `Serve on a different free port (e.g. 8123) instead.`,
+      };
+    }
   }
 
   if (TEMP_SCRIPT_EXEC_RE.test(command)) {

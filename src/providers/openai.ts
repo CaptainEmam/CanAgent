@@ -347,21 +347,46 @@ export class OpenAIProvider {
   private async check(resp: Response): Promise<void> {
     if (resp.ok) return;
     let detail = "";
+    let htmlPage = false;
+    let htmlTitle = "";
     try {
+      const ct = (resp.headers.get("content-type") || "").toLowerCase();
       const text = await resp.text();
-      try {
-        const j = JSON.parse(text);
-        if (Array.isArray(j) && j[0]?.error?.message) {
-          detail = j[0].error.message;
-        } else if (j?.error?.message) {
-          detail = j.error.message;
-        } else {
+      // HTML ERROR PAGE CLASSIFICATION (live RCA 2026-11-12): a model round
+      // POSTed into a python http.server that had dual-bind-hijacked the
+      // endpoint's port — the old code pasted 500 chars of the HTML error
+      // page into the chat. An HTML body here means a WEB server answered,
+      // never the model backend: say so, actionably, with the title only.
+      if (ct.includes("text/html") || /^\s*(?:<!doctype\s+html|<html[\s>])/i.test(text)) {
+        htmlPage = true;
+        const tm = /<title>([^<]*)<\/title>/i.exec(text);
+        if (tm) htmlTitle = tm[1].trim().slice(0, 80);
+      } else {
+        try {
+          const j = JSON.parse(text);
+          if (Array.isArray(j) && j[0]?.error?.message) {
+            detail = j[0].error.message;
+          } else if (j?.error?.message) {
+            detail = j.error.message;
+          } else {
+            detail = text.slice(0, 500);
+          }
+        } catch {
           detail = text.slice(0, 500);
         }
-      } catch {
-        detail = text.slice(0, 500);
       }
     } catch { /* ignore */ }
+    if (htmlPage) {
+      throw new ProviderError(
+        `API error ${resp.status} ${resp.statusText} — the endpoint returned an HTML page, NOT JSON` +
+          (htmlTitle ? ` (page title: "${htmlTitle}")` : "") +
+          `. ${this.cfg.baseURL} is being answered by a web server, not the model backend. ` +
+          `Another process likely took over the port (e.g. a "python -m http.server" started on the same port), ` +
+          `or baseURL points at a website instead of an OpenAI-compatible API. ` +
+          `Check what is listening on the baseURL port and restart the model server.`,
+        resp.status,
+      );
+    }
     // 429 WITHOUT Retry-After + NVIDIA problem+json shape (live RCA
     // 2026-11-05: `{"status":429,"title":"Too Many Requests"}` on
     // ai-synthetic-video-detector) — NVIDIA returns this DETERMINISTICALLY
@@ -1098,11 +1123,16 @@ export class OpenAIProvider {
       return await this.chatStream(messages, onToken, signal, onThinkingDelta);
     } catch (e) {
       if (e instanceof ProviderError && (String(e.message).includes("timed out") || e.status === 499)) throw e;
-      // DEEP AUDIT F7: a 400 is a DETERMINISTIC body rejection (context
-      // overflow, bad field) — replaying the identical body via chat() is a
-      // guaranteed second 400 plus a full ~20k-token re-prefill on a local
-      // server, delaying the agent's context self-heal. Rethrow untouched.
-      if (e instanceof ProviderError && e.status === 400) throw e;
+      // DETERMINISTIC HTTP REJECTIONS ARE NOT FALLBACK CANDIDATES:
+      // DEEP AUDIT F7 — a 400 is a deterministic body rejection; replaying
+      // the identical body via chat() is a guaranteed second 400 plus a full
+      // ~20k-token re-prefill on a local server. Generalized (live RCA
+      // 2026-11-12): ANY ProviderError with a real HTTP status means the
+      // endpoint ANSWERED — the port-hijack 501 used to burn a second doomed
+      // blocking POST (its own access log shows four) before dying. The
+      // stream/blocking fallback exists only for transport/protocol failures
+      // (fetchWithRetry already applied the retry policy before this point).
+      if (e instanceof ProviderError && (e.status ?? 0) >= 400) throw e;
       // Server may not support SSE → retry non-streaming
       const choice = await this.chat(messages, signal);
       if (choice.reasoning) onThinkingDelta?.(choice.reasoning);

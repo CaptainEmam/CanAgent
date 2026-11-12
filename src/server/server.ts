@@ -13,7 +13,7 @@ import fsp from "node:fs/promises";
 import zlib from "node:zlib";
 import { URL } from "node:url";
 
-import { loadConfig, saveConfigPartial, configPath, describeEnvOverrides, storedApiKeyIsSealed, validateBaseURLChange, type Config } from "../config";
+import { loadConfig, saveConfigPartial, configPath, describeEnvOverrides, storedApiKeyIsSealed, validateBaseURLChange, endpointPort, type Config } from "../config";
 import { Agent } from "../agent/agent";
 import { ServerUi } from "./ui";
 import { getCwd, setWorkspace } from "../runtime";
@@ -42,6 +42,15 @@ const cwdArg = argValue("--dir");
 if (cwdArg) setWorkspace(cwdArg);
 
 let cfg = loadConfig();
+
+/** ENDPOINT-PORT SHIELD (live RCA 2026-11-12): ports the model endpoint
+ *  itself listens on (parsed from baseURL) — the interactive terminal's
+ *  classifier refuses commands that would LISTEN on one of them, exactly
+ *  like the bash tool. Read fresh each call: cfg mutates on settings saves. */
+function endpointPorts(): number[] {
+  const p = endpointPort(cfg.baseURL);
+  return p === null ? [] : [p];
+}
 // Restore the persisted workspace (picked in the desktop app in a previous run)
 if (!cwdArg && cfg.workspace) {
   try { setWorkspace(cfg.workspace); } catch { /* folder moved/deleted — ignore */ }
@@ -1024,7 +1033,10 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
               const candidate = buf.replace(/\x1b\[[0-9;]*[a-zA-Z]/g, "").trim();
               buf = "";
               if (candidate) {
-                const v = classifyBashCommand(candidate, t.cwd);
+                // ENDPOINT-PORT SHIELD (RCA 2026-11-12): the interactive
+                // terminal is shielded exactly like the bash tool — binding
+                // the model endpoint's port hijacks the LLM traffic.
+                const v = classifyBashCommand(candidate, t.cwd, { protectedPorts: endpointPorts() });
                 if (v.verdict === "deny") {
                   t.lineBuf = "";
                   try { t.child.write("\x03"); } catch { /* ignore */ }
@@ -1039,7 +1051,7 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
           t.lineBuf = buf.slice(-2000);
           t.child.write(rawText);
         } else {
-          const v = classifyBashCommand(rawText, t.cwd);
+          const v = classifyBashCommand(rawText, t.cwd, { protectedPorts: endpointPorts() });
           if (v.verdict === "deny") {
             termBroadcast(t, `\r\n[blocked by safety policy: ${v.reason}]\r\n`);
             return json(res, 200, { ok: false, error: v.reason });

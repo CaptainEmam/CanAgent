@@ -992,7 +992,7 @@ const bashTool: Tool = {
     // catastrophic, force an explicit user yes for dangerous-but-legit
     // commands (registry HKCU, process kills, destructive git, outside-
     // workspace writes…) even when the config permission is "allow".
-    const verdict = classifyBashCommand(command, ctx.cwd);
+    const verdict = classifyBashCommand(command, ctx.cwd, { protectedPorts: ctx.protectedPorts });
     if (verdict.verdict === "deny") {
       throw new ToolError(verdict.reason);
     }

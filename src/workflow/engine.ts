@@ -36,6 +36,7 @@ import { compileWorkflow, readScriptFile, type CompiledWorkflow, type WorkflowDi
 import { FACADE_DTS, SNIPPET_EXTRA_DTS, SNIPPET_FORBIDDEN } from "./facade";
 import { OpenAIProvider } from "../providers/openai";
 import { classifyBashCommand } from "../tools/bashguard";
+import { endpointPort } from "../config";
 import { hmacHex, verifyHmacHex } from "../util/installkey";
 import type { Config } from "../config";
 import type { Tool, ToolContext, WorkflowPermissionGate } from "../types";
@@ -282,6 +283,14 @@ function hash8(s: string): string {
 class WorkflowEngine {
   tools: Tool[] = [];
   getCfg: () => Config = () => { throw new Error("workflow engine not configured"); };
+
+  /** ENDPOINT-PORT SHIELD (live RCA 2026-11-12): ports the model endpoint
+   *  itself listens on (parsed from baseURL) — bash calls from workflow
+   *  subagents and world.run are refused if they would LISTEN on one. */
+  private endpointPorts(): number[] {
+    const p = endpointPort(this.getCfg().baseURL);
+    return p === null ? [] : [p];
+  }
   getCwd: () => string = () => process.cwd();
   emit: (ev: unknown) => void = () => {};
   makeProvider: (cfg: Config) => OpenAIProvider = (cfg) => new OpenAIProvider(cfg);
@@ -976,6 +985,9 @@ class WorkflowEngine {
       const ctx: ToolContext = {
         cwd,
         approve: async () => true, // per-call gate handled above (main-loop parity)
+        // ENDPOINT-PORT SHIELD (RCA 2026-11-12): workflow subagents inherit
+        // the same endpoint-port protection as the main loop's bash tool.
+        protectedPorts: this.endpointPorts(),
         signal,
         status: (m) => this.send(run, { wfEvent: "log", line: `[${handle.name || "subagent"}] ${m}` }),
         requestApproval: this.permissionGate
@@ -1182,7 +1194,12 @@ class WorkflowEngine {
   }
 
   private async execWorld(cmd: string, args: string[], opts: { timeoutMs?: number; output?: "full" | "discard" | { tail: number } }, cwd: string, signal: AbortSignal): Promise<{ exitCode: number; aborted?: boolean; stdout: string; stderr: string }> {
-    const verdict = classifyBashCommand(`${cmd} ${args.join(" ")}`.trim(), cwd);
+    // ENDPOINT-PORT SHIELD (RCA 2026-11-12): workflow world.run is shielded
+    // exactly like the bash tool — binding the model endpoint's port
+    // hijacks the LLM traffic for the whole host.
+    const verdict = classifyBashCommand(`${cmd} ${args.join(" ")}`.trim(), cwd, {
+      protectedPorts: this.endpointPorts(),
+    });
     if (verdict.verdict === "deny" || verdict.verdict === "ask") {
       throw new Error(`world.run blocked (${verdict.verdict}): ${verdict.reason}`);
     }
