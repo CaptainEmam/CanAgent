@@ -1436,12 +1436,23 @@ const globTool: Tool = {
     const allowHidden = args.includeHidden === true || patternWantsHidden(pattern);
     const results: string[] = [];
     await walk(abs, abs, re, results, 0, allowHidden);
+    // HIDING TRANSPARENCY (2026-11-13): when dot dirs were skipped, count the
+    // matches they swallowed so an empty/short result never looks like "the
+    // file does not exist" (live RCA family: the model concluded from a bare
+    // "No files matched" instead of learning the dir was skipped).
+    let hiddenNote = "";
+    if (!allowHidden) {
+      const hidden: string[] = [];
+      await walk(abs, abs, re, hidden, 0, true);
+      const hiddenCount = hidden.filter((f) => f.split("/").slice(0, -1).some((seg) => seg.startsWith("."))).length;
+      if (hiddenCount > 0) hiddenNote = `(note: ${hiddenCount} matches in skipped hidden directories — use includeHidden:true)`;
+    }
     results.sort();
     const out = results.slice(0, 500);
     return {
       output: out.length
-        ? out.join("\n") + (results.length > 500 ? `\n(+${results.length - 500} more)` : "")
-        : `No files matched "${pattern}"`,
+        ? out.join("\n") + (results.length > 500 ? `\n(+${results.length - 500} more)` : "") + (hiddenNote ? `\n${hiddenNote}` : "")
+        : `No files matched "${pattern}"` + (hiddenNote ? ` ${hiddenNote}` : ""),
       truncated: results.length > 500,
     };
   },

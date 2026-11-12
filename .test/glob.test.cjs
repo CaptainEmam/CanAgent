@@ -129,6 +129,25 @@ const has = (arr, f) => arr.includes(f.replace(/\\/g, "/"));
   a3(g.output.includes(".gitignore"), "F3 grep: dot FILE .gitignore is searched (shared policy)");
   a3(!g.output.includes(".hidden/e.md"), "F3 grep: .hidden/ dir not descended (shared policy)");
 
+  // ── (15) HIDING TRANSPARENCY: the swallowed-matches note ──
+  // (a) visible matches exist but hidden matches were skipped → note appended
+  r = await run("*.md");
+  a3(has(r, "a.md") && r.join("\n").includes("(note: 1 matches in skipped hidden directories — use includeHidden:true)"),
+    "note: *.md result carries the swallowed-hidden-matches note");
+  // (b) EMPTY visible result that would have matched in a dot dir → note on the empty line
+  const empty = await globTool.run({ pattern: "e.md" }, ctx);
+  a3(/No files matched "e\.md" \(note: 1 matches in skipped hidden directories — use includeHidden:true\)/.test(String(empty.output)),
+    "note: empty result names the skipped hidden matches + includeHidden:true");
+  // (c) no hidden matches → NO note (clean results stay clean)
+  const clean = await globTool.run({ pattern: "test_dir/*" }, ctx);
+  a3(!String(clean.output).includes("(note:"), "note: no swallowed matches → no note line");
+  // (d) includeHidden=true → note suppressed (nothing was skipped for the model)
+  const revealed = await globTool.run({ pattern: "e.md", includeHidden: true }, ctx);
+  a3(!String(revealed.output).includes("(note:") && String(revealed.output).includes(".hidden/e.md"),
+    "note: includeHidden=true finds the match and omits the note");
+  // (e) description mentions includeHidden (the model must learn the escape hatch)
+  a3(globTool.spec.description.includes("includeHidden"), "desc: glob spec mentions includeHidden");
+
   console.log(f3 === 0 ? `GLOB F3 TESTS: ${p3} PASS / 0 FAIL` : `GLOB F3 TESTS: ${p3} PASS / ${f3} FAIL`);
   const totalFail = fail + f3;
   console.log(totalFail === 0 ? `\nGLOB TESTS: ALL GREEN (${pass + p3} assertions)` : `\nGLOB TESTS: ${totalFail} FAIL`);
