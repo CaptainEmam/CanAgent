@@ -205,26 +205,43 @@ function rescueArgs(args: Record<string, unknown>): void {
 }
 
 
+/* ── LINE-COUNT CONVENTION (2026-11-13): countLines() equals
+ *  len(open(f).readlines()) in Python and `wc -l` for every \n-terminated
+ *  file: a trailing "\n" does NOT start a new line, and a last line without
+ *  "\n" still counts (where `wc -l` inherently undercounts by one — editor
+ *  semantics win, they are what the user sees). ONE helper backs the read
+ *  metadata line, the write result and the edit "now N lines" so all three
+ *  always agree with each other and with the disk. ── */
+function countLines(content: string): number {
+  if (content === "") return 0;
+  const nl = (content.match(/\n/g) || []).length;
+  return content.endsWith("\n") ? nl : nl + 1;
+}
+
 function fmtRange(content: string, offset?: unknown, limit?: unknown): ToolResult {
-  const lines = content.split("\n");
+  // display follows the SAME convention: the phantom empty entry after a
+  // trailing "\n" is dropped, so numbered lines, the total and "now N lines"
+  // never disagree.
+  const all = content === "" ? [] : content.split("\n");
+  if (all.length > 1 && all[all.length - 1] === "") all.pop();
+  const total = countLines(content);
   const start = Math.max(1, Number(offset) || 1);
   const max = Number(limit) || 2000;
-  const end = Math.min(lines.length, start - 1 + max);
-  const slice = lines.slice(start - 1, end);
-  const truncated = start > 1 || end < lines.length;
+  const end = Math.min(all.length, start - 1 + max);
+  const slice = all.slice(start - 1, end);
+  const truncated = start > 1 || end < all.length;
   const out = slice
     .map((l, i) => `${String(start + i).padStart(5)}: ${l}`)
     .join("\n");
   // ONE metadata line, separate from the numbered lines (computed line-count
-  // fact, 2026-11-13): a "make the file N lines" task counts from THIS line
-  // instead of visually miscounting the numbered block (live: a 12-round
-  // off-by-one loop on hello.py). The old range footer merges into the same
-  // line when the range is partial.
+  // fact): a "make the file N lines" task counts from THIS line instead of
+  // visually miscounting the numbered block (live: a 12-round off-by-one
+  // loop on hello.py). The old range footer merges into the same line.
   const meta =
-    `[file: ${lines.length} lines total]` +
-    (truncated ? ` (showing lines ${start}-${end} of ${lines.length} total)` : "");
+    `[file: ${total} lines total]` +
+    (truncated ? ` (showing lines ${start}-${end} of ${total} total)` : "");
   return {
-    output: out + "\n\n" + meta,
+    output: (out ? out + "\n\n" : "") + meta,
     truncated,
   };
 }
@@ -541,7 +558,7 @@ async function writeImpl(abs: string, p: string, content: string, cwd?: string):
     const seen = (noOpWrites.get(abs) ?? 0) + 1;
     noOpWrites.set(abs, seen);
     if (seen === 1) {
-      const lines0 = content === "" ? 0 : content.split("\n").length;
+      const lines0 = countLines(content);
       return {
         output: `OK — no change: ${p} already contains exactly this content (now ${lines0} lines). Do not rewrite this file; proceed to the NEXT concrete step.`,
       };
@@ -554,7 +571,7 @@ async function writeImpl(abs: string, p: string, content: string, cwd?: string):
   }
   noOpWrites.delete(abs);
   await atomicWrite(abs, content);
-  const lines = content === "" ? 0 : content.split("\n").length;
+  const lines = countLines(content);
   let meta;
   try { meta = diffForWrite(content, oldText); } catch { meta = undefined; }
   // "(now N lines)" — the computed fact after the save (2026-11-13): the
@@ -698,7 +715,7 @@ async function editImpl(abs: string, p: string, oldStr: string, newStr: string, 
         // preserve the file's dominant CRLF style
         const updated = /\r\n/.test(content) ? updatedN.replace(/\r?\n/g, "\r\n") : updatedN;
         await atomicWrite(abs, updated);
-        const nowLines = updated === "" ? 0 : updated.split("\n").length;
+        const nowLines = countLines(updated);
         let meta2;
         try { meta2 = diffForEdit(wsWindow, newStrN, matchLineIdx, matchLineIdx); } catch { meta2 = undefined; }
         let lintNote2: string | null = null;
@@ -790,7 +807,7 @@ async function editImpl(abs: string, p: string, oldStr: string, newStr: string, 
 
   // "(now N lines)" — the computed fact after the save (2026-11-13): ends a
   // "make the file N lines" task from THIS number, no read/visual recount.
-  const nowLines = updated === "" ? 0 : updated.split("\n").length;
+  const nowLines = countLines(updated);
 
   // OpenCode-style diff of the FIRST occurrence, positioned by real file line numbers
   let meta;

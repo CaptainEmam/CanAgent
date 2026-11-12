@@ -24,7 +24,7 @@ const ctx = { cwd, approve: async () => true, status: () => {} };
   assert(r1.output.includes("   60: line 60 content"), "read: line 60 numbered");
   const r2 = await readTool.run({ path: "app.py", offset: 50, limit: 5 }, ctx);
   assert(/   50: line 50 content/m.test(r2.output) && !/   49: /m.test(r2.output), "read: offset numbering stays ABSOLUTE (50 not 1)");
-  assert(/showing lines 50-54 of 61 total/.test(r2.output), "read: range footer intact (trailing newline counts)");
+  assert(/showing lines 50-54 of 60 total/.test(r2.output), "read: range footer (readlines convention — trailing \\n does NOT add a line)");
 
   // (b) a normal (clean) edit still works
   const ok = await editTool.run({ path: "app.py", oldString: "line 10 content", newString: "line 10 EDITED" }, ctx);
@@ -51,11 +51,11 @@ const ctx = { cwd, approve: async () => true, status: () => {} };
   assert(readTool.spec.description.includes("AUTHORITATIVE"), "desc: metadata line is the authoritative count");
 
   // (e) METADATA LINE — one separate line, never numbered, always present
-  assert(r1.output.includes("[file: 61 lines total]"), "read: metadata line states the total");
-  assert(/^\[file: 61 lines total\]$/m.test(r1.output), "read: metadata is its OWN line (not numbered)");
+  assert(r1.output.includes("[file: 60 lines total]"), "read: metadata line states the total");
+  assert(/^\[file: 60 lines total\]$/m.test(r1.output), "read: metadata is its OWN line (not numbered)");
   assert(!/^ *\d+: \[file:/m.test(r1.output), "read: metadata line is NOT part of the numbered block");
   // merged footer: metadata + range footer = ONE line
-  assert(/^\[file: 61 lines total\] \(showing lines 50-54 of 61 total\)$/m.test(r2.output),
+  assert(/^\[file: 60 lines total\] \(showing lines 50-54 of 60 total\)$/m.test(r2.output),
     "read: range footer merged INTO the metadata line (one line)");
   assert((r2.output.match(/\[file:/g) || []).length === 1, "read: exactly one metadata line (no duplicate footer)");
 
@@ -84,6 +84,45 @@ const ctx = { cwd, approve: async () => true, status: () => {} };
   assert(metaMsg.includes("METADATA LINE") && metaMsg.includes("NEVER part of the file"),
     "contamination: metadata line in oldString names the exact disease");
   assert(!metaMsg.includes("whitespace matters"), "contamination: generic hint suppressed for the metadata disease");
+
+  // (h) LINE-COUNT CONVENTION — "now N lines" / "[file: N lines total]" must
+  // equal len(open(f).readlines()) in Python, and `wc -l` on every
+  // \n-terminated file (wc -l inherently undercounts by one when the last
+  // line lacks "\n" — the test pins that divergence instead of hiding it).
+  const { execFileSync } = require("node:child_process");
+  let python = null;
+  try { execFileSync("python", ["-I", "-c", "print(1)"], { timeout: 5000 }); python = "python"; }
+  catch { try { execFileSync("python3", ["-I", "-c", "print(1)"], { timeout: 5000 }); python = "python3"; } catch { /* unavailable — literals only */ } }
+  // [label, content, readlines-count, wc-l-count]
+  const CASES = [
+    ["last line WITHOUT \\n", "a\nb", 2, 1],
+    ["last line WITH \\n", "a\nb\n", 2, 2],
+    ["empty file", "", 0, 0],
+    ["single line, no trailing \\n", "a", 1, 0],
+    ["CRLF", "a\r\nb\r\n", 2, 2],
+    ["two empty lines at the end", "a\n\n\n", 3, 3],
+  ];
+  for (const [label, content, wantRl, wantWc] of CASES) {
+    const fp = path.join(cwd, "conv_" + label.replace(/[^a-z]+/gi, "_") + ".py");
+    fs.writeFileSync(fp, content, "utf8");
+    // write tool reports the convention count
+    const wres = await writeTool.run({ path: path.basename(fp), content }, ctx);
+    assert(wres.output.includes(`(now ${wantRl} lines)`), `convention [${label}]: write result reports readlines count (${wantRl})`);
+    // read metadata reports the same number
+    const rres = await readTool.run({ path: path.basename(fp) }, ctx);
+    assert(rres.output.includes(`[file: ${wantRl} lines total]`), `convention [${label}]: read metadata = ${wantRl}`);
+    // wc -l equality/divergence pinned exactly (the no-trailing-\n divergence
+    // only applies to non-empty files: an empty file is 0 for both)
+    const wcSame = content.endsWith("\n") || wantRl === 0;
+    assert(wantWc === (wcSame ? wantRl : wantRl - 1),
+      `convention [${label}]: wc -l (${wantWc}) = ${wcSame ? "readlines" : "readlines - 1 (no trailing \\n — wc undercounts, documented)"}`);
+    // LIVE cross-check against real python readlines (skipped when python absent)
+    if (python) {
+      const rl = Number(execFileSync(python, ["-I", "-c", "import sys;print(len(open(sys.argv[1], encoding='utf-8').readlines()))", fp],
+        { encoding: "utf8", timeout: 10000 }).trim());
+      assert(rl === wantRl, `convention [${label}]: real python readlines() = ${rl} (matches tool count ${wantRl})`);
+    }
+  }
 
   console.log(fail === 0 ? `\nLINE-NUM TESTS: ${pass} PASS / 0 FAIL` : `\nLINE-NUM TESTS: ${pass} PASS / ${fail} FAIL`);
   process.exit(fail ? 1 : 0);
