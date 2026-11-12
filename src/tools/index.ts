@@ -1383,7 +1383,11 @@ const pyrunTool: Tool = {
 const globTool: Tool = {
   spec: {
     name: "glob",
-    description: "Find files by glob pattern, e.g. `**/*.ts`, `src/*.{js,ts}`, `docs/**`.",
+    description:
+      "Find files by glob pattern, e.g. `**/*.ts`, `src/*.{js,ts}`, `docs/**`. " +
+      "DEPTH LAW: a pattern WITHOUT `/` (e.g. `*.py`, `*.md`) matches the file NAME at ALL levels (like ripgrep) — " +
+      "prefix `./` to restrict to the current directory only. " +
+      "`**/` matches zero or more directories, so `**/*.py` covers root files too. Accepts `/` or `\\` separators.",
     parameters: { pattern: "Glob pattern", path: "Optional directory to search from (default: project root)" },
   },
   run: async (args, ctx) => {
@@ -1529,7 +1533,20 @@ const walkTool: Tool = {
 /* ───────────────────────── helpers for grep/glob ───────────────────────── */
 
 function globToRegExp(glob: string, simple = false): RegExp {
-  let g = glob.replace(/[.+^$|()\\]/g, "\\$&").replace(/\*\*/g, "\u0000").replace(/\*/g, "[^/\\\\]*").replace(/\?/g, "[^/\\\\]").replace(/\u0000/g, ".*");
+  // F1 (2026-11-13, diagnosis table): Windows separators inside PATTERNS are
+  // normalized to "/" first (rel paths are "/"-joined), so `sub\*.py` behaves
+  // like `sub/*.py`.
+  let g = glob.replace(/\\/g, "/")
+    .replace(/[.+^$|()\\]/g, "\\$&")
+    // `**/` = ZERO or more dir segments — `**/*.py` must match BOTH root-level
+    // b.py and sub/c.py (live RCA: `glob **/*.py` returned "No files matched"
+    // while scraper.py sat in the root). Bare `**` (e.g. `src/**`) = anything.
+    .replace(/\*\*\//g, "\u0001")
+    .replace(/\*\*/g, "\u0000")
+    .replace(/\*/g, "[^/\\\\]*")
+    .replace(/\?/g, "[^/\\\\]")
+    .replace(/\u0000/g, ".*")
+    .replace(/\u0001/g, "(?:.*/)?");
   g = g.replace(/\{([^}]+)\}/g, (_m, inner) => `(?:${String(inner).split(",").join("|")})`);
   if (simple) return new RegExp(`(?:^|[\\\\/])${g}$|(^${g}$)`, "i");
   return new RegExp(`^${g}$`, "i");
