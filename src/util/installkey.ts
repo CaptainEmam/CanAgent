@@ -28,6 +28,15 @@ export function installKeyPath(): string {
   return path.join(base, "CanAgent", "install.key");
 }
 
+/** F12: the app's per-install data directory (browser profile, future
+ *  state) — OUTSIDE any workspace, following the same root as the signing
+ *  key (CANAGENT_INSTALL_KEY redirects it for tests/portable installs). */
+export function installDataDir(): string {
+  if (process.env.CANAGENT_INSTALL_KEY) return path.dirname(process.env.CANAGENT_INSTALL_KEY);
+  const base = process.env.LOCALAPPDATA || path.join(os.homedir(), "AppData", "Local");
+  return path.join(base, "CanAgent");
+}
+
 /** The 32-byte install key — generated once, cached for the process. */
 export function getInstallKey(): Buffer {
   if (cached) return cached;

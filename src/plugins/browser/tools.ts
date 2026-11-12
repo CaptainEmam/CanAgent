@@ -8,8 +8,9 @@
 
 import fs from "node:fs";
 import path from "node:path";
-import type { Tool, ToolResult } from "../../types";
+import type { Tool, ToolContext, ToolResult } from "../../types";
 import { ToolError } from "../../types";
+import { installDataDir } from "../../util/installkey";
 import { CdpBrowser, type DomRef } from "./cdp";
 
 export interface BrowserToolOpts {
@@ -31,6 +32,37 @@ let refs = new Map<number, DomRef>();
 let refsTargetId: string | null = null;
 let lastOpts: BrowserToolOpts | null = null;
 
+/** F12: the stealth profile holds the COOKIES of the managed browser — it
+ *  lives in the per-install data dir, NEVER inside the workspace where any
+ *  workspace-reading process, backup or exfil path would capture it. A
+ *  legacy in-workspace profile migrates once (rename; a cross-volume or
+ *  locked failure just starts fresh in the new location). */
+export function browserProfileDir(workspace: string): string {
+  const legacy = path.join(workspace, ".canagent", "browser-profile");
+  const dir = path.join(installDataDir(), "browser-profile");
+  try {
+    if (fs.existsSync(legacy) && !fs.existsSync(dir)) {
+      fs.mkdirSync(path.dirname(dir), { recursive: true });
+      fs.renameSync(legacy, dir);
+    }
+  } catch { /* cross-volume or locked → fresh profile in the new location */ }
+  return dir;
+}
+
+/** F12: CONNECT MODE = the user's REAL Chrome (their logins, their cookies).
+ *  The stealth profile is the sandbox; cdp mode is NOT — so every mutation
+ *  (and screen capture) asks through the SAME approval UI, regardless of
+ *  permissions.browser. Returns an error output when refused. */
+async function connectGate(opts: BrowserToolOpts, ctx?: ToolContext): Promise<string | null> {
+  if (opts.engine() !== "cdp") return null;
+  const ok = ctx?.requestApproval
+    ? await ctx.requestApproval("CONNECT MODE: this action runs inside the user's REAL Chrome — their logins and cookies, outside the sandboxed stealth profile — confirm it")
+    : false;
+  return ok
+    ? null
+    : "ERROR: not approved for CONNECT mode (acts in the user's real Chrome). Ask the user to approve, or switch browser.engine to stealth.";
+}
+
 async function ensureBrowser(opts: BrowserToolOpts): Promise<CdpBrowser> {
   const engine = opts.engine();
   if (browser?.alive && currentEngine === engine) return browser;
@@ -48,7 +80,7 @@ async function ensureBrowser(opts: BrowserToolOpts): Promise<CdpBrowser> {
   }
   browser = await CdpBrowser.launch({
     headless: opts.headless(),
-    profileDir: path.join(opts.workspace(), ".canagent", "browser-profile"),
+    profileDir: browserProfileDir(opts.workspace()),
   });
   currentEngine = "stealth";
   return browser;
@@ -80,9 +112,11 @@ export function makeBrowserTools(opts: BrowserToolOpts): Tool[] {
         "require you to be signed in. Use browser_snapshot afterwards to read the page as text with [ref] markers.",
       parameters: { url: "absolute URL to open, e.g. https://example.com (required)" },
     },
-    run: async (args): Promise<ToolResult> => {
+    run: async (args, ctx): Promise<ToolResult> => {
       const url = String(args.url ?? "").trim();
       if (!url) return { output: "ERROR: browser_navigate needs {\"url\":\"https://…\"}" };
+      const denied = await connectGate(opts, ctx);
+      if (denied) return { output: denied };
       const { b, sessionId } = await ensureSession(opts);
       const info = await b.navigate(sessionId, url);
       return { output: `navigated: ${info.title || "(untitled)"} — ${info.url}` };
@@ -118,9 +152,12 @@ export function makeBrowserTools(opts: BrowserToolOpts): Tool[] {
       parameters: { ref: "the [ref=N] number from the last browser_snapshot (required)" },
       needsPermission: "browser",
     },
-    run: async (args): Promise<ToolResult> => {
+    run: async (args, ctx): Promise<ToolResult> => {
       const n = Number(args.ref);
       if (!Number.isInteger(n) || !refs.has(n)) {
+      const denied = await connectGate(opts, ctx);
+      if (denied) return { output: denied };
+
         return {
           output: "ERROR: unknown or stale ref — take a FRESH browser_snapshot of this tab first, then click a [ref=N] from it.",
         };
@@ -148,8 +185,11 @@ export function makeBrowserTools(opts: BrowserToolOpts): Tool[] {
       },
       needsPermission: "browser",
     },
-    run: async (args): Promise<ToolResult> => {
+    run: async (args, ctx): Promise<ToolResult> => {
       const text = String(args.text ?? "");
+      const denied = await connectGate(opts, ctx);
+      if (denied) return { output: denied };
+
       if (!text) return { output: "ERROR: browser_type needs {\"text\":\"…\"}" };
       const { b, sessionId } = await ensureSession(opts);
       const n = Number(args.ref);
@@ -182,8 +222,11 @@ export function makeBrowserTools(opts: BrowserToolOpts): Tool[] {
       parameters: { key: "key or + chord, e.g. \"Enter\" or \"ctrl+s\" (required)" },
       needsPermission: "browser",
     },
-    run: async (args): Promise<ToolResult> => {
+    run: async (args, ctx): Promise<ToolResult> => {
       const key = String(args.key ?? "").trim();
+      const denied = await connectGate(opts, ctx);
+      if (denied) return { output: denied };
+
       if (!key) return { output: "ERROR: browser_key needs {\"key\":\"Enter\"}" };
       const { b, sessionId } = await ensureSession(opts);
       await b.pressKey(sessionId, key);
@@ -203,8 +246,11 @@ export function makeBrowserTools(opts: BrowserToolOpts): Tool[] {
       },
       needsPermission: "browser",
     },
-    run: async (args): Promise<ToolResult> => {
+    run: async (args, ctx): Promise<ToolResult> => {
       const direction = args.direction === "up" ? "up" : "down";
+      const denied = await connectGate(opts, ctx);
+      if (denied) return { output: denied };
+
       const amount = Math.max(1, Math.min(50, Number(args.amount) || 5));
       const { b, sessionId } = await ensureSession(opts);
       const vp = await b.eval<{ w?: number; h?: number }>(
@@ -224,9 +270,12 @@ export function makeBrowserTools(opts: BrowserToolOpts): Tool[] {
         "file path (visual evidence for the user; the text observation channel is browser_snapshot).",
       parameters: { fullPage: "true to capture the whole scrollable page (optional)" },
     },
-    run: async (args): Promise<ToolResult> => {
+    run: async (args, ctx): Promise<ToolResult> => {
       const { b, sessionId } = await ensureSession(opts);
       const img = await b.screenshot(sessionId, args.fullPage === true);
+      const denied = await connectGate(opts, ctx);
+      if (denied) return { output: denied };
+
       const buf = Buffer.from(img.base64, "base64");
       const dir = path.join(opts.workspace(), ".canagent", "screenshots");
       fs.mkdirSync(dir, { recursive: true });
@@ -248,9 +297,15 @@ export function makeBrowserTools(opts: BrowserToolOpts): Tool[] {
         index: "tab index from browser_tabs list, for select/close (optional)",
       },
     },
-    run: async (args): Promise<ToolResult> => {
+    run: async (args, ctx): Promise<ToolResult> => {
       const b = await ensureBrowser(opts);
       const action = String(args.action ?? "list");
+      const denied = await connectGate(opts, ctx);
+      if (denied) return { output: denied };
+      if (action === "new" || action === "close") {
+        const denied = await connectGate(opts, ctx);
+        if (denied) return { output: denied };
+      }
       if (action === "list") {
         const pages = await b.targets();
         const body = pages

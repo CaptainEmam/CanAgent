@@ -211,6 +211,14 @@ const INTERACTIVE_ROLES = new Set([
   "menuitem", "tab", "switch", "slider", "option", "menuitemcheckbox", "menuitemradio",
 ]);
 
+/** F12: navigable schemes — http(s) and about: ONLY. file:/data: render
+ *  local/inline content the snapshot then reads into model context (a
+ *  local-file read path that bypasses the workspace jail); every other
+ *  scheme (javascript:, ws:, custom handlers) is refused. */
+export function isNavigableUrl(url: string): boolean {
+  return /^(https?:\/\/|about:)/i.test(String(url ?? "").trim());
+}
+
 export class CdpBrowser {
   private proc: ChildProcess | null = null;
   private ws: WsLike | null = null;
@@ -231,6 +239,9 @@ export class CdpBrowser {
    *  user's own Chrome via CDP, carrying their login sessions) is NOT ours —
    *  shutdown must NEVER close it, only detach the socket. */
   private owned = true;
+  /** F12: false = attached to the USER'S real Chrome (connect mode) — tools
+   *  use this to force the connect-mode approval gate. */
+  isOwned(): boolean { return this.owned; }
   /** Human desktop viewport, randomized ONCE per browser instance (live
    *  pressure test: `--window-size` alone left innerHeight at 557px — window
    *  chrome ate it; Emulation override gives the page a true human viewport). */
@@ -616,11 +627,15 @@ export class CdpBrowser {
     await this.send("Page.enable", {}, sessionId);
     await this.send("Runtime.enable", {}, sessionId);
     // STEALTH (browser upgrade request): inject before ANY page script runs,
-    // on every future navigation of this tab. Connect-mode tabs (the user's
-    // own Chrome) get it too — the automation tab is the one being driven.
-    try {
-      await this.send("Page.addScriptToEvaluateOnNewDocument", { source: STEALTH_INIT_SCRIPT }, sessionId);
-    } catch { /* older builds — launch flags still carry the main check */ }
+    // on every future navigation of this tab — OWNED LAUNCHES ONLY (F12). A
+    // connect-mode tab is the USER'S OWN page in their real Chrome; patching
+    // its navigator/jsSinks is an integrity touch on their session that we
+    // no longer make.
+    if (this.owned) {
+      try {
+        await this.send("Page.addScriptToEvaluateOnNewDocument", { source: STEALTH_INIT_SCRIPT }, sessionId);
+      } catch { /* older builds — launch flags still carry the main check */ }
+    }
     // PINNED VIEWPORT override (owned launches only — a CONNECTED browser is
     // the user's real Chrome). Applied on EVERY attach and never cleared:
     // one fixed coordinate space for the user, the agent and the screencast.
@@ -707,8 +722,11 @@ export class CdpBrowser {
    *  TRANSIENT NETWORK retry: flaky DNS/connections get ONE silent retry
    *  before the honest error (live: net::ERR_NAME_NOT_RESOLVED storms). */
   async navigate(sessionId: string, url: string, timeoutMs = 20_000): Promise<{ url: string; title: string }> {
-    if (!/^(https?:|about:|file:|data:)/i.test(url)) {
-      throw new ToolError(`unsupported URL scheme: ${url} (use http(s)://, or file:/data: for local pages)`);
+    // F12: file:/data: are REFUSED — they render LOCAL/inline content the
+    // snapshot then reads into model context (a local-file read path); the
+    // workspace jail does not apply to the browser.
+    if (!isNavigableUrl(url)) {
+      throw new ToolError(`refused URL scheme: ${String(url).slice(0, 80)} — only http(s):// and about: pages are navigable (file:/data: would read local content into the model context)`);
     }
     let lastErr: Error | null = null;
     for (let attempt = 0; attempt < 2; attempt++) {
@@ -857,10 +875,8 @@ export class CdpBrowser {
       if (t && t.startsWith("#")) return false;
       return false;
     };
-    const inputVal = (i: number): string => {
-      const v = N.inputValue ? N.inputValue[i] : -1;
-      return v >= 0 ? (S[v] ?? "").trim() : "";
-    };
+    // F12: input value extraction (old `inputVal`) is GONE — field values are
+    // never read into the snapshot; browser_type fills fields without reading.
     const ownText = (i: number): string => {
       const parts: string[] = [];
       const walk = (n: number, depth: number) => {
@@ -904,11 +920,16 @@ export class CdpBrowser {
       }
       let label = "";
       if (inter) {
-        label = ownText(i) || valueOf(i) || a["aria-label"] || a.placeholder || a.value || a.name || a.href || "";
+        // F12: SENSITIVE FIELDS — pre-filled values (passwords, 2FA codes,
+        // API tokens in dev forms) NEVER enter the snapshot, in EITHER mode:
+        // the field is identified by placeholder/aria-label/name only. The
+        // model FILLS fields via browser_type; it never needs to READ them.
+        const sensitive = t === "INPUT" || t === "TEXTAREA";
+        label = ownText(i) || (sensitive ? "" : valueOf(i)) || a["aria-label"] || a.placeholder || (sensitive ? "" : a.value) || a.name || a.href || "";
         label = label.replace(/\s+/g, " ").trim().slice(0, 90);
         let refLine = `${"  ".repeat(depth)}[${refCounter}] ${t.toLowerCase()}${label ? ` "${label}"` : ""}`;
         if (a.href && t === "A") refLine += ` → ${a.href.slice(0, 80)}`;
-        if (a.type && t === "INPUT") refLine += ` (${a.type}${inputVal(i) ? `: ${inputVal(i).slice(0, 40)}` : ""})`;
+        if (a.type && t === "INPUT") refLine += ` (${a.type})`;
         const c = centers.get(i);
         if (c && refs.size < 400) {
           refs.set(refCounter, {
