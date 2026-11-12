@@ -262,7 +262,8 @@ const S = {
 
 const $ = (id) => document.getElementById(id);
 const chat = $("chat");
-let assistantBuf = null;   // streaming assistant <div>
+let assistantBuf = null;   // streaming assistant <div> (created LAZILY — see assistant-delta)
+let assistantPending = ""; // raw deltas of the open text block, visible text not guaranteed yet
 // R-A (live RCA 11/11, markdown-editor video): pre-tool narration renders
 // as ONE compact line — the full round text collapses behind a click-open
 // body INSIDE the bubble. Full prose is reserved for the FINAL answer.
@@ -289,6 +290,7 @@ function tlReset() {
   TL.items.length = 0;
   TL.els.clear();
   assistantBuf = null;
+  assistantPending = "";
   lastNarrBubble = null;
 }
 /** THE placement rule — the whole ordering fix in one function.
@@ -991,6 +993,7 @@ function bindDragDrop() {
 
 async function runChat(message, attachments) {
   assistantBuf = null;
+  assistantPending = "";
   try {
     const resp = await baseFetch("/api/chat", {
       method: "POST",
@@ -1039,6 +1042,7 @@ async function runChat(message, attachments) {
     showConnBanner(true, I18N[S.lang].connBanner);
   } finally {
     assistantBuf = null;
+    assistantPending = "";
     $("approval").classList.add("hidden");
     S.pendingApprovalId = null;
     setBusy(false); // never leave the composer locked, whatever happens
@@ -2729,6 +2733,13 @@ function handleEvent(ev) {
     }
     case "assistant-delta": {
       if (thinkEl) stopThinking(); // first narration token = thinking over
+      // TL + LAZY BIRTH: the block is created only when there is REAL visible
+      // text. Early deltas are often protocol fragments (<mtool… noise) the
+      // sanitizer strips — eager creation used to park an empty cursor-only
+      // bubble in the timeline (the purple-bar artifact).
+      assistantPending += ev.text;
+      const raw = sanitizeAssistant(assistantPending);
+      if (!raw.trim() && !assistantBuf) break;
       // TL: continue the OPEN text block only — after a tool/thought (or a
       // fresh stream) the next delta opens a NEW block at the flow end;
       // displayed text is never re-opened, never relocated.
@@ -2736,13 +2747,19 @@ function handleEvent(ev) {
       if (!assistantBuf || !last || last.el !== assistantBuf) {
         assistantBuf = null;
         ensureAssistantStream(ev.id);
+        assistantBuf.dataset.raw = assistantPending;
+        // render immediately on birth — never a cursor-only first frame
+        assistantBuf.innerHTML = mdRender(raw) + "<span class='cursor'></span>";
+        assistantBuf.dataset.everRendered = "1";
+        window.__lastMdRender = performance.now();
+        scrollBottom();
+        break;
       }
-      assistantBuf.dataset.raw = (assistantBuf.dataset.raw || "") + ev.text;
-      const raw = sanitizeAssistant(assistantBuf.dataset.raw);
+      assistantBuf.dataset.raw = assistantPending;
       if (raw.trim()) assistantBuf.dataset.everRendered = "1";
       // live re-render, throttled (~6-7 fps) to keep long answers smooth
       const now = performance.now();
-      if (!window.__lastMdRender || now - window.__lastMdRender > 150) {
+      if (raw.trim() && (!window.__lastMdRender || now - window.__lastMdRender > 150)) {
         window.__lastMdRender = now;
         assistantBuf.innerHTML = mdRender(raw) + "<span class='cursor'></span>";
         scrollBottom();
@@ -2903,7 +2920,26 @@ function handleEvent(ev) {
         }
         // else: keep the streamed content exactly as displayed (append-only)
         assistantBuf = null;
+      } else {
+        // LAZY-BIRTH guard (defensive): the round's deltas never showed any
+        // visible text (pure protocol noise → no bubble was ever created),
+        // yet the server's clean round text is real — create the block now
+        // so a whole round's narration can never be lost.
+        const clean = sanitizeAssistant(ev.text || "").trim();
+        if (clean) {
+          ensureAssistantStream(ev.id);
+          assistantBuf.dataset.raw = ev.text || "";
+          assistantBuf.innerHTML = mdRender(clean);
+          enhanceCodeBlocks(assistantBuf);
+          wrapFilePills(assistantBuf);
+          assistantBuf.dataset.rendered = "1";
+          assistantBuf.dataset.everRendered = "1";
+          lastAssistantEl = assistantBuf;
+          lastAssistantText = clean;
+          assistantBuf = null;
+        }
       }
+      assistantPending = ""; // the round closed — pending raw starts fresh
       break;
     }
     case "assistant-message": {
@@ -3065,6 +3101,13 @@ function sanitizeAssistant(md) {
   s = s.replace(/<\s*mtool\b[^>]*>[\s\S]*?<\s*\/\s*mtool\s*>/gi, "");
   // 2) unterminated block (still streaming, or the model forgot to close it)
   s = s.replace(/<\s*mtool\b[^>]*>[\s\S]*$/i, "");
+  // 2b) IN-FLIGHT tag prefix (live RCA: with the server dying mid-tag the
+  // artifact `<m` stayed on screen — the tag streams char-by-char, so every
+  // intermediate prefix `<`/`<m`/`<mto` predates the word "mtool" and slips
+  // past rules 1-3 until it completes). Strip a dangling partial tag at the
+  // very END of the text: an open `<` + ≤9 tag chars is never prose.
+  s = s.replace(/<\s*mtool\b[^>]*$/i, "");       // full word, no `>` yet
+  s = s.replace(/<\/?[a-zA-Z]{0,9}$/, "");       // partial word (`<`, `<m`, `<mto`…)
   // 3) leftover tags of any shape (incl. self-closing <mtool/>)
   s = s.replace(/<\s*\/?\s*mtool[^>]*>/gi, "");
   // 4) tool-result echoes with or without tags
@@ -3883,6 +3926,7 @@ function flushAssistant(asNarration) {
     // else: keep exactly what was streamed/displayed (append-only law)
   }
   assistantBuf = null;
+  assistantPending = ""; // the block closed — pending raw starts fresh
 }
 function hideWelcome() { const w = $("welcome"); if (w) w.remove(); }
 function showWelcome() {
