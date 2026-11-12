@@ -268,6 +268,14 @@ let assistantPending = ""; // raw deltas of the open text block, visible text no
 // as ONE compact line — the full round text collapses behind a click-open
 // body INSIDE the bubble. Full prose is reserved for the FINAL answer.
 let lastNarrBubble = null; // { el } — compact line eligible for done-time promotion
+// DUPLICATE-BIRTH SHIELD (live RCA 2026-11-12): tool-start flushes the open
+// stream bubble as a "→ narration" line — and the round-final assistant-round
+// event then found assistantBuf null and lazy-birthed a TWIN of the same text
+// AFTER the tool card (every tool round showed its narration twice). The
+// flushed stream's id + element are recorded here so assistant-round updates
+// THAT block in place (append-only law intact) instead of appending a copy.
+let lastFlushedNarr = null;   // { id, el } — the stream block flushed at tool-start
+let assistantStreamId = null; // server stream id ("sN") of the open/last text block
 
 /* ─── TL — one append-only timeline state (the "reducer" store) ────────
  * Every displayed timeline item = { id, kind, el }, kind ∈ thought/text/tool.
@@ -281,6 +289,12 @@ let TL_DEBUG = true; // "[tl] type seq id" per event — flip off once order is 
 let tlTextSeq = 0;   // disambiguates text blocks opened within the same stream
 
 function tlLast() { return TL.items[TL.items.length - 1] || null; }
+/** The blinking cursor belongs to the LAST working text block ONLY — any
+ *  element appended after it (new block, tool chip, thought) or the turn
+ *  end retires it. (A frozen block must never keep a live cursor.) */
+function tlKillStaleCursors() {
+  document.querySelectorAll("#chat .cursor").forEach((c) => c.remove());
+}
 function tlRegister(kind, id, el) {
   TL.items.push({ id, kind, el });
   if (id) TL.els.set(id, el);
@@ -292,6 +306,8 @@ function tlReset() {
   assistantBuf = null;
   assistantPending = "";
   lastNarrBubble = null;
+  lastFlushedNarr = null;
+  assistantStreamId = null;
 }
 /** THE placement rule — the whole ordering fix in one function.
  *  The open work group is reusable ONLY while it is literally the last
@@ -1050,9 +1066,10 @@ async function runChat(message, attachments) {
 }
 
 function ensureAssistantStream(streamId) {
+    if (streamId) assistantStreamId = streamId;
     if (!assistantBuf) {
       assistantBuf = document.createElement("div");
-      assistantBuf.className = "msg assistant";
+      assistantBuf.className = "msg assistant tl-text";
       assistantBuf.innerHTML = "<span class='cursor'></span>";
       collapsePastWork(); // agent moved on → close code views
       // TL placement: a text bubble always opens at the flow end and SEALS
@@ -1439,8 +1456,14 @@ function addToolChip(id, name, args) {
       if (row.classList.contains("open")) scrollBottom();
     });
   } else {
-    // generic read-only action row
-    const target = String(args.path ?? args.pattern ?? (name === "explore" ? args.task : args.depth ?? ""));
+    // generic read-only action row — plus the malformed-mutation case (live
+    // RCA 2026-11-12): a write/edit call that parsed WITHOUT a path used to
+    // render a bare mystery card. Label the hole honestly; the tool-error
+    // mark below it carries the exact reason.
+    const malformedEdit = (name === "write" || name === "edit") && !(typeof args.path === "string" && args.path);
+    const target = malformedEdit
+      ? "(malformed call — missing path)"
+      : String(args.path ?? args.pattern ?? (name === "explore" ? args.task : args.depth ?? ""));
     row.className = "tl-row";
     row.innerHTML =
       `<span class="tl-line">` +
@@ -2746,6 +2769,7 @@ function handleEvent(ev) {
       const last = tlLast();
       if (!assistantBuf || !last || last.el !== assistantBuf) {
         assistantBuf = null;
+        tlKillStaleCursors(); // a new block opens → the previous cursor retires
         ensureAssistantStream(ev.id);
         assistantBuf.dataset.raw = assistantPending;
         // render immediately on birth — never a cursor-only first frame
@@ -2768,6 +2792,7 @@ function handleEvent(ev) {
     }
     case "tool-start": {
       if (thinkEl) stopThinking(); // a tool fired = thinking over
+      tlKillStaleCursors(); // an element is about to be added after the text
       flushAssistant(true); // streamed text so far = progress narration
       toolMeta.set(ev.id, { name: ev.name, args: ev.args || {} });
       addToolChip(ev.id, ev.name, ev.args || {});
@@ -2899,9 +2924,7 @@ function handleEvent(ev) {
           // announcement (→ / جاري… / Running… / Creating…) renders COMPACT
           // like every other narration line and is re-expanded to full
           // prose at "done" if the turn ends on it — same element, same slot.
-          const isStepAnnouncement =
-            /^(?:→|جاري|سأ(?:بدأ|نفذ|نش)|Running|Creating|Writing|Fixing|Checking|Launching|Verifying|Planning|Testing|Stopping|Building|Adding|Updating|Removing)\b/i.test(clean) ||
-            clean.startsWith("→");
+          const isStepAnnouncement = isStepAnnouncementText(clean);
           if (isStepAnnouncement) {
             styleAsNarration(assistantBuf, clean, clean);
             lastNarrBubble = { el: assistantBuf };
@@ -2921,12 +2944,40 @@ function handleEvent(ev) {
         // else: keep the streamed content exactly as displayed (append-only)
         assistantBuf = null;
       } else {
-        // LAZY-BIRTH guard (defensive): the round's deltas never showed any
-        // visible text (pure protocol noise → no bubble was ever created),
-        // yet the server's clean round text is real — create the block now
-        // so a whole round's narration can never be lost.
+        // DUPLICATE-BIRTH SHIELD first (live RCA 2026-11-12): when tool-start
+        // already flushed this round's stream as a "→ narration" line, the
+        // round text IS on screen — update that block in place (same element,
+        // same slot, append-only law intact) instead of lazy-birthing a twin
+        // AFTER the tool card. Only a round that never streamed any visible
+        // block reaches the true lazy-birth below.
         const clean = sanitizeAssistant(ev.text || "").trim();
-        if (clean) {
+        const flushed = lastFlushedNarr;
+        if (
+          flushed && flushed.id && ev.id && flushed.id === ev.id &&
+          document.body.contains(flushed.el)
+        ) {
+          const el = flushed.el;
+          if (clean && el.dataset.raw !== ev.text) {
+            el.dataset.raw = ev.text || "";
+            // same rendering contract as the live assistantBuf update above
+            if (isStepAnnouncementText(clean)) {
+              styleAsNarration(el, clean, clean);
+              lastNarrBubble = { el };
+            } else {
+              el.innerHTML = mdRender(clean);
+              enhanceCodeBlocks(el);
+              wrapFilePills(el);
+              el.dataset.rendered = "1";
+              lastAssistantEl = el;
+              lastAssistantText = clean;
+            }
+            el.dataset.everRendered = "1";
+          }
+        } else if (clean) {
+          // LAZY-BIRTH guard (defensive): the round's deltas never showed any
+          // visible text (pure protocol noise → no bubble was ever created),
+          // yet the server's clean round text is real — create the block now
+          // so a whole round's narration can never be lost.
           ensureAssistantStream(ev.id);
           assistantBuf.dataset.raw = ev.text || "";
           assistantBuf.innerHTML = mdRender(clean);
@@ -3017,6 +3068,7 @@ function handleEvent(ev) {
     case "done": {
       stopThinking(); // freeze any live counter
       hideSpinner();
+      tlKillStaleCursors(); // turn end — no block keeps a live cursor
       flushAssistant();
       // R-A completion: if the turn ENDED on a tool-less recovery round, its
       // compact announcement line IS the final answer — expand it back to
@@ -3101,13 +3153,17 @@ function sanitizeAssistant(md) {
   s = s.replace(/<\s*mtool\b[^>]*>[\s\S]*?<\s*\/\s*mtool\s*>/gi, "");
   // 2) unterminated block (still streaming, or the model forgot to close it)
   s = s.replace(/<\s*mtool\b[^>]*>[\s\S]*$/i, "");
-  // 2b) IN-FLIGHT tag prefix (live RCA: with the server dying mid-tag the
-  // artifact `<m` stayed on screen — the tag streams char-by-char, so every
-  // intermediate prefix `<`/`<m`/`<mto` predates the word "mtool" and slips
-  // past rules 1-3 until it completes). Strip a dangling partial tag at the
-  // very END of the text: an open `<` + ≤9 tag chars is never prose.
-  s = s.replace(/<\s*mtool\b[^>]*$/i, "");       // full word, no `>` yet
-  s = s.replace(/<\/?[a-zA-Z]{0,9}$/, "");       // partial word (`<`, `<m`, `<mto`…)
+  // 2b) IN-FLIGHT tag/token prefix (live RCA: with the server dying mid-tag
+  // the artifact `<m` stayed on screen — tags AND special tokens stream
+  // char-by-char, so every intermediate prefix `<`/`<m`/`<mto`/`<|`/`<|im_e`
+  // predates the recognizable word and slips past rules 1-3 until it
+  // completes). Strip a dangling partial tag/token at the very END of the
+  // text: an open `<` + a short tag/token run is never prose. The tail stays
+  // in the raw buffer — when it completes, the full-token rules above strip
+  // it; the display just never paints the partial frame.
+  s = s.replace(/<\s*mtool\b[^>]*$/i, "");            // full word, no `>` yet
+  s = s.replace(/<\|[^|]{0,60}(?:\|>|[|>])?$/i, "");  // special token (`<|`, `<|im_e`, `<|tool_call>`…)
+  s = s.replace(/<\/?[a-zA-Z_]{0,9}$/, "");           // partial word (`<m`, `<tool_ca`…)
   // 3) leftover tags of any shape (incl. self-closing <mtool/>)
   s = s.replace(/<\s*\/?\s*mtool[^>]*>/gi, "");
   // 4) tool-result echoes with or without tags
@@ -3582,7 +3638,7 @@ function addAssistant(html, cleanText) {
     return lastAssistantEl;
   }
   const el = document.createElement("div");
-  el.className = "msg assistant";
+  el.className = "msg assistant tl-text";
   el.innerHTML = html;
   enhanceCodeBlocks(el);
   wrapFilePills(el);
@@ -3855,6 +3911,16 @@ function clearActivity() {
  *  dim line; the FULL text sits in a click-open .narr-body inside the same
  *  bubble (nothing truncated, nothing relocated). narrFull, when set, is
  *  remembered for the done-time in-place promotion to full prose. */
+/** A step announcement (→ / جاري… / Running… / Creating…) renders COMPACT
+ *  like every other narration line — shared by the live stream update and
+ *  the flushed-block update (duplicate-birth shield). */
+function isStepAnnouncementText(clean) {
+  return (
+    /^(?:→|جاري|سأ(?:بدأ|نفذ|نش)|Running|Creating|Writing|Fixing|Checking|Launching|Verifying|Planning|Testing|Stopping|Building|Adding|Updating|Removing)\b/i.test(clean) ||
+    clean.startsWith("→")
+  );
+}
+
 function styleAsNarration(el, raw, narrFull) {
   el.className = "msg narration tg-narr has-more";
   if (narrFull) el.dataset.narrFull = narrFull; else delete el.dataset.narrFull;
@@ -3911,6 +3977,10 @@ function flushAssistant(asNarration) {
       if (asNarration) {
         styleAsNarration(assistantBuf, raw, null);
         lastNarrBubble = { el: assistantBuf };
+        // DUPLICATE-BIRTH SHIELD (RCA 2026-11-12): remember WHO was flushed —
+        // the round-final assistant-round event must update this block in
+        // place, never birth a twin after the tool card.
+        lastFlushedNarr = { id: assistantStreamId, el: assistantBuf };
       } else {
         // final answer: full prose on the SAME element, same slot
         assistantBuf.innerHTML = mdRender(raw);

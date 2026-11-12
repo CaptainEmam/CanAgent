@@ -359,6 +359,13 @@ html, body, #app { direction: ltr; }
 
 /* ─── Messages ──────────────────────────────────────────────────────── */
 .msg { max-width: min(100%, 96ch); }
+/* TL text blocks (assistant prose) — anchored LEFT with the timeline column.
+   unicode-bidi:plaintext keeps the Arabic line order natural RTL; text-align
+   pins the BLOCK to the same left edge as thoughts/narration/tool rows
+   (user spec 12/11: Arabic prose used to drift to the far right edge). */
+.tl-text { unicode-bidi: plaintext; text-align: left; }
+/* an empty text block (placeholder/cursor-only) never paints a frame */
+.tl-text:empty { display: none; }
 .msg.user {
   align-self: flex-end; background: var(--msg-user); border: 1px solid var(--accent-line);
   border-end-end-radius: var(--r-sm); border-radius: var(--r-md);
