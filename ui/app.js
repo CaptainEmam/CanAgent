@@ -65,13 +65,14 @@ const I18N = {
     workspaceNone: "اختر مجلدًا للعمل…", needWorkspace: "أول حاجة اختار مجلد العمل اللي شغال فيه",
     fProvider: "مزود الخدمة",
     checking: "جارٍ الاتصال…", connected: "متصل", disconnected: "غير متصل",
-    workspace: "مجلد العمل", workspaceLabel: "مساحة العمل", chooseFolder: "تغيير مساحة العمل", undoBtn: "تراجع عن آخر دفعة", settings: "الإعدادات",
+    workspace: "مجلد العمل", workspaceLabel: "مساحة العمل", chooseFolder: "تغيير مساحة العمل", undoBtn: "تراجع", settings: "الإعدادات",
+    recheckTitle: "تحديث الاتصال",
     running: "يعمل الآن", stop: "إيقاف", send: "<svg viewBox='0 0 16 16' width='14' height='14' fill='none' stroke='currentColor' stroke-width='1.4' stroke-linecap='round' stroke-linejoin='round' style='display:block'><path d='M14.2 1.8L7.3 14l-2.5-5.5L1.8 6l12.4-4.2z'/><path d='M14.2 1.8L4.8 8.5'/></svg>",
     welcomeTitle: "جاهز ننفذ أول مهمة؟",
     welcomeSub: "اكتب مهمة برمجية وسأنفذها داخل مجلد العمل — قراءة، تعديل، تشغيل أوامر — خطوة بخطوة أمامك.",
     sugTour: "فهم بنية المشروع", sugTests: "اكتب اختبارات", sugRefactor: "حسّن كودًا", sugBug: "أصلح خطأً",
     needsApproval: "طلب إذن", approve: "✓ موافقة", deny: "✗ رفض",
-    workflows: "تشغيلات سير العمل", workflowsTitle: "مركز تشغيلات سير العمل",
+    workflows: "سير العمل", workflowsTitle: "مركز تشغيلات سير العمل",
     wfcenterTitle: "▦ تشغيلات الـworkflow", wfcEmpty: "لا توجد تشغيلات workflow بعد.", wfcStop: "إيقاف التشغيل",
     inputPlaceholder: "اكتب متابعة — هتدخل الطابور…",
     planPlaceholder: "وضع التخطيط — قراءة وتحليل فقط… (Enter للإرسال)",
@@ -163,13 +164,14 @@ const I18N = {
     workspaceNone: "Pick a workspace folder…", needWorkspace: "First, pick the workspace folder you're working in",
     fProvider: "API provider",
     checking: "Connecting…", connected: "Connected", disconnected: "Offline",
-    workspace: "Workspace", workspaceLabel: "Workspace", chooseFolder: "Change workspace", undoBtn: "Undo last batch", settings: "Settings",
+    workspace: "Workspace", workspaceLabel: "Workspace", chooseFolder: "Change workspace", undoBtn: "Undo", settings: "Settings",
+    recheckTitle: "Reconnect / refresh",
     running: "Running", stop: "Stop", send: "<svg viewBox='0 0 16 16' width='14' height='14' fill='none' stroke='currentColor' stroke-width='1.4' stroke-linecap='round' stroke-linejoin='round' style='display:block'><path d='M14.2 1.8L7.3 14l-2.5-5.5L1.8 6l12.4-4.2z'/><path d='M14.2 1.8L4.8 8.5'/></svg>",
     welcomeTitle: "Ready for your first task?",
     welcomeSub: "Describe a coding task and I'll execute it inside the workspace — read, edit, run commands — step by step, live.",
     sugTour: "Understand the codebase", sugTests: "Write tests", sugRefactor: "Refactor code", sugBug: "Fix a bug",
     needsApproval: "Approval requested", approve: "✓ Approve", deny: "✗ Deny",
-    workflows: "Workflow runs", workflowsTitle: "Workflow runs center",
+    workflows: "Workflows", workflowsTitle: "Workflow runs center",
     wfcenterTitle: "▦ Workflow runs", wfcEmpty: "No workflow runs yet.", wfcStop: "Stop run",
     inputPlaceholder: "Keep typing to queue follow-up changes",
     planPlaceholder: "Plan mode — read-only: explore, analyze, ask… (Enter to send)",
@@ -507,7 +509,9 @@ function bindUI() {
         addActivity("warn", "↩ undo: " + (j.error || "nothing to undo"));
       }
     } catch { addActivity("warn", "↩ undo failed — server unreachable"); }
+    void syncUndoState(); // re-arm/disable the button to match the repo state
   };
+  void syncUndoState(); // initial disabled-when-nothing-to-undo pass
   if ($("btn-lang")) $("btn-lang").onclick = () => { const nl = S.lang === "ar" ? "en" : "ar"; applyLang(nl); store.set("ca-lang", nl); void quickSave({ lang: nl }); };
   if ($("btn-theme")) $("btn-theme").onclick = () => { const nt = S.theme === "dark" ? "light" : "dark"; applyTheme(nt); store.set("ca-theme", nt); void quickSave({ theme: nt }); };
   $("btn-recheck").onclick = () => recheckConnection();
@@ -3153,6 +3157,8 @@ function setBusy(b) {
   btn.title = b ? "Stop" : "";
   document.body.classList.toggle("agent-busy", b);
   if (b) showSpinner(); else hideSpinner();
+  // a finished turn may have committed a new shadow-git batch → re-arm Undo
+  if (!b) void syncUndoState();
 }
 
 /* ─── render helpers ───────────────────────────────────────── */
@@ -4092,7 +4098,9 @@ async function refreshModels() {
     // connection display from the SAME data recheckConnection used to fetch
     if (S.models.length) {
       dot.className = "dot ok";
-      txt.textContent = I18N[S.lang].connected + ` — ${S.models.length}`;
+      // user spec 12/11: the footer shows the bare status — "Connected" —
+      // next to Settings; the model count lives in the composer pill
+      txt.textContent = I18N[S.lang].connected;
       showConnBanner(false);
     } else {
       dot.className = "dot bad";
@@ -4108,6 +4116,22 @@ async function refreshModels() {
 }
 
 async function recheckConnection() { await refreshModels(); }
+
+/* UNDO AVAILABILITY (user spec 12/11): the shadow-git keeps a baseline commit
+ * plus one commit per agent batch, so fewer than 2 snapshots = nothing to
+ * revert — the sidebar Undo button sits disabled until a batch lands. */
+async function syncUndoState() {
+  const btn = $("btn-undo");
+  if (!btn) return;
+  try {
+    const r = await baseFetch("/api/snapshots");
+    const j = await r.json().catch(() => ({}));
+    const n = Array.isArray(j.snapshots) ? j.snapshots.length : 0;
+    btn.disabled = n < 2;
+  } catch {
+    btn.disabled = true; // server unreachable → nothing reliable to undo
+  }
+}
 
 /* ─── sessions (fully automatic: auto-saved server-side after every turn,
       plus an early save 2s into the first turn — no manual save/delete UI;
@@ -4690,6 +4714,7 @@ async function chooseFolder() {
     S.activeSession = null;
     refreshSessions();
     void refreshFiles(); // new workspace → new file panel
+    void syncUndoState(); // new workspace → a fresh (baseline-only) repo
     addDim("📂 workspace: " + j.cwd);
   } else {
     addDim("⚠ " + (j.error || "invalid folder"));

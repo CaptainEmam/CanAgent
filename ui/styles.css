@@ -208,7 +208,7 @@ html, body, #app { direction: ltr; }
 .sidebar.collapsed .side-label,
 .sidebar.collapsed #model-select,
 .sidebar.collapsed .conn-row,
-.sidebar.collapsed .workspace-card,
+.sidebar.collapsed .side-bottom,
 .sidebar.collapsed .side-label-el { display: none; }
 .sidebar.collapsed #btn-new-chat { padding: 9px 0; }
 .sidebar.collapsed .brand { flex-direction: column; gap: 6px; }
@@ -222,7 +222,13 @@ html, body, #app { direction: ltr; }
 }
 .brand-sub { font-size: var(--fs-xs); color: var(--text-faint); }
 .logo { width: 32px; height: 32px; flex: none; display: grid; place-items: center; }
-.logo-img { width: 32px; height: 32px; border-radius: 7px; object-fit: cover; display: block; }
+/* dark-mode contrast (user spec): the logo art is dark-on-dark — a lighter
+ * ring + a gentle lift keep it readable over the sidebar */
+.logo-img {
+  width: 32px; height: 32px; border-radius: 7px; object-fit: cover; display: block;
+  border: 1px solid var(--border-strong);
+  box-shadow: 0 0 0 1px rgba(139, 124, 255, 0.22), 0 1px 4px rgba(0, 0, 0, 0.4);
+}
 
 .side-section { display: flex; flex-direction: column; gap: 6px; min-height: 0; }
 .side-section-grow { flex: 1; min-height: 0; }
@@ -284,11 +290,62 @@ html, body, #app { direction: ltr; }
 .dot.bad, .dot:not(.ok):not(.live) { background: var(--danger); box-shadow: 0 0 0 3px var(--danger-soft); }
 .conn-text { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
-.workspace-card {
-  background: var(--surface-2); border: 1px solid var(--border); border-radius: var(--r-md);
-  padding: 10px; display: flex; flex-direction: column; gap: 6px; margin-top: auto;
-  overflow: hidden;
+/* ─── SIDEBAR BOTTOM (user spec 12/11): a FLAT stack — the old white outer
+ * card and its nested row-borders are GONE. Groups separate on a hairline
+ * (border-top); 8px between items inside a group, 12px between groups. */
+.side-bottom { margin-top: auto; display: flex; flex-direction: column; gap: 12px; }
+.side-group { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.side-group + .side-group { border-top: 1px solid var(--border); padding-top: 12px; }
+
+/* workspace switcher row: folder icon + project name + ⌄ — the whole row is
+ * the button; clicking it opens the folder picker (no separate button) */
+.ws-switch {
+  display: flex; align-items: center; gap: 8px; width: 100%;
+  background: none; border: none; color: var(--text-dim);
+  padding: 6px 8px; border-radius: var(--r-md); cursor: pointer;
+  font-size: var(--fs-sm); min-width: 0;
+  transition: background var(--t-fast) var(--ease), color var(--t-fast) var(--ease);
 }
+.ws-switch:hover { background: var(--surface-3); color: var(--text); }
+.ws-switch .side-ico { flex: none; }
+.ws-switch .ws-label {
+  flex: none; font-size: var(--fs-sm); color: var(--text-dim); font-weight: 600;
+}
+/* the folder name sits NEXT TO the chevron (pushed right), and wears the
+ * same UI font as the "Workspace" label — not the mono font — so the row
+ * reads as one coherent line */
+.ws-switch .workspace-path {
+  flex: 0 1 auto; min-width: 0; margin-inline-start: auto;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  background: none; border: none; padding: 0; max-width: none;
+  color: var(--text); font-size: var(--fs-sm); font-weight: 600;
+  font-family: inherit; direction: ltr;
+}
+.ws-chev { flex: none; color: var(--text-faint); }
+
+/* Undo / Workflow runs — two small buttons side by side, equal columns,
+ * both contents aligned to the SAME start edge so the icons line up */
+.side-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.side-actions .btn { width: 100%; justify-content: flex-start; min-width: 0; padding-inline: 8px; }
+.side-actions .btn span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* footer: dot + "Connected" sit together (6px apart) on the LEFT edge; the
+ * status button stretches, so Settings lands on the RIGHT edge */
+.footer-status {
+  display: inline-flex; align-items: center; gap: 6px; flex: 1; min-width: 0;
+  background: none; border: none; color: var(--text-dim);
+  padding: 6px 8px; border-radius: var(--r-md); cursor: pointer;
+  font-size: var(--fs-sm);
+  transition: background var(--t-fast) var(--ease), color var(--t-fast) var(--ease);
+}
+.footer-status:hover { background: var(--surface-2); color: var(--text); }
+.footer-status .conn-text {
+  flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-size: var(--fs-xs); color: var(--text-faint);
+}
+.footer-status .dot { width: 8px; height: 8px; flex: none; }
+.sidebar-footer .btn { flex: none; }
+
 .workspace-path, .ws-path {
   font-size: 11px; font-family: var(--font-mono); color: var(--text-dim);
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
@@ -307,7 +364,7 @@ html, body, #app { direction: ltr; }
 .mode-btn.active { background: var(--accent-soft); border-color: var(--accent-line); color: var(--text); }
 .mode-btn.active[data-mode="plan"], .mode-btn[data-mode="plan"].active { border-color: rgba(251, 191, 36, 0.45); background: var(--warn-soft); }
 
-.sidebar-footer { display: flex; gap: 6px; padding-top: 8px; border-top: 1px solid var(--border); }
+.sidebar-footer { display: flex; flex-direction: row; align-items: center; gap: 6px; }
 .icon-btn {
   background: none; border: none; color: var(--text-dim); cursor: pointer;
   padding: 7px 9px; border-radius: var(--r-md); font-size: var(--fs-base); line-height: 1;
@@ -1613,75 +1670,12 @@ body.panel-resizing { cursor: col-resize; user-select: none; }
 .model-picker .mp-item.current { color: var(--accent-strong); font-weight: 700; }
 .model-picker .mp-empty { padding: 8px; color: var(--text-faint); font-size: var(--fs-sm); }
 
-/* ─── SERVER ROW (5.4 UX): connection status lives INSIDE the workspace
- * card as "Server" — green glowing lamp = connected, red lamp +
- * "disconnected" = not. The sidebar MODEL select was removed (the composer
- * pill's model picker is the single model surface now). */
-.server-row {
-  display: flex; align-items: center; justify-content: space-between;
-  gap: 8px; margin: 8px 0 10px; padding: 7px 10px;
-  background: transparent; border: 1px solid var(--border);
-  border-radius: var(--r-md);
-}
-.server-label { display: inline-flex; align-items: center; gap: 6px; font-size: var(--fs-sm); color: var(--text-dim); font-weight: 600; }
-.server-status { display: inline-flex; align-items: center; gap: 7px; }
-.server-status .conn-text { font-size: var(--fs-xs); color: var(--text-faint); max-width: 130px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-/* the lamp: a glowing LED — green when .ok, red when .bad */
-.server-lamp {
-  width: 14px; height: 14px; border-radius: 50%; flex: none;
-  display: inline-block; position: relative;
-}
-.server-lamp.ok {
-  background: #22c55e; box-shadow: 0 0 8px 2px rgba(34, 197, 94, 0.55), inset 0 0 3px rgba(255,255,255,0.6);
-}
-.server-lamp.ok::after {
-  content: "💡"; position: absolute; inset: 0; display: grid; place-items: center;
-  font-size: 9px; line-height: 1; filter: saturate(1.4) brightness(1.1);
-}
-.server-lamp.bad {
-  background: #ef4444; box-shadow: 0 0 6px 1px rgba(239, 68, 68, 0.4);
-  animation: lamppulse 1.2s ease-in-out infinite;
-}
-@keyframes lamppulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.45; } }
-
-/* ─── WORKSPACE PATH ROW (user spec): the "Workspace" label sits LEFT of
- * the folder name in ONE row — first-letter capital only, no uppercase
- * transform, no header above. */
-.ws-path-row {
-  display: flex; align-items: center; gap: 8px;
-  padding: 6px 8px; background: transparent;
-  border: 1px solid var(--border); border-radius: var(--r-md);
-  min-width: 0;
-}
-.ws-path-row .workspace-path {
-  flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-}
-.ws-label {
-  display: inline-flex; align-items: center; gap: 6px; flex: none;
-  font-size: var(--fs-sm); color: var(--text-dim); font-weight: 600;
-}
-
-/* CARD ALIGNMENT + THEME (user spec 07/11): every element inside the
- * workspace card aligns to the card's LEFT in both languages (the rows are
- * LTR-anchored; Arabic text inside spans still reads RTL naturally), and
- * all fills use theme variables so dark/light both hold. The ghost buttons
- * here align their icon+label to the start edge instead of centered. */
-.workspace-card { direction: ltr; text-align: start; }
-.workspace-card .btn { justify-content: flex-start; text-align: start; }
-/* the three actions wear the SAME light frame as the Server/Workspace rows
-   (user spec 07/11) — the ghost style used to hide their border entirely */
-.workspace-card .btn.btn-ghost {
-  background: transparent; border-color: var(--border); border-radius: var(--r-md);
-  padding: 8px 10px;
-}
-.workspace-card .btn.btn-ghost:hover { background: var(--surface-3); border-color: var(--border-strong); }
-/* the folder-name element drops its own white box + border — the ROW
- * carries the single light frame, and the card background shows through
- * (user spec: same color as the card, never white in light mode) */
-.workspace-card .workspace-path {
-  background: transparent; border: none; padding: 0;
-  color: var(--text); font-size: var(--fs-sm);
-}
+/* ─── SIDEBAR BOTTOM ALIGNMENT (user spec 07/11, kept for the flat stack):
+ * the bottom section is LTR-anchored in both languages (Arabic text inside
+ * spans still reads RTL naturally); the workspace row keeps the folder name
+ * on the LEFT edge. */
+.side-bottom { direction: ltr; text-align: start; }
+.side-bottom .sidebar-footer { direction: ltr; }
 
 /* ─── TOP TAGLINE (5.4 polish, GLASS CARD): replaces the model+path strip.
  * A frosted-glass pill in the SAME topbar position for both languages, with
