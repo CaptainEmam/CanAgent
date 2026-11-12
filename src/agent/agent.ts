@@ -1,5 +1,6 @@
 import { TOOLS, pyrunTool, errorHintFor } from "../tools";
 import { PluginHost } from "../plugins";
+import { skillTrust, skillContentHash, skillAutoLoadDecision } from "../plugins/skills";
 import { configPath, saveConfigPartial } from "../config";
 import { appendLearnings } from "../learnings";
 import { recordSnapshot, markVerdict } from "../snapledger";
@@ -208,7 +209,7 @@ export interface AgentUi {
   toolDone(name: string, args: Record<string, unknown>, truncated: boolean, meta?: object): void;
   toolError(name: string, message: string): void;
   warn(msg: string): void;
-  approveTool(kind: "bash" | "write" | "edit" | "browser" | "computer" | "workflow" | "mcp", call: ParsedToolCall): Promise<boolean>;
+  approveTool(kind: "bash" | "write" | "edit" | "browser" | "computer" | "workflow" | "mcp" | "skill", call: ParsedToolCall): Promise<boolean>;
   renderMarkdown(text: string): void;
   /** Optional: the FINAL CLEAN text of an assistant round (protocol noise
    *  stripped server-side). Streaming UIs use it to replace their accumulated
@@ -783,6 +784,8 @@ export class Agent {
    *  lazily at the first run() so the constructor stays sync. */
   private pluginHost: PluginHost;
   private pluginsLoaded = false;
+  /** F11: workspace skills DENIED this session — never re-asked, never injected. */
+  private deniedWorkspaceSkills = new Set<string>();
   /** Names registered by the LAST plugin load — reloadPlugins() removes
    *  exactly these (mcp__* tools and the native browser/computer tools). */
   private pluginToolNames = new Set<string>();
@@ -1571,17 +1574,53 @@ export class Agent {
     try {
       const matched = this.pluginHost.skills.matchForTask(userText);
       if (matched) {
-        const cap = (this.pluginHost as unknown as { skillCap?: number }).skillCap ?? 12_000;
-        const rendered = this.pluginHost.skills.render(matched.name, cap);
-        if (rendered) {
-          this.history.push({
-            role: "user",
-            content:
-              `[system harness notice: auto-loaded skill, NOT user text] The task matches the "${matched.name}" skill ` +
-              `(${matched.description}). Its full workflow follows — apply it for this task:\n\n${rendered.text}` +
-              (rendered.truncated ? "\n…(skill body capped)" : ""),
-          });
-          this.ui.warn(`📚 skill "${matched.name}" auto-loaded for this task`);
+        // F11: trust-level gate — workspace skills (model-writable project
+        // content) ask ONCE per (name+hash) before their body is injected;
+        // plugin/local skills are app-curated and flow as before. A denial
+        // holds for the session (no per-round nagging).
+        let decision: "inject" | "ask" | "skip" = "inject";
+        let fileHash = "";
+        if (skillTrust(matched) === "workspace") {
+          fileHash = skillContentHash(matched);
+          decision = skillAutoLoadDecision(matched, fileHash, this.cfg.plugins?.approvedSkills ?? [], this.deniedWorkspaceSkills);
+        }
+        if (decision === "ask") {
+          let ok = false;
+          try {
+            ok = await this.ui.approveTool("skill", {
+              name: `skill:${matched.name}`,
+              args: {
+                dir: matched.dir,
+                _safety_reason:
+                  `a WORKSPACE skill (model-writable project content) matched this task and wants to inject its instructions ` +
+                  `into the model's context (hash ${fileHash}). Approve once; editing the file asks again.`,
+              },
+            });
+          } catch { /* a failing gate denies */ }
+          if (ok) {
+            const approvedSkills = [...(this.cfg.plugins?.approvedSkills ?? []), { name: matched.name, hash: fileHash }];
+            this.cfg = { ...this.cfg, plugins: { ...this.cfg.plugins, approvedSkills } } as Config;
+            saveConfigPartial({ plugins: { ...this.cfg.plugins } } as Partial<Config>);
+            decision = "inject";
+          } else {
+            this.deniedWorkspaceSkills.add(fileHash);
+            decision = "skip";
+            this.ui.warn(`⚠ workspace skill "${matched.name}" denied — its instructions were NOT loaded`);
+          }
+        }
+        if (decision === "inject") {
+          const cap = (this.pluginHost as unknown as { skillCap?: number }).skillCap ?? 12_000;
+          const rendered = this.pluginHost.skills.render(matched.name, cap);
+          if (rendered) {
+            this.history.push({
+              role: "user",
+              content:
+                `[system harness notice: auto-loaded skill, NOT user text] The task matches the "${matched.name}" skill ` +
+                `(${matched.description}). Its full workflow follows — apply it for this task:\n\n${rendered.text}` +
+                (rendered.truncated ? "\n…(skill body capped)" : ""),
+            });
+            this.ui.warn(`📚 skill "${matched.name}" auto-loaded for this task`);
+          }
         }
       }
     } catch { /* skill matching is best-effort — never blocks the turn */ }
@@ -3076,7 +3115,7 @@ export class Agent {
       }
 
       const awaitApproval = (
-        kind: "bash" | "write" | "edit" | "browser" | "computer" | "workflow" | "mcp",
+        kind: "bash" | "write" | "edit" | "browser" | "computer" | "workflow" | "mcp" | "skill",
         c: ParsedToolCall,
       ): Promise<boolean> => {
         if (signal?.aborted) return Promise.resolve(false);

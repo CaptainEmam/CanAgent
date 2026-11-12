@@ -118,7 +118,7 @@ export class ServerUi implements AgentUi {
   /** Park until POST /api/approve arrives. ROADMAP 1.6: write/edit approvals
    *  carry a diff PREVIEW — the user sees what WILL change before deciding.
    *  browser/computer = native plugin mutating actions (summary card only). */
-  approveTool(kind: "bash" | "write" | "edit" | "browser" | "computer" | "workflow" | "mcp", call: ParsedToolCall): Promise<boolean> {
+  approveTool(kind: "bash" | "write" | "edit" | "browser" | "computer" | "workflow" | "mcp" | "skill", call: ParsedToolCall): Promise<boolean> {
     // If an earlier approval was still parked, settle it as denied so its
     // awaiting caller never hangs forever.
     if (this.pendingApproval) {

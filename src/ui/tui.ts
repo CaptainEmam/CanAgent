@@ -231,7 +231,7 @@ export class Tui implements AgentUi {
     this.resumeReadline();
   }
 
-  async approveTool(kind: keyof Permissions, call: ParsedToolCall): Promise<boolean> {
+  async approveTool(kind: "bash" | "write" | "edit" | "browser" | "computer" | "workflow" | "mcp" | "skill", call: ParsedToolCall): Promise<boolean> {
     this.pauseReadline();
     this.pendingApproval = {} as { resolve: (b: boolean) => void };
     const p = new Promise<boolean>((resolve) => {

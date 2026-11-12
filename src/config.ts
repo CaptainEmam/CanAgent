@@ -33,6 +33,10 @@ export interface PluginsConfig {
   /** F10: approved plugin-server identities (sha256[16] of command+args).
    *  A server whose identity is absent asks once through the approval UI. */
   approvedServers?: string[];
+  /** F11: approved WORKSPACE skills — pinned per (name + content hash), so
+   *  editing the file after approval re-asks. Plugin/local skills are
+   *  app-curated and auto-load without this. */
+  approvedSkills?: Array<{ name: string; hash: string }>;
   /** Cap (chars) for a skill body returned by the `skill` tool. */
   skillMaxChars?: number;
   /** Headless-first: the managed browser runs INVISIBLE and its ONLY UI is
