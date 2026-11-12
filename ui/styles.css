@@ -8,14 +8,17 @@
 /* ─── 1. Tokens ─────────────────────────────────────────────────────── */
 :root, [data-theme="dark"] {
   color-scheme: dark;
-  /* surfaces — VIDEO-SPEC pure black (OpenCode desktop look, 1/11) */
-  --bg: #000000;
-  --surface-1: #0b0b0d;
-  --surface-2: #141417;
-  --surface-3: #1c1c21;
-  /* lines */
-  --border: #202026;
-  --border-strong: #2c2c33;
+  /* surfaces — UX polish (12/11 user report): pure black #000 melted the
+     cards into the background and white-on-black strained the eye → a
+     dark-gray base (#0F0F14) with every surface one shade LIGHTER, keeping
+     the elevation ladder (bg < sidebar/cards < raised) intact */
+  --bg: #0f0f14;
+  --surface-1: #16161c;
+  --surface-2: #1d1d24;
+  --surface-3: #25252d;
+  /* lines — bumped with the surfaces so borders stay visible over them */
+  --border: #2b2b34;
+  --border-strong: #383842;
   /* text */
   --text: #e8eaf0;
   --text-dim: #9aa1ad;
@@ -33,9 +36,9 @@
   --danger-soft: rgba(248, 113, 113, 0.12);
   --warn: #fbbf24;
   --warn-soft: rgba(251, 191, 36, 0.12);
-  /* code + diffs */
-  --code-bg: #101014;
-  --msg-user: #191c26;
+  /* code + diffs — shifted with the surface ladder */
+  --code-bg: #18181f;
+  --msg-user: #21242f;
   --diff-add: rgba(74, 222, 128, 0.10);
   --diff-del: rgba(248, 113, 113, 0.10);
   --diff-add-word: rgba(74, 222, 128, 0.28);
@@ -64,9 +67,9 @@
   --bg-raise: var(--surface-3);
   --mono: var(--font-mono);
   --hover: rgba(255, 255, 255, 0.07);
-  --term-bg: #0d0d0d;
+  --term-bg: #14141a;
   --term-fg: #d4d4d4;
-  --letterbox: #0a0a0a;
+  --letterbox: #0c0c11;
 }
 
 [data-theme="light"] {
