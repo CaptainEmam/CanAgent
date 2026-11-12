@@ -14,6 +14,19 @@
 import fs from "node:fs";
 import fsp from "node:fs/promises";
 import path from "node:path";
+import { hmacHex, verifyHmacHex } from "./util/installkey";
+
+/* ── F13 (production hardening 2026-11-12): SESSION INTEGRITY ───────────
+ * A .sessions file is plaintext, auto-restored at boot, and re-injected
+ * VERBATIM into model history — any local process that could write it
+ * would fabricate prior assistant statements, fake tool results and a
+ * hijacked objective (the model itself is blocked from the dir; other
+ * local processes are not). Every persist() now signs the exact file
+ * bytes (HMAC, per-install key, sidecar `<file>.sig`); every load path
+ * gates: OK → normal; UNSIGNED (pre-F13 legacy) → loads but the transcript
+ * is marked unverified and no objective is seeded from it; TAMPERED →
+ * refused (boot tries the next file; the endpoint returns an error). */
+export type SessionVerdict = "ok" | "unsigned" | "tampered";
 
 export interface SessionInfo {
   name: string;
@@ -110,7 +123,8 @@ export class SessionStore {
   }
 
   /** Write/overwrite a session file. Overwrites version the previous copy
-   *  first (rolling window, min interval between versions). */
+   *  first (rolling window, min interval between versions). F13: the final
+   *  bytes are HMAC-signed into a sidecar `<file>.sig`. */
   async persist(name: string, msgs: unknown[]): Promise<void> {
     const target = this.file(name);
     if (fs.existsSync(target)) await this.versionSnapshot(name, target);
@@ -126,6 +140,41 @@ export class SessionStore {
       try { await fsp.unlink(target); } catch { /* absent — fine */ }
       await fsp.rename(tmp, target);
     }
+    this.signFile(target);
+  }
+
+  private sigFile(file: string): string {
+    return file + ".sig";
+  }
+
+  /** F13: sign the exact current bytes of a session file. */
+  private signFile(file: string): void {
+    try {
+      fs.writeFileSync(this.sigFile(file), hmacHex(fs.readFileSync(file, "utf8")), "utf8");
+    } catch { /* signing must never break the save */ }
+  }
+
+  /** F13: integrity verdict for a session file — ok / unsigned (legacy,
+   *  loads marked unverified) / tampered (refused everywhere). */
+  verify(name: string): SessionVerdict {
+    const target = this.file(name);
+    if (!fs.existsSync(target)) return "unsigned";
+    const sigPath = this.sigFile(target);
+    if (!fs.existsSync(sigPath)) return "unsigned";
+    try {
+      return verifyHmacHex(fs.readFileSync(target, "utf8"), fs.readFileSync(sigPath, "utf8").trim())
+        ? "ok"
+        : "tampered";
+    } catch {
+      return "tampered";
+    }
+  }
+
+  /** F13: read + integrity verdict in one step (the load paths' entry). */
+  async readVerified(name: string): Promise<{ rows: unknown[]; verdict: SessionVerdict } | null> {
+    const rows = await this.read(name);
+    if (rows === null) return null;
+    return { rows, verdict: this.verify(name) };
   }
 
   /** Copy the current file into the rolling history window. Skipped when a
@@ -151,13 +200,17 @@ export class SessionStore {
     } catch { /* versioning must never break the save */ }
   }
 
-  /** DELETE = TRASH (never unlink). Returns false when the file is absent. */
+  /** DELETE = TRASH (never unlink). Returns false when the file is absent.
+   *  F13: the sidecar signature is removed too — a restored trash item
+   *  degrades to the SAFE unsigned path (marked, objective-free) rather
+   *  than carrying a signature whose file it no longer matches. */
   async delete(name: string): Promise<boolean> {
     try {
       if (!fs.existsSync(this.file(name))) return false;
       await fsp.mkdir(this.trashDir(), { recursive: true });
       const stamp = new Date().toISOString().replace(/[:.]/g, "-");
       await fsp.rename(this.file(name), path.join(this.trashDir(), `${name}.${stamp}`));
+      try { fs.rmSync(this.sigFile(this.file(name)), { force: true }); } catch { /* best effort */ }
       await this.pruneTrash();
       return true;
     } catch {

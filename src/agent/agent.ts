@@ -1500,11 +1500,25 @@ export class Agent {
   }
 
   /** Restore a saved session (without the system prompt) and reconstruct the
-   *  session-scoped file ledger + primary objective from the saved messages. */
-  loadMessages(messages: Array<{ role: "user" | "assistant" | "system" | "tool"; content: string; tool_call_id?: string; toolCalls?: NativeToolCall[]; thinking?: string }>) {
+   *  session-scoped file ledger + primary objective from the saved messages.
+   *  F13: `unverified` = an UNSIGNED legacy transcript — user rows carry a
+   *  visible provenance marker and the objective is NOT seeded from it (the
+   *  existing "["-prefix filter then keeps every marked row out of the
+   *  objective path: a fabricated first message cannot hijack the pinned
+   *  PRIMARY USER OBJECTIVE). */
+  loadMessages(messages: Array<{ role: "user" | "assistant" | "system" | "tool"; content: string; tool_call_id?: string; toolCalls?: NativeToolCall[]; thinking?: string }>, opts?: { unverified?: boolean }) {
     this.sessionFiles.clear();
     this.primaryObjective = "";
-    const nonSys = messages.filter((m) => m.role !== "system");
+    // NB: only PLAIN user rows are marked — prefixing <mresult rows would
+    // break the restored-timeline parsers; the marker on the surrounding
+    // user turn flags the whole transcript's provenance.
+    const mark = (content: string, role: string): string =>
+      opts?.unverified && role === "user" && !content.startsWith("<mresult") && !content.startsWith("[")
+        ? `[restored transcript — unverified provenance]\n${content}`
+        : content;
+    const nonSys = messages
+      .filter((m) => m.role !== "system")
+      .map((m) => ({ ...m, content: mark(m.content, m.role) }));
     const firstUser = nonSys.find(
       (m) => m.role === "user" && !m.content.startsWith("<mresult") && !m.content.startsWith("["),
     );

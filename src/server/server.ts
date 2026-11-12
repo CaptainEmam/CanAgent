@@ -134,14 +134,23 @@ async function restoreLastSession(): Promise<boolean> {
     if (!files.length) return false;
     for (const f of files) {
       try {
+        // F13: integrity gate — TAMPERED records are refused (and trashed);
+        // UNSIGNED legacy records load MARKED (unverified, objective-free).
+        const verdict = sessionStore.verify(f);
+        if (verdict === "tampered") {
+          process.stdout.write(`CANAGENT_SESSION_REFUSED ${f} integrity-check-failed\n`);
+          await sessionStore.delete(f); // trash (never unlink) — evidence preserved
+          continue;
+        }
         const raw = JSON.parse(await fsp.readFile(path.join(sessionsDir(), f), "utf8")) as unknown[];
         const msgs = sessionRowsToMsgs(Array.isArray(raw) ? raw : []);
         // skip empty/bare-nudge leftovers — restoring those recreates the
         // context-less wandering loop (live 31/10 00:47)
         if (!msgs.some((m) => m.role === "user" && !m.content.startsWith("["))) continue;
-        agent.loadMessages(msgs);
+        agent.loadMessages(msgs, { unverified: verdict === "unsigned" });
         currentSessionFile = f;
         await restoreTaskState(f); // ROADMAP 1.1: the plan-tool state rides with its session
+        if (verdict === "unsigned") process.stdout.write(`CANAGENT_SESSION_UNSIGNED ${f} — legacy record, loaded unverified\n`);
         process.stdout.write(`CANAGENT_SESSION_RESTORED ${f} ${msgs.length}\n`);
         return true;
       } catch { /* corrupt file — try the next one */ }
@@ -1392,13 +1401,20 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
       const body = await readBody(req);
       const name = safeSessionName(String(body.name ?? ""));
       if (!name) return json(res, 400, { ok: false, error: "bad session name" });
-      const raw = await sessionStore.read(name);
-      if (!raw) return json(res, 404, { ok: false, error: "session not found" });
-      const msgs = sessionRowsToMsgs(raw);
-      agent.loadMessages(msgs);
+      // F13: integrity gate — tampered refused; unsigned legacy loads marked
+      const loaded = await sessionStore.readVerified(name);
+      if (!loaded) return json(res, 404, { ok: false, error: "session not found" });
+      if (loaded.verdict === "tampered") {
+        return json(res, 409, {
+          ok: false,
+          error: "session file failed the integrity check (signature mismatch) — it was modified outside CanAgent and is refused to protect the conversation context. Restore it from a trusted copy, or start a new session.",
+        });
+      }
+      const msgs = sessionRowsToMsgs(loaded.rows);
+      agent.loadMessages(msgs, { unverified: loaded.verdict === "unsigned" });
       currentSessionFile = name; // continuing this conversation keeps auto-saving into the same file
       await restoreTaskState(name); // ROADMAP 1.1: the plan-tool state rides with its session
-      return json(res, 200, { ok: true, messages: agent.visibleMessages() });
+      return json(res, 200, { ok: true, messages: agent.visibleMessages(), unverified: loaded.verdict === "unsigned" });
     }
 
     // ROADMAP 0.6 — TRASH: deleting a session moves it to .sessions/.trash
