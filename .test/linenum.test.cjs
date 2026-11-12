@@ -264,6 +264,22 @@ const ctx = { cwd, approve: async () => true, status: () => {} };
   }, ctx);
   assert(braceEd.output.includes("whitespace auto-corrected"), "indent d) brace language auto-apply unchanged (verbatim)");
 
+  // (l) EOL COHERENCE — the replacement lands in the file's dominant ending
+  const bytes = (p) => fs.readFileSync(path.join(cwd, p), "utf8");
+  // CRLF file, explicit \r\n oldString, \n newString → all CRLF (probe 4b bug)
+  await writeTool.run({ path: "eol_crlf.txt", content: "alpha\r\nbeta\r\ngamma\r\n" }, ctx);
+  await editTool.run({ path: "eol_crlf.txt", oldString: "beta\r\ngamma", newString: "X\nY\ngamma" }, ctx);
+  assert(!/[^\r]\n/.test(bytes("eol_crlf.txt")), "eol a) CRLF file + explicit \\r\\n oldString + \\n newString → all CRLF");
+  // LF file, newString carrying \r\n → normalized to LF
+  await writeTool.run({ path: "eol_lf.txt", content: "alpha\nbeta\ngamma\n" }, ctx);
+  await editTool.run({ path: "eol_lf.txt", oldString: "beta", newString: "B1\r\nB2" }, ctx);
+  assert(!bytes("eol_lf.txt").includes("\r"), "eol b) LF file + \\r\\n newString → all LF");
+  // MIXED file → newString verbatim, untouched lines keep their own endings
+  await writeTool.run({ path: "eol_mixed.txt", content: "a\r\nb\nc\r\n" }, ctx);
+  await editTool.run({ path: "eol_mixed.txt", oldString: "b", newString: "X\nY" }, ctx);
+  assert(bytes("eol_mixed.txt") === "a\r\nX\nY\nc\r\n",
+    "eol c) mixed file: untouched lines byte-exact, newString inserted verbatim");
+
   console.log(fail === 0 ? `\nLINE-NUM TESTS: ${pass} PASS / 0 FAIL` : `\nLINE-NUM TESTS: ${pass} PASS / ${fail} FAIL`);
   process.exit(fail ? 1 : 0);
 })().catch((e) => { console.error("HARNESS ERROR:", e.message); process.exit(1); });

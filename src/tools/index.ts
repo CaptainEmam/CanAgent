@@ -725,6 +725,17 @@ async function editImpl(abs: string, p: string, oldStr: string, newStr: string, 
   if (!content.includes(oldStr) && oldStr.endsWith("\n") && content.endsWith(oldStr.slice(0, -1))) {
     oldStr = oldStr.slice(0, -1);
   }
+  // EOL COHERENCE (2026-11-13 probe 4b): the replacement lands in the file's
+  // DOMINANT line ending — even when oldString arrived with explicit \r\n and
+  // matched verbatim (that path used to inject bare \n into a CRLF file). A
+  // MIXED file is left untouched: newString goes in verbatim and every line
+  // outside the edit keeps its own ending.
+  {
+    const crlfCount = (content.match(/\r\n/g) || []).length;
+    const lfCount = (content.match(/(^|[^\r])\n/g) || []).length;
+    if (crlfCount > 0 && lfCount === 0 && newStr.includes("\n")) newStr = newStr.replace(/\r?\n/g, "\r\n");
+    else if (lfCount > 0 && crlfCount === 0 && newStr.includes("\r\n")) newStr = newStr.replace(/\r\n/g, "\n");
+  }
   let count = 0;
   let idx = 0;
   while (true) {
