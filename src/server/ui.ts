@@ -7,10 +7,13 @@ import { getCwd } from "../runtime";
 
 export type ServerEvent =
   | { type: "start" }
-  | { type: "assistant-delta"; text: string }
-  | { type: "assistant-round"; text: string; thinking?: string }
-  | { type: "round-start" }
-  | { type: "thinking-delta"; text: string }
+  /** TL: every stream/round carries a stable server id — the UI keys its
+   *  timeline blocks by it, so a block is created once and updated in
+   *  place, never re-created or moved. */
+  | { type: "assistant-delta"; text: string; id?: string }
+  | { type: "assistant-round"; text: string; thinking?: string; id?: string }
+  | { type: "round-start"; id?: string }
+  | { type: "thinking-delta"; text: string; id?: string }
   | { type: "assistant-message"; text: string }
   | { type: "tool-start"; name: string; args: Record<string, unknown>; id: string }
   | { type: "tool-status"; id: string; msg: string }
@@ -38,6 +41,10 @@ type Emitter = (ev: ServerEvent) => void;
  */
 export class ServerUi implements AgentUi {
   private toolCounter = 0;
+  private roundCounter = 0;
+  private streamCounter = 0;
+  private roundId = "";  // id of the round in progress (thought blocks)
+  private streamId = ""; // id of the assistant text stream in progress (text blocks)
   private pendingApproval: { id: string; resolve: (ok: boolean) => void } | null = null;
 
   private activeToolIds = new Map<string, { name: string; args: Record<string, unknown> }>();
@@ -63,9 +70,13 @@ export class ServerUi implements AgentUi {
 
   assistantStreamStart() {
     let closed = false;
+    // TL: one stable id per text stream (one per round). Captured locally so
+    // a late onDelta can never be stamped with a newer stream's id.
+    this.streamId = `s${++this.streamCounter}`;
+    const streamId = this.streamId;
     return {
       onDelta: (d: string) => {
-        if (!closed) this.emit({ type: "assistant-delta", text: d });
+        if (!closed) this.emit({ type: "assistant-delta", text: d, id: streamId });
       },
       end: () => {
         closed = true;
@@ -202,18 +213,25 @@ export class ServerUi implements AgentUi {
    *  tel leaks / channel words never stay on screen. thinking = the harmony
    *  reasoning channel (capped) for the collapsible 🧠 Thought block. */
   assistantRound(text: string, thinking?: string) {
-    this.emit({ type: "assistant-round", text, ...(thinking ? { thinking } : {}) });
+    // id = THIS round's text stream — the UI maps the clean round text onto
+    // that stream's last text block (in-place update, append-only timeline)
+    this.emit({
+      type: "assistant-round", text,
+      ...(thinking ? { thinking } : {}),
+      ...(this.streamId ? { id: this.streamId } : {}),
+    });
   }
 
   /** A new agent-loop iteration is calling the model — the UI arms its live
    *  🧠 Thinking timer for the round's latency. */
   roundStart() {
-    this.emit({ type: "round-start" });
+    this.roundId = `r${++this.roundCounter}`;
+    this.emit({ type: "round-start", id: this.roundId });
   }
 
   /** Live reasoning delta from a streaming native round — the 🧠 thought
    *  card shows the model's analysis as it is produced (anti-silence). */
   thinkingDelta(text: string) {
-    this.emit({ type: "thinking-delta", text });
+    this.emit({ type: "thinking-delta", text, ...(this.roundId ? { id: this.roundId } : {}) });
   }
 }

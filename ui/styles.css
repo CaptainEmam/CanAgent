@@ -705,6 +705,12 @@ html, body, #app { direction: ltr; }
   font-size: var(--fs-xs); color: var(--text-faint); border: 1px solid var(--border);
   border-radius: var(--r-pill); padding: 0 8px;
 }
+/* UX 2.2 — the Working indicator lives OUTSIDE the timeline (#working-bar
+   sits between #chat and the approval banner in normal flow): a slim fixed
+   footer row that never re-parents and never covers the floating approval
+   card (which anchors at bottom:110px, well above this bar). */
+.working-bar { flex: none; padding: 0 max(24px, calc(50% - 595px)); }
+.working-bar.hidden { display: none; }
 /* UX 2.1 — live status row (Z.ai "Working 2m 13s") */
 .live-spinner {
   display: inline-flex; align-items: center; gap: 8px; align-self: stretch;

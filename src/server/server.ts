@@ -1196,11 +1196,20 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
       // liveEmit→emit, and the handler's own warn/steer/fatal/done/usage calls
       // use the same local `emit`. Telemetry records before the wire write.
       const rawEmit = sseEmit(res);
+      // TL: every wire event carries a per-turn `seq` — the UI logs "[tl]
+      // type seq id" for each one, so a wrong timeline order is immediately
+      // attributable (server emit order vs client render). The wire order is
+      // already guaranteed (synchronous writes, single thread); seq is the
+      // proof, not a re-orderer.
+      let evSeq = 0;
       const emit = (ev: unknown) => {
+        const stamped = ev && typeof ev === "object"
+          ? { ...(ev as Record<string, unknown>), seq: ++evSeq }
+          : ev;
         if (turnRecorder) {
-          try { turnRecorder.record(ev as Record<string, unknown>); } catch { /* never break the stream */ }
+          try { turnRecorder.record(stamped as Record<string, unknown>); } catch { /* never break the stream */ }
         }
-        rawEmit(ev);
+        rawEmit(stamped);
       };
       liveEmit = emit;
       // SSE heartbeat — SSE comment lines keep every socket/proxy between the

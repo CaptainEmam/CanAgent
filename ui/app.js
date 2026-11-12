@@ -263,14 +263,48 @@ const S = {
 const $ = (id) => document.getElementById(id);
 const chat = $("chat");
 let assistantBuf = null;   // streaming assistant <div>
-let lastFlushedNarration = null; // A0-fix: the narration bubble flushed at tool-start this round
-// R-A/R-B (live RCA 11/11, markdown-editor video): pre-tool narration renders
-// as ONE compact line — multi-paragraph plans collapse behind a click-open
-// body INSIDE the bubble, and near-identical consecutive narrations merge
-// with a ×N bump. The full-prose form is reserved for the FINAL answer.
-let lastNarrBubble = null; // { el, sig, count }
-let roundHadTools = false; // did the current round execute any tool? (gates prose promotion)
-let toolCounter = 0;
+// R-A (live RCA 11/11, markdown-editor video): pre-tool narration renders
+// as ONE compact line — the full round text collapses behind a click-open
+// body INSIDE the bubble. Full prose is reserved for the FINAL answer.
+let lastNarrBubble = null; // { el } — compact line eligible for done-time promotion
+
+/* ─── TL — one append-only timeline state (the "reducer" store) ────────
+ * Every displayed timeline item = { id, kind, el }, kind ∈ thought/text/tool.
+ * LAWS (user spec):
+ *   1. APPEND-ONLY — each item is appended ONCE at the flow end; nothing
+ *      ever moves, nothing is ever removed and re-added after display.
+ *   2. IN-PLACE UPDATES ONLY — by stable id (TL.els), never by position.
+ *   3. IDENTITY = SERVER ID, not index (the React `key` rule, DOM edition). */
+const TL = { items: [], els: new Map() };
+let TL_DEBUG = true; // "[tl] type seq id" per event — flip off once order is confirmed
+let tlTextSeq = 0;   // disambiguates text blocks opened within the same stream
+
+function tlLast() { return TL.items[TL.items.length - 1] || null; }
+function tlRegister(kind, id, el) {
+  TL.items.push({ id, kind, el });
+  if (id) TL.els.set(id, el);
+  return el;
+}
+function tlReset() {
+  TL.items.length = 0;
+  TL.els.clear();
+  assistantBuf = null;
+  lastNarrBubble = null;
+}
+/** THE placement rule — the whole ordering fix in one function.
+ *  The open work group is reusable ONLY while it is literally the last
+ *  cluster in #chat. Any content appended after it (a text bubble, a dim
+ *  line) SEALS it: closeWorkGroup() first, and the next item lands BELOW.
+ *  This kills both out-of-order paths: a new thought card slipping back
+ *  into an old group ABOVE already-shown text, and chips stacking above
+ *  narration. */
+function tlHost(kind) {
+  if (kind === "text") { closeWorkGroup(); return chat; }
+  const groupIsLast = toolGroup && document.body.contains(toolGroup) && chat.lastElementChild === toolGroup;
+  if (groupIsLast) return toolGroup.querySelector(".tg-body");
+  closeWorkGroup();
+  return ensureToolGroup().querySelector(".tg-body");
+}
 
 /* Activity persistence constants + merge-chain state live HERE (top scope):
    init() runs early (clearActivity/restoreActivity touch lastActEl) — any
@@ -418,7 +452,7 @@ function bindUI() {
       for (let i = 0; i < 40 && S.busy; i++) await new Promise((r) => setTimeout(r, 250));
     }
     await baseFetch("/api/new", { method: "POST" });
-    chat.innerHTML = ""; S.activeSession = null; showWelcome(); refreshSessions();
+    chat.innerHTML = ""; tlReset(); S.activeSession = null; showWelcome(); refreshSessions();
   };
   $("btn-settings").onclick = openSettings;
   $("btn-close-settings").onclick = closeSettings;
@@ -1011,15 +1045,17 @@ async function runChat(message, attachments) {
   }
 }
 
-function ensureAssistantStream() {
+function ensureAssistantStream(streamId) {
     if (!assistantBuf) {
       assistantBuf = document.createElement("div");
       assistantBuf.className = "msg assistant";
       assistantBuf.innerHTML = "<span class='cursor'></span>";
-      // UX 2.0: the streaming text stays at ROOT; the work group holds
-      // tools/thinking. Narration is moved INTO the group at flush time.
       collapsePastWork(); // agent moved on → close code views
-      chat.appendChild(assistantBuf);
+      // TL placement: a text bubble always opens at the flow end and SEALS
+      // the work group above it — later tools/thoughts open BELOW this text,
+      // never back inside the group content has grown past.
+      tlHost("text").appendChild(assistantBuf);
+      tlRegister("text", streamId ? `${streamId}#${++tlTextSeq}` : null, assistantBuf);
       scrollBottom();
     }
     return assistantBuf;
@@ -1339,25 +1375,12 @@ const VERB = { write: "Write", edit: "Edit", read: "Read", grep: "Grep", glob: "
 
 function addToolChip(id, name, args) {
   collapsePastWork(); // previous step's code view closes as the next one starts
-  const g = ensureToolGroup();
-  const body = g.querySelector(".tg-body");
-
-  // OPTION A (2026-11-10 user report: the narration lines read as detached —
-  // tool cards stacked in a group UP TOP while the "جاري…" line streamed at
-  // the very bottom). The narration flushAssistant(true) just froze moves
-  // INTO this group, directly above the row it announces → every round reads
-  // Thought → جاري… → [Write/Terminal] as ONE sequential unit, top→bottom.
-  // Chronology is safe: flushAssistant(true) already closed the previous
-  // group, so this fresh group opened right AFTER the bubble — moving the
-  // bubble in as its first content keeps the visual order identical.
-  // LIVE 10/11 (calculator retest RCA): this merge consumed lastFlushedNarration
-  // at the NEXT tool's start and moved it into the NEW group — a ONE-STEP
-  // displacement (the '→ Planning…' line landed next to round 2's tools, not
-  // its own). Since every round now opens its own group (closeWorkGroup at
-  // flush), the narration bubble already sits at ROOT in the exact right
-  // chronological slot — directly above the group holding the tools it
-  // announces. Moving it again only broke that order. The bubble keeps its
-  // compact tg-narr look from flushAssistant(true) and stays put.
+  // TL placement (supersedes the OPTION A narration-merge of 2026-11-10):
+  // the chip joins the open group ONLY while that group is still the LAST
+  // cluster in #chat; after any text/dim line the group is sealed and a
+  // fresh one opens BELOW — chronology without ever re-parenting a row.
+  const body = tlHost("tool");
+  const g = body.closest(".tool-group");
 
   const row = document.createElement("div");
   row.dataset.label = VERB[name] || name;
@@ -1425,6 +1448,7 @@ function addToolChip(id, name, args) {
   }
   body.appendChild(row);
   toolChips.set(id, row);
+  tlRegister("tool", id, row);
   updateGroupCounts(g);
   scrollBottom();
 }
@@ -2237,17 +2261,19 @@ function thinkRingSvg() {
   return `<span class="think-ring"></span>`;
 }
 
-function startThinking() {
+function startThinking(thoughtId) {
   if (!S.busy) return;
-  // reuse path: the frozen thinking card is still the LAST content element
-  // (only the flow spinner may sit after it) → back-to-back thinking rounds
-  // merge into this same line instead of stacking new ones
-  const grpBody = toolGroup && document.body.contains(toolGroup) ? toolGroup.querySelector(".tg-body") : null;
-  const lastInGroup = grpBody ? grpBody.lastElementChild : null;
-  const last = chat.lastElementChild;
-  const prevIsMine = lastInGroup === lastThinkCard || last === lastThinkCard ||
-    (last === spinnerEl && last && last.previousElementSibling === lastThinkCard);
-  if (prevIsMine && lastThinkCard && document.body.contains(lastThinkCard) && lastThinkCard.querySelector(".th-body")) {
+  // TL reuse path: ONLY when the frozen thinking card is literally the LAST
+  // displayed item (nothing was shown between the rounds) — true
+  // back-to-back rounds merge into the same line and the total accumulates.
+  // Anything else (text, tools, dims after the card) → a NEW card opens at
+  // the flow end; the old card is never re-opened (that re-opening was the
+  // "thought jumps above the text" bug).
+  const last = tlLast();
+  if (
+    lastThinkCard && document.body.contains(lastThinkCard) &&
+    last && last.kind === "thought" && last.el === lastThinkCard
+  ) {
     thinkEl = lastThinkCard;
     thinkTotal = Number(thinkEl.dataset.total || 0);
     if (thinkClickFn) { thinkEl.removeEventListener("click", thinkClickFn); thinkClickFn = null; }
@@ -2262,7 +2288,6 @@ function startThinking() {
     }
     thinkStart = Date.now();
     armThinkInterval();
-    bumpSpinner();
     scrollBottom();
     return;
   }
@@ -2276,11 +2301,12 @@ function startThinking() {
     `<span class="think-label">${esc(I18N[S.lang].thinking)}</span>` +
     `<span class="think-time mono">0s</span>` +
     `<div class="th-body hidden"></div>`;
-  // UX 2.0: thinking is part of the work timeline → live inside the group
-  ensureToolGroup().querySelector(".tg-body").appendChild(el);
+  // TL placement: the thought block starts HERE, in its place — the end of
+  // the flow — and stays there for its whole life (timer ticks in place).
+  tlHost("thought").appendChild(el);
+  tlRegister("thought", thoughtId || null, el);
   thinkEl = el;
   lastThinkCard = el;
-  bumpSpinner();
   scrollBottom();
   armThinkInterval();
 }
@@ -2366,18 +2392,23 @@ function stopThinking(thinkingText) {
   thinkEl = null;
 }
 
-/* ── working spinner: stays at the very bottom of the flow while busy ── */
+/* ── working spinner: a FIXED footer row OUTSIDE the timeline ──────────
+ * TL law: the indicator is not a timeline item — it lives in #working-bar
+ * (between #chat and the approval banner), is never re-parented, and never
+ * participates in the message order. */
 let spinnerEl = null;
 function showSpinner() {
-  if (spinnerEl && document.body.contains(spinnerEl)) return;
-  spinnerEl = document.createElement("div");
-  spinnerEl.className = "live-spinner";
-  // UX 2.1 — Z.ai-style live status row: grid icon + Working + mm:ss counter
-  spinnerEl.innerHTML =
-    `<span class="ls-ico"><svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="2" y="2" width="5" height="5" rx="1"/><rect x="9" y="2" width="5" height="5" rx="1"/><rect x="2" y="9" width="5" height="5" rx="1"/><rect x="9" y="9" width="5" height="5" rx="1"/></svg></span>` +
-    `<span class="ls-label">Working</span><span class="ls-time mono">0m 0s</span>`;
-  chat.appendChild(spinnerEl);
-  if (!window.__workTimer) {
+  const bar = $("working-bar");
+  if (!bar) return;
+  bar.classList.remove("hidden");
+  if (!spinnerEl) {
+    spinnerEl = document.createElement("div");
+    spinnerEl.className = "live-spinner";
+    // UX 2.1 — Z.ai-style live status row: grid icon + Working + mm:ss counter
+    spinnerEl.innerHTML =
+      `<span class="ls-ico"><svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="2" y="2" width="5" height="5" rx="1"/><rect x="9" y="2" width="5" height="5" rx="1"/><rect x="2" y="9" width="5" height="5" rx="1"/><rect x="9" y="9" width="5" height="5" rx="1"/></svg></span>` +
+      `<span class="ls-label">Working</span><span class="ls-time mono">0m 0s</span>`;
+    bar.appendChild(spinnerEl);
     window.__workStart = Date.now();
     window.__workTimer = setInterval(() => {
       const el = document.querySelector(".live-spinner .ls-time");
@@ -2388,15 +2419,13 @@ function showSpinner() {
       el.textContent = Math.floor(s / 60) + "m " + (s % 60) + "." + Math.floor((ms % 1000) / 100) + "s";
     }, 100);
   }
-  scrollBottom();
 }
 function hideSpinner() {
-  if (spinnerEl && document.body.contains(spinnerEl)) spinnerEl.remove();
+  if (spinnerEl && spinnerEl.parentNode) spinnerEl.remove();
   spinnerEl = null;
-}
-/** keep the spinner pinned at the end of the live flow */
-function bumpSpinner() {
-  if (spinnerEl && document.body.contains(spinnerEl)) chat.appendChild(spinnerEl);
+  if (window.__workTimer) { clearInterval(window.__workTimer); window.__workTimer = null; }
+  const bar = $("working-bar");
+  if (bar) bar.classList.add("hidden");
 }
 
 const toolMeta = new Map(); // tool id → {name, args} (checklist + grouped cards)
@@ -2654,15 +2683,19 @@ function handleWorkflowEvent(ev) {
 }
 
 function handleEvent(ev) {
+  // TL debug line — the order proof: compare this log against the rendered
+  // DOM order. seq/id come from the server; a mismatch here means the wire
+  // order itself is broken (server), a match with wrong DOM means render.
+  if (TL_DEBUG) console.log("[tl]", ev.type, ev.seq ?? "-", ev.id ?? "");
   switch (ev.type) {
     case "round-start": {
-      startThinking();
+      startThinking(ev.id); // a NEW thought block, in its place (TL placement)
       break;
     }
     case "thinking-delta": {
       // LIVE thought streaming: the reasoning text flows into the open
       // 🧠 card as the model produces it — no more silent minutes
-      if (!thinkEl) startThinking();
+      if (!thinkEl) startThinking(ev.id);
       if (thinkEl) {
         const body = thinkEl.querySelector(".th-body");
         if (body) {
@@ -2696,14 +2729,22 @@ function handleEvent(ev) {
     }
     case "assistant-delta": {
       if (thinkEl) stopThinking(); // first narration token = thinking over
-      const el = ensureAssistantStream();
-      el.dataset.raw = (el.dataset.raw || "") + ev.text;
-      const raw = sanitizeAssistant(el.dataset.raw);
+      // TL: continue the OPEN text block only — after a tool/thought (or a
+      // fresh stream) the next delta opens a NEW block at the flow end;
+      // displayed text is never re-opened, never relocated.
+      const last = tlLast();
+      if (!assistantBuf || !last || last.el !== assistantBuf) {
+        assistantBuf = null;
+        ensureAssistantStream(ev.id);
+      }
+      assistantBuf.dataset.raw = (assistantBuf.dataset.raw || "") + ev.text;
+      const raw = sanitizeAssistant(assistantBuf.dataset.raw);
+      if (raw.trim()) assistantBuf.dataset.everRendered = "1";
       // live re-render, throttled (~6-7 fps) to keep long answers smooth
       const now = performance.now();
       if (!window.__lastMdRender || now - window.__lastMdRender > 150) {
         window.__lastMdRender = now;
-        el.innerHTML = mdRender(raw) + "<span class='cursor'></span>";
+        assistantBuf.innerHTML = mdRender(raw) + "<span class='cursor'></span>";
         scrollBottom();
       }
       break;
@@ -2711,7 +2752,6 @@ function handleEvent(ev) {
     case "tool-start": {
       if (thinkEl) stopThinking(); // a tool fired = thinking over
       flushAssistant(true); // streamed text so far = progress narration
-      roundHadTools = true; // R-A: this round has tool cards → narration stays compact
       toolMeta.set(ev.id, { name: ev.name, args: ev.args || {} });
       addToolChip(ev.id, ev.name, ev.args || {});
       // live activity trail: every executed step lands in the panel (the
@@ -2827,95 +2867,27 @@ function handleEvent(ev) {
     }
     case "assistant-round": {
       // thinking over for this round — freeze the counter, attach the
-      // reasoning body behind the chevron
+      // reasoning body behind the chevron (in place, same card, same slot)
       stopThinking(ev.thinking);
-      // A0-fix — if this round's pre-tool narration was already flushed to
-      // ROOT and the clean round text EXTENDS it, merge: the flushed bubble
-      // becomes the full round text and the trailing duplicate is dropped
-      {
-        const flushed = lastFlushedNarration;
-        lastFlushedNarration = null;
-        // OPTION A guard — a narration already glued inside its tool group
-        // (tgNarr) must NOT be un-stuck here: rewriting it as a full
-        // "msg assistant" bubble INSIDE that group would wedge round prose
-        // between tool rows. (Normally addToolChip consumes it first.)
-        const mergedClean = flushed && !(flushed.el && flushed.el.dataset.tgNarr);
-        const cleanFull = sanitizeAssistant(ev.text || "").trim();
-        // R-A (live RCA 11/11 video): a round WITH tool cards keeps its
-        // narration as a compact one-line bubble — the clean round text that
-        // extends it parks behind the line's toggle, never as a full prose
-        // bubble flooding the feed below the timeline (the English-session
-        // disorder was exactly this promotion + the model restating its plan).
-        if (
-          mergedClean && flushed.el && document.body.contains(flushed.el) &&
-          assistantBuf && cleanFull && roundHadTools
-        ) {
-          const pre = flushed.text.trim();
-          if (pre && cleanFull !== pre && cleanFull.startsWith(pre.slice(0, Math.min(60, pre.length)))) {
-            flushed.el.className = "msg narration tg-narr has-more";
-            const oneLine = cleanFull.replace(/\s+/g, " ").trim();
-            const head = oneLine.length > 140 ? oneLine.slice(0, 137) + "…" : oneLine;
-            let body = flushed.el.querySelector(".narr-body");
-            if (!body) {
-              body = document.createElement("div");
-              body.className = "narr-body";
-              flushed.el.appendChild(body);
-              flushed.el.addEventListener("click", () => { flushed.el.classList.toggle("open"); body.classList.toggle("hidden"); });
-            }
-            flushed.el.innerHTML = esc(head);
-            flushed.el.innerHTML = esc(head);
-            body.innerHTML = mdRender(cleanFull);
-            wrapFilePills(body);
-            body.classList.add("hidden");
-            flushed.el.append(body);
-            assistantBuf.remove();
-            assistantBuf = null;
-            lastNarrBubble = { el: flushed.el, sig: oneLine.slice(0, 160), count: 1 };
-            break;
-          }
-        }
-        roundHadTools = false; // R-A: round closed — the next one re-arms on its own tool-start
-      }
       // the agent's CLEAN round text (protocol noise stripped server-side) —
-      // replace the accumulated raw deltas so tel leaks never stay on screen
+      // an IN-PLACE update of this round's last text block. TL law: nothing
+      // moves, nothing is removed — the old A0 merge and dedup deletions
+      // are gone; every already-displayed element stays exactly where it is.
       if (assistantBuf) {
         const clean = sanitizeAssistant(ev.text || "").trim();
         assistantBuf.dataset.raw = ev.text || "";
         if (clean) {
-          // R-A COMPLETION (live RCA 11/11, 3js session): a tool-LESS round
-          // (generation-cap cut, malformed retry before any tool) bypassed the
-          // roundHadTools gate and rendered as a full "msg assistant" prose
-          // bubble — no tg-narr, no left alignment → the RTL detachment
-          // reappeared for exactly those recovered rounds. A step
+          assistantBuf.dataset.everRendered = "1";
+          // R-A COMPLETION (live RCA 11/11, 3js session): a step
           // announcement (→ / جاري… / Running… / Creating…) renders COMPACT
-          // like every other narration line, joins the R-B dedup chain, and
-          // is re-expanded to full prose at "done" if the turn ends on it.
+          // like every other narration line and is re-expanded to full
+          // prose at "done" if the turn ends on it — same element, same slot.
           const isStepAnnouncement =
             /^(?:→|جاري|سأ(?:بدأ|نفذ|نش)|Running|Creating|Writing|Fixing|Checking|Launching|Verifying|Planning|Testing|Stopping|Building|Adding|Updating|Removing)\b/i.test(clean) ||
             clean.startsWith("→");
           if (isStepAnnouncement) {
-            assistantBuf.className = "msg narration tg-narr has-more";
-            assistantBuf.dataset.narrFull = clean;
-            const oneLine = clean.replace(/\s+/g, " ").trim();
-            const head = oneLine.length > 140 ? oneLine.slice(0, 137) + "…" : oneLine;
-            const rest = oneLine.length > 140 ? clean : "";
-            let body = assistantBuf.querySelector(".narr-body");
-            if (!body) {
-              body = document.createElement("div");
-              body.className = "narr-body hidden";
-              body.addEventListener("click", (e) => e.stopPropagation());
-              assistantBuf.appendChild(body);
-              assistantBuf.addEventListener("click", () => {
-                assistantBuf.classList.toggle("open");
-                body.classList.toggle("hidden");
-              });
-            }
-            assistantBuf.innerHTML = esc(head);
-            if (rest) body.innerHTML = mdRender(rest);
-            assistantBuf.append(body);
-            lastNarrBubble = { el: assistantBuf, sig: oneLine.slice(0, 160), count: 1 };
-          } else if (clean === lastAssistantText && lastAssistantEl && document.body.contains(lastAssistantEl)) {
-            assistantBuf.remove();
+            styleAsNarration(assistantBuf, clean, clean);
+            lastNarrBubble = { el: assistantBuf };
           } else {
             assistantBuf.innerHTML = mdRender(clean);
             enhanceCodeBlocks(assistantBuf);
@@ -2924,9 +2896,12 @@ function handleEvent(ev) {
             lastAssistantEl = assistantBuf;
             lastAssistantText = clean;
           }
-        } else {
+        } else if (!assistantBuf.dataset.everRendered) {
+          // nothing usable streamed AND nothing was ever displayed → the
+          // bubble was a pure placeholder; dropping it violates nothing
           assistantBuf.remove();
         }
+        // else: keep the streamed content exactly as displayed (append-only)
         assistantBuf = null;
       }
       break;
@@ -3249,8 +3224,8 @@ function parseToolBlockLoose(body) {
  *  <mresult> user message. */
 function renderRestored(messages, sessionName) {
   chat.innerHTML = "";
+  tlReset(); // TL: fresh timeline state — same store the live path uses
   toolGroup = null;
-  lastFlushedNarration = null; // OPTION A: no stale glue from the previous run
   // EMPTY RESTORE → the welcome belongs back (live 07/11: a boot-time
   // history fetch returned [] and renderRestored wiped the welcome center,
   // leaving an empty chat with no welcome at all).
@@ -3312,19 +3287,16 @@ function renderRestored(messages, sessionName) {
     // assistant message → thinking card + narration + tool cards
     // UX 1.0 fix: persisted `thinking` rebuilds the think card (collapsed) so
     // a restored session shows the full timeline, not just Q&A.
+    // TL UNIFICATION: the SAME builders and the SAME placement rule as the
+    // live path (buildThoughtCard / styleAsNarration / tlHost) — restored
+    // history renders the identical shapes in the identical order.
     if (m.thinking) {
-      // UX 2.1 — flat "Thought" action row (collapsed; click expands)
-      const card = document.createElement("div");
-      card.className = "think-card collapsed has-body";
-      card.innerHTML =
-        `<span class="think-icon"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"><path d="M8 2l1.3 3.7L13 7l-3.7 1.3L8 12l-1.3-3.7L3 7l3.7-1.3z"/></svg></span>` +
-        `<span class="think-label">${esc(I18N[S.lang].thought)}</span>` +
-        `<span class="th-preview">${esc(short(m.thinking.replace(/\s+/g, " ").trim(), 115))}</span>` +
-        `<div class="th-body hidden"></div>`;
-      const body = card.querySelector(".th-body");
-      body.textContent = m.thinking;
-      card.onclick = () => { card.classList.toggle("open"); body.classList.toggle("hidden"); };
-      ensureToolGroup().querySelector(".tg-body").appendChild(card); // UX 2.0: inside the work summary
+      const card = buildThoughtCard({
+        preview: short(m.thinking.replace(/\s+/g, " ").trim(), 115),
+        body: m.thinking,
+      });
+      tlHost("thought").appendChild(card);
+      tlRegister("thought", null, card);
     }
     let raw = m.content || "";
     const blocks = [];
@@ -3345,28 +3317,16 @@ function renderRestored(messages, sessionName) {
       const nextHasCards =
         (j < messages.length && messages[j].role !== "user" &&
           /<\s*mtool\b[^>]*>[\s\S]*?<\s*\/\s*mtool\s*>/i.test(messages[j].content || "")) ||
-        Array.isArray(m.toolCalls) && m.toolCalls.length > 0;
+        Array.isArray(m.toolCalls) && m.toolCalls.length > 0 ||
+        // TL live parity: text that streamed BEFORE this message's own tool
+        // (text protocol stores the <mtool> inside the same content) was
+        // flushed as a compact narration line live — restore it the same way
+        blocks.length > 0;
       if (nextHasCards) {
         const el = document.createElement("div");
-        el.className = "msg narration tg-narr has-more";
-        // R-A (live RCA 11/11): restored sessions render narration EXACTLY as
-        // live — one compact line, the full text behind a click-open body
-        // (was: full prose bubble → the detached-text disorder on replay).
-        const oneLine = narr.replace(/\s+/g, " ").trim();
-        const head = oneLine.length > 140 ? oneLine.slice(0, 137) + "…" : oneLine;
-        const body = document.createElement("div");
-        body.className = "narr-body hidden";
-        body.innerHTML = mdRender(narr);
-        body.addEventListener("click", (e) => e.stopPropagation());
-        el.innerHTML = esc(head);
-        el.append(body);
-        el.addEventListener("click", () => { el.classList.toggle("open"); body.classList.toggle("hidden"); });
-        wrapFilePills(el);
-        // A0 — live parity: narration renders at ROOT and closes the open
-        // work summary, so the following tools open a NEW group BELOW this
-        // text (same chronology fix as flushAssistant).
-        closeWorkGroup();
-        chat.appendChild(el);
+        tlHost("text").appendChild(el);
+        tlRegister("text", null, el);
+        styleAsNarration(el, narr, null);
       } else {
         addAssistant(mdRender(narr));
       }
@@ -3565,10 +3525,11 @@ function addUser(text) {
   el.className = "msg user";
   el.textContent = text;
   chat.appendChild(el);
+  tlRegister("text", null, el); // TL: the user bubble is a timeline item too
   scrollBottom();
 }
 function addAssistant(html, cleanText) {
-  toolGroup = null;
+  closeWorkGroup(); // UX 2.0 + TL: a text bubble seals the work group above it
   // dedup: identical final text updates the existing bubble in place
   if (cleanText && cleanText === lastAssistantText && lastAssistantEl && document.body.contains(lastAssistantEl)) {
     lastAssistantEl.innerHTML = html;
@@ -3583,6 +3544,7 @@ function addAssistant(html, cleanText) {
   enhanceCodeBlocks(el);
   wrapFilePills(el);
   chat.appendChild(el);
+  tlRegister("text", null, el);
   scrollBottom();
   if (cleanText) { lastAssistantEl = el; lastAssistantText = cleanText; }
   return el;
@@ -3593,6 +3555,7 @@ function addDim(msg) {
   el.className = "msg dim";
   el.textContent = msg;
   chat.appendChild(el);
+  tlRegister("text", null, el);
   scrollBottom();
 }
 /* ─── Live panel: activity log + live files ──────────────────── */
@@ -3844,112 +3807,80 @@ function clearActivity() {
   lastActEl = null;
   lastActCount = 0;
 }
-/**
- * Finalize the streaming assistant element.
- * asNarration=true  → turn turned out to be narration before a tool call:
- *                     restyle to a compact dim line (OpenCode look).
- * Empty turns (pure tool call, no visible text) → element is removed,
- * so they never render as ugly thin "lines".
- */
-/* R-B (live RCA 11/11 video): the model restates its plan across consecutive
- * rounds — near-identical narration bubbles merge into one ×N line instead of
- * stacking duplicated prose below the timeline. Normalized-signature equality
- * plus a Levenshtein ratio ≥ 0.8 (cheap: signatures are capped at 160 chars). */
-function narrSimilar(a, b) {
-  if (!a || !b) return false;
-  if (a === b) return true;
-  const d = narrLev(a, b);
-  return 1 - d / Math.max(a.length, b.length, 1) >= 0.8;
-}
-function narrLev(a, b) {
-  const m = a.length, n = b.length;
-  if (!m) return n;
-  if (!n) return m;
-  let prev = new Array(n + 1), cur = new Array(n + 1);
-  for (let j = 0; j <= n; j++) prev[j] = j;
-  for (let i = 1; i <= m; i++) {
-    cur[0] = i;
-    for (let j = 1; j <= n; j++)
-      cur[j] = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
-    const tmp = prev; prev = cur; cur = tmp;
+/** SHARED narration look (live flush · round compaction · restored history —
+ *  ONE builder so live and history render the identical shape): one compact
+ *  dim line; the FULL text sits in a click-open .narr-body inside the same
+ *  bubble (nothing truncated, nothing relocated). narrFull, when set, is
+ *  remembered for the done-time in-place promotion to full prose. */
+function styleAsNarration(el, raw, narrFull) {
+  el.className = "msg narration tg-narr has-more";
+  if (narrFull) el.dataset.narrFull = narrFull; else delete el.dataset.narrFull;
+  const oneLine = raw.replace(/\s+/g, " ").trim();
+  const head = oneLine.length > 140 ? oneLine.slice(0, 137) + "…" : oneLine;
+  el.innerHTML = esc(head);
+  let body = el.querySelector(".narr-body");
+  if (!body) {
+    body = document.createElement("div");
+    body.className = "narr-body";
+    body.addEventListener("click", (e) => e.stopPropagation());
   }
-  return prev[n];
+  body.innerHTML = mdRender(raw);
+  wrapFilePills(body);
+  el.append(body);
+  wrapFilePills(el);
+  if (!el.__narrToggle) {
+    el.__narrToggle = true;
+    el.addEventListener("click", () => el.classList.toggle("open"));
+  }
+  return oneLine;
 }
+
+/** SHARED frozen thought card (history restore) — the same shape the live
+ *  card freezes into (stopThinking), built directly for restored rows. */
+function buildThoughtCard(opts) {
+  const card = document.createElement("div");
+  card.className = "think-card collapsed has-body";
+  card.innerHTML =
+    `<span class="think-icon"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"><path d="M8 2l1.3 3.7L13 7l-3.7 1.3L8 12l-1.3-3.7L3 7l3.7-1.3z"/></svg></span>` +
+    `<span class="think-label">${esc(I18N[S.lang].thought)}</span>` +
+    (opts.seconds ? `<span class="think-time mono">${esc(opts.seconds)}</span>` : "") +
+    (opts.preview ? `<span class="th-preview">${esc(opts.preview)}</span>` : "") +
+    `<div class="th-body hidden"></div>`;
+  const body = card.querySelector(".th-body");
+  body.textContent = opts.body || "";
+  card.onclick = () => { card.classList.toggle("open"); body.classList.toggle("hidden"); };
+  return card;
+}
+/**
+ * Finalize the streaming assistant element (TL: IN PLACE, always).
+ * asNarration=true  → turn turned out to be narration before a tool call:
+ *                     restyle to a compact dim line on the SAME element in
+ *                     the SAME slot (full text preserved behind the toggle).
+ * The buffer always lives at the flow end (tlHost("text") sealed the work
+ * group when it opened), so no relocation is ever needed. An element that
+ * displayed real content is never removed — only a never-rendered
+ * placeholder may be dropped.
+ */
 function flushAssistant(asNarration) {
   if (assistantBuf) {
     const raw = sanitizeAssistant(assistantBuf.dataset.raw || "").trim();
     if (raw) {
       if (asNarration) {
-        // LIVE 10/11: the narration bubble STAYS at ROOT in its exact
-        // chronological slot — directly above the group holding the tools it
-        // announces (the old merge moved it one step down into the NEXT
-        // group's body → 'Planning…' rendered under the executions above it).
-        // Compact tg-narr look without relocating the element.
-        // R-A (RCA 11/11 video): the bubble is ONE compact line; anything
-        // longer collapses into a click-open body inside the bubble. Full
-        // prose is reserved for the final answer (flushAssistant(false)).
-        assistantBuf.className = "msg narration tg-narr has-more";
-        const oneLine = raw.replace(/\s+/g, " ").trim();
-        const head = oneLine.length > 140 ? oneLine.slice(0, 137) + "…" : oneLine;
-        assistantBuf.innerHTML = esc(head);
-        let body = assistantBuf.querySelector(".narr-body");
-        if (!body) {
-          body = document.createElement("div");
-          body.className = "narr-body";
-          body.innerHTML = mdRender(raw);
-          wrapFilePills(body);
-          body.addEventListener("click", (e) => { e.stopPropagation(); });
-          assistantBuf.appendChild(body);
-        }
-        const openToggle = () => assistantBuf.classList.toggle("open");
-        assistantBuf.addEventListener("click", openToggle);
-        // R-B: near-identical consecutive narrations merge with a ×N bump
-        const sig = oneLine.slice(0, 160);
-        let merged = false;
-        if (
-          lastNarrBubble && lastNarrBubble.el && document.body.contains(lastNarrBubble.el) &&
-          !lastNarrBubble.el.classList.contains("final") &&
-          (lastNarrBubble.sig === sig || narrSimilar(lastNarrBubble.sig, sig))
-        ) {
-          lastNarrBubble.count++;
-          let bump = lastNarrBubble.el.querySelector(".narr-bump");
-          if (!bump) {
-            bump = document.createElement("span");
-            bump.className = "narr-bump mono";
-            lastNarrBubble.el.appendChild(bump);
-          }
-          bump.textContent = " ×" + lastNarrBubble.count;
-          assistantBuf.remove(); // the duplicate bubble never renders
-          assistantBuf = null;
-          merged = true;
-        } else {
-          lastNarrBubble = { el: assistantBuf, sig, count: 1 };
-          // A0 — strict chronology: the narration bubble already lives at ROOT
-          // (ensureAssistantStream) and STAYS there. Closing the open work
-          // summary makes any following tool open a NEW group BELOW this text.
-          // (Was: moved back up into the single per-turn group → in long
-          // write→test→fix turns the edits appeared ABOVE the narration.)
-          closeWorkGroup();
-          // A0-fix — remember it: assistant-round may need to MERGE the full
-          // round text here instead of duplicating the pre-tool part below it
-          lastFlushedNarration = { el: assistantBuf, text: raw };
-        }
-        if (merged) return;
+        styleAsNarration(assistantBuf, raw, null);
+        lastNarrBubble = { el: assistantBuf };
       } else {
-        // final answer lives at ROOT — close the work summary above it
-        lastFlushedNarration = null; // a final answer is never a pre-tool line
-        if (toolGroup && toolGroup.contains(assistantBuf)) chat.appendChild(assistantBuf);
+        // final answer: full prose on the SAME element, same slot
         assistantBuf.innerHTML = mdRender(raw);
         enhanceCodeBlocks(assistantBuf);
         wrapFilePills(assistantBuf);
         lastAssistantEl = assistantBuf;
         lastAssistantText = raw;
-        closeWorkGroup();
       }
       assistantBuf.dataset.rendered = "1";
-    } else {
-      assistantBuf.remove(); // empty turn → drop the bubble entirely
+    } else if (!assistantBuf.dataset.everRendered) {
+      assistantBuf.remove(); // pure placeholder (nothing ever displayed)
     }
+    // else: keep exactly what was streamed/displayed (append-only law)
   }
   assistantBuf = null;
 }
@@ -3988,7 +3919,6 @@ function bindSuggestions() {
   });
 }
 function scrollBottom() {
-  bumpSpinner(); // keep the working indicator pinned at the flow's end
   if (autoScroll) chat.scrollTop = chat.scrollHeight;
 }
 
@@ -4630,6 +4560,7 @@ async function chooseFolder() {
     if (tc2) tc2.textContent = j.cwd;
     S.cwdChosen = true; // persists in canagent.config.json across restarts
     chat.innerHTML = "";
+    tlReset(); // fresh workspace → fresh timeline state
     S.activeSession = null;
     refreshSessions();
     void refreshFiles(); // new workspace → new file panel
