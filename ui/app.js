@@ -1105,19 +1105,37 @@ const toolChips = new Map(); // tool id → row element
 /* ROADMAP UX 1.0 — one consistent 16px line-icon set (inline SVG, currentColor)
  * replaces the emoji salad in tool rows. Zero assets, theme-aware. */
 const TOOL_ICON_PATHS = {
-  read: '<path d="M2.5 3h4.5v10H2.5zM9 3h4.5v10H9z"/><path d="M4 5.5h1.5M4 7.5h1.5M10.5 5.5H12M10.5 7.5H12"/>',
-  grep: '<circle cx="7" cy="7" r="4"/><path d="M10 10l3.5 3.5"/>',
+  // user spec 12/11: redrawn to the lucide-style catalog the user picked
+  // (file-text, file-search, folder-search, pencil, file-plus, terminal-2,
+  // search, list-check, brain) — still OUR 16×16 outline family: inline
+  // paths, stroke 1.4, round caps, currentColor; no asset, no upstream copy.
+  read: '<path d="M3.5 1.8h5.2L12.2 5.3v8.9c0 .7-.6 1.3-1.3 1.3H3.5c-.7 0-1.3-.6-1.3-1.3V3.1c0-.7.6-1.3 1.3-1.3z"/><path d="M8.7 1.8v3.5h3.5"/><path d="M5.6 8.2h4.8M5.6 10.6h3.2"/>',
+  grep: '<path d="M2.5 4h3.5M2.5 8h2.5M2.5 12h3.5"/><circle cx="10" cy="8" r="3"/><path d="M12.2 10.2l1.8 1.8"/>',
   list: '<path d="M5.5 4h8M5.5 8h8M5.5 12h8"/><circle cx="2.8" cy="4" r="0.9"/><circle cx="2.8" cy="8" r="0.9"/><circle cx="2.8" cy="12" r="0.9"/>',
-  glob: '<path d="M3 4.5h6M3 8h10M3 11.5h6"/><path d="M6 2.5v9"/>',
+  glob: '<path d="M1.8 4.1c0-.7.6-1.3 1.3-1.3h2.9l1.4 1.5h5.5c.7 0 1.3.6 1.3 1.3v6.2c0 .7-.6 1.3-1.3 1.3H3.1c-.7 0-1.3-.6-1.3-1.3V4.1z"/><circle cx="7.8" cy="8.4" r="2"/><path d="M9.2 9.8l1.8 1.8"/>',
   walk: '<path d="M8 14V8M8 8L4.5 4.5M8 8l3.5-3.5"/><circle cx="4" cy="4" r="1.6"/><circle cx="12" cy="4" r="1.6"/>',
   bash: '<rect x="2" y="3" width="12" height="10" rx="1.5"/><path d="M4.5 6l2.5 2-2.5 2M8.5 10.5h3"/>',
-  write: '<path d="M3 13l1-3.5L11.5 2l2.5 2.5L6.5 12z"/><path d="M10 3.5l2.5 2.5"/>',
-  edit: '<path d="M3 13l1-3.5L11.5 2l2.5 2.5L6.5 12z"/>',
-  plan: '<rect x="2.5" y="2.5" width="11" height="11" rx="1.5"/><path d="M5 5.5h6M5 8h6M5 10.5h3.5"/>',
-  explore: '<circle cx="8" cy="8" r="5.5"/><path d="M10.5 5.5l-1.5 4-4 1.5 1.5-4z"/>',
+  write: '<path d="M3.5 1.8h5.2L12.2 5.3v8.9c0 .7-.6 1.3-1.3 1.3H3.5c-.7 0-1.3-.6-1.3-1.3V3.1c0-.7.6-1.3 1.3-1.3z"/><path d="M8.7 1.8v3.5h3.5"/><path d="M8 6.6v4M6 8.6h4"/>',
+  edit: '<path d="M10.9 2.3a1.7 1.7 0 012.4 2.4l-7.6 7.6-3.3.9.9-3.3z"/><path d="M9.8 3.4l2.4 2.4"/>',
+  plan: '<path d="M9.5 4.2h4.3M9.5 8.2h4.3M9.5 12.2h4.3"/><path d="M2.6 4.5l1.2 1.2 2.2-2.4M2.6 8.5l1.2 1.2 2.2-2.4M2.6 12.5l1.2 1.2 2.2-2.4"/>',
+  explore: '<circle cx="7.2" cy="7.2" r="4.6"/><path d="M10.5 10.5l3 3"/>',
+  thought: '<path d="M8 13.2V3c-.4-.5-1-.8-1.7-.8-1.2 0-2.2.9-2.3 2.1-.9.3-1.6 1.2-1.6 2.2 0 .6.2 1.1.5 1.5-.3.4-.5 1-.5 1.5 0 1 .7 1.9 1.6 2.2.1 1.2 1.1 2.1 2.3 2.1.7 0 1.3-.3 1.7-.8z"/><path d="M8 13.2V3c.4-.5 1-.8 1.7-.8 1.2 0 2.2.9 2.3 2.1.9.3 1.6 1.2 1.6 2.2 0 .6-.2 1.1-.5 1.5.3.4.5 1 .5 1.5 0 1-.7 1.9-1.6 2.2-.1 1.2-1.1 2.1-2.3 2.1-.7 0-1.3-.3-1.7-.8z"/>',
   pyrun: '<path d="M6 3.5h4a2 2 0 012 2V8a2 2 0 01-2 2H6a2 2 0 01-2-2V5.5a2 2 0 012-2z"/><path d="M10 12.5H6"/>',
 };
+/* user spec 12/11: the timeline tool icons ARE the Lucide set — the official
+ * 24-grid paths are vendored in ui/vendor/lucide-tool-icons.js (ISC, see
+ * THIRD-PARTY-NOTICES.md) and rendered at 16px / stroke 2 so they look
+ * exactly like the lucide.dev catalog. TOOL_ICON_PATHS above stays as the
+ * offline fallback (and covers tools with no lucide equivalent). */
+const TOOL_LUCIDE_NAME = {
+  read: "file-text", edit: "pencil", write: "file-plus", bash: "square-terminal",
+  explore: "search", glob: "folder-search", plan: "list-check",
+  thought: "brain", grep: "text-search",
+};
 function toolIcon(name) {
+  const lucide = window.LUCIDE_TOOL_ICONS?.[TOOL_LUCIDE_NAME[name] || name];
+  if (lucide)
+    return `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="display:block;margin:auto 0">${lucide}</svg>`;
   const p = TOOL_ICON_PATHS[name] || TOOL_ICON_PATHS.bash;
   return `<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" style="display:block;margin:auto 0">${p}</svg>`;
 }
@@ -2409,8 +2427,9 @@ function stopThinking(thinkingText) {
       }
       prev.textContent = short(thinkingText.replace(/\s+/g, " ").trim(), 115);
       // UX 2.1 — frozen format: flat "Thought · Xs" row with a line icon
+      // (user spec 12/11: the brain from the catalog — shared with TOOL_ICON_PATHS)
       if (!el.querySelector(".think-icon"))
-        el.querySelector(".think-label")?.insertAdjacentHTML("beforebegin", `<span class="think-icon"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"><path d="M8 2l1.3 3.7L13 7l-3.7 1.3L8 12l-1.3-3.7L3 7l3.7-1.3z"/></svg></span>`);
+        el.querySelector(".think-label")?.insertAdjacentHTML("beforebegin", `<span class="think-icon">${toolIcon("thought")}</span>`);
       const lbl = el.querySelector(".think-label");
       if (lbl) lbl.textContent = I18N[S.lang].thought;
       el.classList.add("collapsed");

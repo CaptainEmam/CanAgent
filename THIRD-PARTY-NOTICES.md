@@ -26,6 +26,18 @@ below) is original work: © 2026 CanAgent — All rights reserved.
 - **Copyright**: © 2017-2026 xterm.js contributors.
 - **Home**: https://github.com/xtermjs/xterm.js/tree/master/addons/addon-fit
 
+### Lucide icons (lucide-static)
+- **Used for**: the timeline tool icons — Thought, Read, Edit, Write,
+  Terminal, Explore, Glob, Plan, Grep — as the official 24-grid SVG paths,
+  rendered at 16px by `toolIcon()` in `ui/app.js`
+  (`ui/vendor/lucide-tool-icons.js`).
+- **License**: ISC — full text at
+  https://github.com/lucide-icons/lucide/blob/main/LICENSE (ISC, identical in
+  effect to MIT). Upstream license comment is preserved at the top of the
+  vendored file and never stripped.
+- **Copyright**: © 2022 Lucide Contributors.
+- **Home**: https://lucide.dev
+
 ### @lydell/node-pty
 - **Used for**: the real pseudo-terminal backend of the Terminal panel
   (npm dependency; bundled in the packaged app).
@@ -123,8 +135,10 @@ product. There are no third-party plugins in this repository.
 ---
 
 ## Bundled fonts / icons
-No third-party fonts or icon packs are bundled; the UI uses system font stacks
-and inline original SVG artwork.
+The Lucide tool-icon paths are bundled (`ui/vendor/lucide-tool-icons.js` —
+see the "Lucide icons" entry above). No third-party fonts are bundled; the UI
+uses system font stacks, and every other icon is inline original SVG artwork
+(the one 16×16 outline family in `ui/app.js`).
 
 ---
 
