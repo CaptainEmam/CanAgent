@@ -215,10 +215,16 @@ function fmtRange(content: string, offset?: unknown, limit?: unknown): ToolResul
   const out = slice
     .map((l, i) => `${String(start + i).padStart(5)}: ${l}`)
     .join("\n");
+  // ONE metadata line, separate from the numbered lines (computed line-count
+  // fact, 2026-11-13): a "make the file N lines" task counts from THIS line
+  // instead of visually miscounting the numbered block (live: a 12-round
+  // off-by-one loop on hello.py). The old range footer merges into the same
+  // line when the range is partial.
+  const meta =
+    `[file: ${lines.length} lines total]` +
+    (truncated ? ` (showing lines ${start}-${end} of ${lines.length} total)` : "");
   return {
-    output:
-      out +
-      (truncated ? `\n\n(showing lines ${start}-${end} of ${lines.length} total)` : ""),
+    output: out + "\n\n" + meta,
     truncated,
   };
 }
@@ -478,7 +484,9 @@ const readTool: Tool = {
   spec: {
     name: "read",
     description:
-      "Read a text file. Returns numbered lines (`   N: text` — the numbers are reference decoration, NEVER part of the file: do not copy them into edit oldString). Use `offset`/`limit` (units: lines) for big files. Prefer over bash `cat`.",
+      "Read a text file. Returns numbered lines (`   N: text` — the numbers are reference decoration, NEVER part of the file: do not copy them into edit oldString) " +
+      "followed by ONE metadata line `[file: N lines total]` (also decoration — NEVER copy it into edit oldString). " +
+      "The metadata line is the AUTHORITATIVE line count — never recount it visually. Use `offset`/`limit` (units: lines) for big files. Prefer over bash `cat`.",
     parameters: {
       path: "File path, absolute or relative to project root",
       offset: "1-based line number to start from (optional)",
@@ -535,7 +543,7 @@ async function writeImpl(abs: string, p: string, content: string, cwd?: string):
     if (seen === 1) {
       const lines0 = content === "" ? 0 : content.split("\n").length;
       return {
-        output: `OK — no change: ${p} already contains exactly this content (${lines0} lines). Do not rewrite this file; proceed to the NEXT concrete step.`,
+        output: `OK — no change: ${p} already contains exactly this content (now ${lines0} lines). Do not rewrite this file; proceed to the NEXT concrete step.`,
       };
     }
     throw new ToolError(
@@ -549,7 +557,9 @@ async function writeImpl(abs: string, p: string, content: string, cwd?: string):
   const lines = content === "" ? 0 : content.split("\n").length;
   let meta;
   try { meta = diffForWrite(content, oldText); } catch { meta = undefined; }
-  let output = `${existed ? "Overwrote" : "Created"} ${p} (${lines} lines)`;
+  // "(now N lines)" — the computed fact after the save (2026-11-13): the
+  // model ends a line-count task from THIS number, no read/visual recount.
+  let output = `${existed ? "Overwrote" : "Created"} ${p} (now ${lines} lines)`;
   // Pre-write AST validation for Python: surface syntax/indentation errors
   // IMMEDIATELY (same round) instead of letting pytest discover them later.
   // Never blocks the save — the note tells the model when to ignore it.
@@ -645,6 +655,18 @@ async function editImpl(abs: string, p: string, oldStr: string, newStr: string, 
       );
     }
 
+    // METADATA-LINE CONTAMINATION (2026-11-13): the read tool appends ONE
+    // report line `[file: N lines total]` AFTER the numbered block. When the
+    // model copies it into oldString the match can never succeed — name the
+    // exact disease instead of the generic "not found".
+    if (/\[file: \d+ lines? total\]/.test(oldStr)) {
+      throw new ToolError(
+        `oldString not found in ${p} — AND it contains the read tool's METADATA LINE (\`[file: N lines total]\`). ` +
+          "That line is a report decoration appended AFTER the numbered lines — it is NEVER part of the file. " +
+          "Copy the RAW file text only (drop the metadata line and the `   N: ` prefixes), then retry this exact edit.",
+      );
+    }
+
     // Whitespace / indentation / CRLF mismatch recovery
     const norm = (s: string) => s.replace(/\r\n/g, "\n").replace(/[ \t]+/g, " ").trim();
     const oldNorm = norm(oldStr);
@@ -676,13 +698,14 @@ async function editImpl(abs: string, p: string, oldStr: string, newStr: string, 
         // preserve the file's dominant CRLF style
         const updated = /\r\n/.test(content) ? updatedN.replace(/\r?\n/g, "\r\n") : updatedN;
         await atomicWrite(abs, updated);
+        const nowLines = updated === "" ? 0 : updated.split("\n").length;
         let meta2;
         try { meta2 = diffForEdit(wsWindow, newStrN, matchLineIdx, matchLineIdx); } catch { meta2 = undefined; }
         let lintNote2: string | null = null;
         try { lintNote2 = await postWriteLint(abs, path.dirname(abs)); } catch { /* best-effort */ }
         return {
           output:
-            `Edited ${p}: 1 replacement (line ${matchLineIdx}, whitespace auto-corrected — oldString had mismatched indentation/EOL).` +
+            `Edited ${p}: 1 replacement (now ${nowLines} lines; line ${matchLineIdx}, whitespace auto-corrected — oldString had mismatched indentation/EOL).` +
             (lintNote2 ? `\n${lintNote2}` : ""),
           meta: meta2,
         };
@@ -765,6 +788,10 @@ async function editImpl(abs: string, p: string, oldStr: string, newStr: string, 
     : content.replace(oldStr, () => newStr);
   await atomicWrite(abs, updated);
 
+  // "(now N lines)" — the computed fact after the save (2026-11-13): ends a
+  // "make the file N lines" task from THIS number, no read/visual recount.
+  const nowLines = updated === "" ? 0 : updated.split("\n").length;
+
   // OpenCode-style diff of the FIRST occurrence, positioned by real file line numbers
   let meta;
   try {
@@ -784,7 +811,7 @@ async function editImpl(abs: string, p: string, oldStr: string, newStr: string, 
     lintNote = await postWriteLint(abs, path.dirname(abs));
   } catch { /* best-effort — never block an edit on lint tooling */ }
   return {
-    output: `Edited ${p}: ${replaceAll ? count : 1} replacement${count > 1 ? "s" : ""}` + (lintNote ? `\n${lintNote}` : ""),
+    output: `Edited ${p}: ${replaceAll ? count : 1} replacement${count > 1 ? "s" : ""} (now ${nowLines} lines)` + (lintNote ? `\n${lintNote}` : ""),
     meta,
   };
 }
