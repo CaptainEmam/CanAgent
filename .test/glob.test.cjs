@@ -29,6 +29,12 @@ mk("sub/deep/d.md");
 mk("a/b.py");          // for `a/**/b.py` zero-dir segment
 mk("a/deeper/b.py");   // ...and the one-or-more case
 mk("test_dir/x.txt");
+// F3 fixtures: a dot DIRECTORY (hidden) + dot FILES (visible) + a dot segment target
+mk(".hidden/e.md");
+mk(".github/workflows/ci.yml");
+fs.writeFileSync(path.join(cwd, ".gitignore"), "secret-token\n", "utf8");
+fs.writeFileSync(path.join(cwd, ".env"), "secret-token\n", "utf8");
+fs.writeFileSync(path.join(cwd, ".env.example"), "plain\n", "utf8");
 
 const ctx = { cwd, approve: async () => true, status: () => {} };
 const run = async (pattern, pathArg) => {
@@ -88,5 +94,43 @@ const has = (arr, f) => arr.includes(f.replace(/\\/g, "/"));
   assert(has(r, "info file.md"), "**/*info*: name with a space matched (was the empty-result bug)");
 
   console.log(fail === 0 ? `\nGLOB F1 TESTS: ${pass} PASS / 0 FAIL` : `\nGLOB F1 TESTS: ${pass} PASS / ${fail} FAIL`);
-  process.exit(fail ? 1 : 0);
+
+  // ── F3: dot-DIRECTORY hiding, dot FILES visible, one shared policy ──
+  let p3 = 0, f3 = 0;
+  const a3 = (cond, msg) => { if (cond) { p3++; console.log("PASS  " + msg); } else { f3++; console.log("FAIL  " + msg); } };
+
+  // (11) `**/*` hides dot DIRS but keeps dot FILES
+  r = await run("**/*");
+  a3(!r.some((f) => f.startsWith(".hidden/")), "F3: .hidden/ contents excluded by default");
+  a3(has(r, ".gitignore") && has(r, ".env.example"), "F3: dot FILES (.gitignore, .env.example) stay visible");
+  a3(!r.some((f) => f.startsWith(".github/")), "F3: .github/ excluded by default");
+
+  // (12) pattern naming a dot segment works WITHOUT includeHidden
+  r = await run(".github/**/*.yml");
+  a3(has(r, ".github/workflows/ci.yml"), "F3: .github/**/*.yml works without includeHidden");
+  r = await run("**/.env");
+  a3(has(r, ".env"), "F3: **/.env works without includeHidden");
+
+  // (13) explicit includeHidden=true opt-in
+  r = await run("**/*");
+  a3(!has(r, ".hidden/e.md"), "F3: includeHidden absent → .hidden/e.md absent");
+  const rH = await run("**/*");
+  a3(rH.length === r.length, "F3: repeated default run is stable");
+  const rHidden = await (async () => {
+    const args = { pattern: "**/*", includeHidden: true };
+    const out = await globTool.run(args, ctx);
+    return String(out.output).split("\n").map((s) => s.trim()).filter(Boolean);
+  })();
+  a3(has(rHidden, ".hidden/e.md") && has(rHidden, ".github/workflows/ci.yml"), "F3: includeHidden=true reveals dot-dir contents");
+
+  // (14) grep uses the SAME shared policy
+  const grepTool = TOOLS.find((t) => t.spec.name === "grep");
+  const g = await grepTool.run({ pattern: "secret-token" }, ctx);
+  a3(g.output.includes(".gitignore"), "F3 grep: dot FILE .gitignore is searched (shared policy)");
+  a3(!g.output.includes(".hidden/e.md"), "F3 grep: .hidden/ dir not descended (shared policy)");
+
+  console.log(f3 === 0 ? `GLOB F3 TESTS: ${p3} PASS / 0 FAIL` : `GLOB F3 TESTS: ${p3} PASS / ${f3} FAIL`);
+  const totalFail = fail + f3;
+  console.log(totalFail === 0 ? `\nGLOB TESTS: ALL GREEN (${pass + p3} assertions)` : `\nGLOB TESTS: ${totalFail} FAIL`);
+  process.exit(totalFail ? 1 : 0);
 })().catch((e) => { console.error("HARNESS ERROR:", e.message); process.exit(1); });

@@ -1387,8 +1387,9 @@ const globTool: Tool = {
       "Find files by glob pattern, e.g. `**/*.ts`, `src/*.{js,ts}`, `docs/**`. " +
       "DEPTH LAW: a pattern WITHOUT `/` (e.g. `*.py`, `*.md`) matches the file NAME at ALL levels (like ripgrep) — " +
       "prefix `./` to restrict to the current directory only. " +
-      "`**/` matches zero or more directories, so `**/*.py` covers root files too. Accepts `/` or `\\` separators.",
-    parameters: { pattern: "Glob pattern", path: "Optional directory to search from (default: project root)" },
+      "`**/` matches zero or more directories, so `**/*.py` covers root files too. Accepts `/` or `\\` separators. " +
+      "Dot-DIRECTORIES are skipped (dot FILES like .gitignore stay visible) unless `includeHidden: true` or the pattern names a dot segment (`.github/**/*`, `**/.env`).",
+    parameters: { pattern: "Glob pattern", path: "Optional directory to search from (default: project root)", includeHidden: "Optional boolean — also walk dot-directories (default: false)" },
   },
   run: async (args, ctx) => {
     const pattern = str(args, "pattern");
@@ -1397,8 +1398,11 @@ const globTool: Tool = {
 
     // glob → RegExp (supports **, *, ?, {a,b})
     const re = globToRegExp(pattern);
+    // F3 — dot dirs hidden by default; opt in via includeHidden or a dot
+    // segment in the pattern itself (.github/**, **/.env).
+    const allowHidden = args.includeHidden === true || patternWantsHidden(pattern);
     const results: string[] = [];
-    await walk(abs, abs, re, results, 0);
+    await walk(abs, abs, re, results, 0, allowHidden);
     results.sort();
     const out = results.slice(0, 500);
     return {
@@ -1557,17 +1561,37 @@ const WALK_SKIP_DIRS = new Set([
   "target", "__pycache__", ".venv", ".canagent", ".sessions",
 ]);
 
-async function walk(dir: string, root: string, re: RegExp, out: string[], depth: number): Promise<void> {
+/* ── F3 (2026-11-13): ONE hide policy shared by the glob & grep walks ──────
+ * Named build/cache dirs are ALWAYS skipped. DOT DIRECTORIES are hidden by
+ * default (.hidden/, .github/ …) — DOT FILES stay visible (.gitignore,
+ * .env.example). Escape hatches: the glob tool's includeHidden=true, or a
+ * pattern that itself names a dot segment (like "**" + "/.env", or a
+ * ".github"-prefixed pattern).
+ * (Before this, glob walked dot dirs while grep skipped dot files — the
+ * 2026-11-13 diagnosis table showed .hidden/e.md leaking into "*.md".) */
+function walkSkipEntry(name: string, isDir: boolean, allowHidden: boolean): boolean {
+  if (WALK_SKIP_DIRS.has(name)) return true;
+  if (!allowHidden && isDir && name.startsWith(".")) return true;
+  return false;
+}
+
+/** True when the PATTERN itself names a dot-prefixed path segment — the user
+ *  asked for a hidden path explicitly, so the walk may enter dot dirs. */
+function patternWantsHidden(pattern: string): boolean {
+  return pattern.split(/[\\/]/).some((seg) => seg.length > 1 && seg.startsWith(".") && seg !== "..");
+}
+
+async function walk(dir: string, root: string, re: RegExp, out: string[], depth: number, allowHidden: boolean): Promise<void> {
   if (depth > 12 || out.length > 2000) return;
   let entries: fs.Dirent[];
   try {
     entries = await fsp.readdir(dir, { withFileTypes: true });
   } catch { return; }
   for (const e of entries) {
-    if (WALK_SKIP_DIRS.has(e.name)) continue;
+    if (walkSkipEntry(e.name, e.isDirectory(), allowHidden)) continue;
     const full = path.join(dir, e.name);
     const rel = path.relative(root, full).replace(/\\/g, "/");
-    if (e.isDirectory()) await walk(full, root, re, out, depth + 1);
+    if (e.isDirectory()) await walk(full, root, re, out, depth + 1, allowHidden);
     else if (re.test(rel) || re.test(e.name)) out.push(rel);
   }
 }
@@ -1578,13 +1602,14 @@ async function collectFiles(dir: string): Promise<string[]> {
     if (!st.isDirectory()) return [dir];
   } catch { return []; }
   const out: string[] = [];
-  const skip = new Set(["node_modules", ".git", "dist", "build", "out", ".next", "target", "__pycache__", ".venv"]);
+  // F3 — the SAME hide policy as glob (walkSkipEntry): named dirs always
+  // skipped, DOT DIRECTORIES hidden, dot FILES visible (.gitignore greppable).
   const rec = async (d: string, depth: number): Promise<void> => {
     if (depth > 10) return;
     let entries: fs.Dirent[];
     try { entries = await fsp.readdir(d, { withFileTypes: true }); } catch { return; }
     for (const e of entries) {
-      if (skip.has(e.name) || (e.name.startsWith(".") && e.name !== ".env")) continue;
+      if (walkSkipEntry(e.name, e.isDirectory(), false)) continue;
       const full = path.join(d, e.name);
       if (e.isDirectory()) await rec(full, depth + 1);
       else out.push(full);
