@@ -143,21 +143,68 @@ const ctx = { cwd, approve: async () => true, status: () => {} };
       ctx,
     );
   } catch (e) { polMsg = e.message; }
-  assert(polMsg.includes("WRITE REJECTED") && polMsg.includes("line-number prefixes"),
-    "write pollution: ≥3 numbered lines rejected with targeted hint");
-  assert(!fs.existsSync(path.join(cwd, "polluted_num.py")), "write pollution: numbered-paste write left NO file on disk");
+  assert(polMsg.includes("WRITE REJECTED") && polMsg.includes("consecutive"),
+    "write pollution: consecutive ascending read-style block rejected");
 
-  // NO false positive: 1-2 numbered lines or normal colon content pass through
+  // NO false positives: read's shape is number+colon+space with CONSECUTIVE
+  // ascending numbers — spread or repeated numeric keys are legit content.
+  const yamlSpread = await writeTool.run(
+    { path: "yaml_spread.yml", content: "steps:\n  10: first\n  20: second\n  30: third\n" },
+    ctx,
+  );
+  assert(yamlSpread.output.includes("(now"), "write pollution: YAML numeric keys 10/20/30 (non-consecutive) do NOT trip the guard");
+  const jsonKeys = await writeTool.run(
+    { path: "json_keys.json", content: "{\n  \"1\": \"a\",\n  \"2\": \"b\",\n  \"3\": \"c\"\n}\n" },
+    ctx,
+  );
+  assert(jsonKeys.output.includes("(now"), "write pollution: JSON numeric-string keys do NOT trip the guard");
+  const yamlRepeat = await writeTool.run(
+    { path: "yaml_repeat.yml", content: "ports:\n  5: a\n  5: b\n  5: c\n" },
+    ctx,
+  );
+  assert(yamlRepeat.output.includes("(now"), "write pollution: repeated (non-ascending) numeric keys do NOT trip the guard");
   const okNum = await writeTool.run(
     { path: "few_numbers.py", content: "steps:\n  10: do one thing\n  20: do another" },
     ctx,
   );
   assert(okNum.output.includes("(now"), "write pollution: 2 numbered lines do NOT trip the guard (no false positive)");
-  const okColon = await writeTool.run(
-    { path: "plain_colon.py", content: "key: value\nother: 10: not at line start" },
+
+  // SAFETY OUTLET: identical content re-sent after the rejection is accepted
+  // with a warning (and the outlet is one-shot — a third send re-locks).
+  const outletContent = "   1: alpha\n   2: beta\n   3: gamma";
+  polMsg = "";
+  try { await writeTool.run({ path: "outlet.txt", content: outletContent }, ctx); }
+  catch (e) { polMsg = e.message; }
+  assert(polMsg.includes("WRITE REJECTED"), "outlet: first send of read-style block rejected");
+  const outlet = await writeTool.run({ path: "outlet.txt", content: outletContent }, ctx);
+  assert(fs.existsSync(path.join(cwd, "outlet.txt")), "outlet: identical re-send WRITES the file");
+  assert(outlet.output.includes("WARNING") && outlet.output.includes("re-sent it IDENTICALLY"),
+    "outlet: acceptance carries the explicit warning");
+  polMsg = "";
+  try { await writeTool.run({ path: "outlet2.txt", content: outletContent }, ctx); }
+  catch (e) { polMsg = e.message; }
+  assert(polMsg.includes("WRITE REJECTED"), "outlet: a DIFFERENT path with same content re-locks (one-shot outlet)");
+
+  // (j) TRAILING-NEWLINE TOLERANCE at EOF — read's phantom entry is gone, so
+  // a copied file tail may carry a "\n" the file does not have; edit must
+  // still land instead of burning a "not found" round.
+  await writeTool.run({ path: "tail_nonl.py", content: "first\nlast line" }, ctx); // no trailing \n
+  const tailEd = await editTool.run(
+    { path: "tail_nonl.py", oldString: "last line\n", newString: "last line edited\n" },
     ctx,
   );
-  assert(okColon.output.includes("(now"), "write pollution: ordinary colon content passes untouched");
+  assert(!tailEd.output.includes("not found"), "tail: oldString ending \\n on a file WITHOUT trailing \\n still matches");
+  assert(fs.readFileSync(path.join(cwd, "tail_nonl.py"), "utf8") === "first\nlast line edited\n",
+    "tail: replacement applied; newString's \\n becomes the new file tail (verbatim)");
+  assert(tailEd.output.includes("(now 2 lines)"), "tail: 'now N lines' follows the readlines convention");
+  // regression pin: a file WITH a trailing \n and a \n-terminated oldString keeps working
+  await writeTool.run({ path: "tail_nl.py", content: "first\nlast line\n" }, ctx);
+  const tailNl = await editTool.run(
+    { path: "tail_nl.py", oldString: "last line\n", newString: "last line edited\n" },
+    ctx,
+  );
+  assert(fs.readFileSync(path.join(cwd, "tail_nl.py"), "utf8") === "first\nlast line edited\n",
+    "tail: \\n-terminated file + \\n-terminated oldString unchanged behavior");
 
   console.log(fail === 0 ? `\nLINE-NUM TESTS: ${pass} PASS / 0 FAIL` : `\nLINE-NUM TESTS: ${pass} PASS / ${fail} FAIL`);
   process.exit(fail ? 1 : 0);

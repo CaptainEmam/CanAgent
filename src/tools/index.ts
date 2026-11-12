@@ -535,6 +535,10 @@ const readTool: Tool = {
  *  friendly success, a repeat is phantom work → hard rejection. */
 const noOpWrites = new Map<string, number>();
 
+/** Content signatures rejected by the pollution guard (see writeTool): an
+ *  IDENTICAL re-send is the safety outlet — accepted once with a warning. */
+const pollutionReposts = new Map<string, true>();
+
 /** Shared write core: save + diff + python-syntax note (used by writeTool and
  *  the write→edit lift). */
 async function writeImpl(abs: string, p: string, content: string, cwd?: string): Promise<ToolResult> {
@@ -648,6 +652,15 @@ async function editImpl(abs: string, p: string, oldStr: string, newStr: string, 
       oldStr = crlfOld;
       newStr = newStr.replace(/\r?\n/g, "\r\n");
     }
+  }
+  // TRAILING-NEWLINE TOLERANCE (2026-11-13): read no longer renders the
+  // phantom empty entry after a trailing "\n" (readlines convention), so a
+  // model copying the FILE TAIL appends a "\n" the file may not actually
+  // have. Match the tail WITHOUT it instead of burning a "not found" round;
+  // newString is applied verbatim (a "\n" in it ends up in the file — that
+  // is the model's explicit choice for the new tail).
+  if (!content.includes(oldStr) && oldStr.endsWith("\n") && content.endsWith(oldStr.slice(0, -1))) {
+    oldStr = oldStr.slice(0, -1);
   }
   let count = 0;
   let idx = 0;
@@ -890,22 +903,41 @@ const writeTool: Tool = {
     // READ-OUTPUT POLLUTION GUARD (2026-11-13): the model pastes WHOLE read
     // results into write content — the numbered `   N: ` prefixes and the
     // `[file: N lines total]` metadata line are read decorations, never file
-    // text (same disease as the oldString contamination catch). Numbered-line
-    // pollution needs ≥3 hits so genuinely numbered content never trips it.
+    // text (same disease as the oldString contamination catch). The numbered
+    // shape must match read EXACTLY: consecutive ASCENDING numbers (a read
+    // block) — NOT any "N:" (YAML numeric keys 10:/20:/30: never trip it).
+    // SAFETY OUTLET: an IDENTICAL content re-sent after a rejection is
+    // accepted with a warning — insistence means the text is genuinely
+    // intended, and the user sees exactly what landed.
     const mdHits = (args.content.match(/\[file: \d+ lines? total\]/g) || []).length;
-    const numHits = (args.content.match(/^\s*\d{1,5}:\s/gm) || []).length;
-    if (mdHits > 0 || numHits >= 3) {
-      throw new ToolError(
-        `WRITE REJECTED — the content looks like raw read-tool OUTPUT, not file text: ` +
-          (mdHits > 0 ? `it contains the read metadata line \`[file: N lines total]\` (${mdHits}×). ` : "") +
-          (numHits >= 3 ? `it contains ${numHits} lines with read's \`   N: \` line-number prefixes. ` : "") +
-          `Those are read decorations, NEVER file content. Write the RAW text only — drop every \`   N: \` prefix and the \`[file: ...]\` line. Your file was NOT written. ` +
-          `(If such text is genuinely intended as file content, build it so the pattern differs — e.g. quote the bracket or use a leading marker per line.)`,
-      );
+    const numMatches = [...args.content.matchAll(/^\s*(\d{1,5}):\s/gm)].map((m) => Number(m[1]));
+    const isReadBlock =
+      numMatches.length >= 3 && numMatches.every((n, i) => i === 0 || n === numMatches[i - 1] + 1);
+    const suspicious = mdHits > 0 || isReadBlock;
+    let pollutionWarning = "";
+    if (suspicious) {
+      if (!pollutionReposts.has(args.content)) {
+        if (pollutionReposts.size > 50) pollutionReposts.clear(); // bounded memory
+        pollutionReposts.set(args.content, true);
+        throw new ToolError(
+          `WRITE REJECTED — the content looks like raw read-tool OUTPUT, not file text: ` +
+            (mdHits > 0 ? `it contains the read metadata line \`[file: N lines total]\` (${mdHits}×). ` : "") +
+            (isReadBlock ? `it contains a READ-STYLE NUMBERED BLOCK (${numMatches.length} consecutive \`   N: \` lines, ascending like read output). ` : "") +
+            `Those are read decorations, NEVER file content. Write the RAW text only — drop every \`   N: \` prefix and the \`[file: ...]\` line. Your file was NOT written. ` +
+            `(If such text is genuinely intended as file content, re-send the EXACT same content once more and it will be accepted with a warning.)`,
+        );
+      }
+      pollutionReposts.delete(args.content);
+      pollutionWarning =
+        `\nWARNING: accepted on re-send — this content looks like read-tool output ` +
+        `(metadata line: ${mdHits}×; consecutive numbered lines: ${numMatches.length}×) but you re-sent it IDENTICALLY after the rejection, so it was written as-is. ` +
+        `If that was not deliberate, re-check the file.`;
     }
     const p = str(args, "path");
     const abs = await resolveMutableInCwd(ctx, p);
-    return writeImpl(abs, p, args.content, ctx.cwd);
+    const res = await writeImpl(abs, p, args.content, ctx.cwd);
+    if (pollutionWarning) res.output += pollutionWarning;
+    return res;
   },
 };
 
