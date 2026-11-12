@@ -67,14 +67,26 @@ const I18N = {
     checking: "جارٍ الاتصال…", connected: "متصل", disconnected: "غير متصل",
     workspace: "مجلد العمل", workspaceLabel: "مساحة العمل", chooseFolder: "تغيير مساحة العمل", undoBtn: "تراجع", settings: "الإعدادات",
     recheckTitle: "تحديث الاتصال",
-    running: "يعمل الآن", stop: "إيقاف", send: "<svg viewBox='0 0 16 16' width='14' height='14' fill='none' stroke='currentColor' stroke-width='1.4' stroke-linecap='round' stroke-linejoin='round' style='display:block'><path d='M14.2 1.8L7.3 14l-2.5-5.5L1.8 6l12.4-4.2z'/><path d='M14.2 1.8L4.8 8.5'/></svg>",
+    running: "يعمل الآن", stop: "إيقاف", send: "<svg viewBox='0 0 16 16' width='16' height='16' fill='none' stroke='currentColor' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round' style='display:block'><path d='M14.2 1.8L7.3 14l-2.5-5.5L1.8 6l12.4-4.2z'/><path d='M14.2 1.8L4.8 8.5'/></svg>",
     welcomeTitle: "جاهز ننفذ أول مهمة؟",
     welcomeSub: "اكتب مهمة برمجية وسأنفذها داخل مجلد العمل — قراءة، تعديل، تشغيل أوامر — خطوة بخطوة أمامك.",
     sugTour: "فهم بنية المشروع", sugTests: "اكتب اختبارات", sugRefactor: "حسّن كودًا", sugBug: "أصلح خطأً",
     needsApproval: "طلب إذن", approve: "✓ موافقة", deny: "✗ رفض",
     workflows: "سير العمل", workflowsTitle: "مركز تشغيلات سير العمل",
+    // composer overhaul (12/11)
+    composerHint: "Enter للإرسال · Shift+Enter سطر جديد",
+    attachFile: "ملف", attachImage: "صورة", attachFolder: "مجلد",
+    modelReasonTitle: "الموديل ومستوى التفكير",
+    busyPlaceholder: "اكتب متابعة — هتدخل الطابور…",
+    noModelsMatch: "مفيش موديل مطابق", modelsCount: (n) => `${n} موديل`,
+    refreshModels: "تحديث", modelsError: "فشل تحميل الموديلات — اتأكد من سيرفر الموديل",
+    recentLabel: "الأحدث", groupLocal: "محلي", groupApi: "API",
+    reasoningLabel: "مستوى التفكير",
+    reasoningDescLow: "أسرع وتفكير أقصر", reasoningDescMedium: "متوازن", reasoningDescHigh: "تفكير أعمق للمهام الصعبة",
+    reasoningDescOff: "بلا تفكير — أسرع رد",
+    noReasoning: "الموديل ده مفيهوش إعداد تفكير",
     wfcenterTitle: "▦ تشغيلات الـworkflow", wfcEmpty: "لا توجد تشغيلات workflow بعد.", wfcStop: "إيقاف التشغيل",
-    inputPlaceholder: "اكتب متابعة — هتدخل الطابور…",
+    inputPlaceholder: "اطلب من CanAgent يبني حاجة…",
     planPlaceholder: "وضع التخطيط — قراءة وتحليل فقط… (Enter للإرسال)",
     modeBuild: "وصول كامل",
     modePlan: "تخطيط (قراءة فقط)",
@@ -166,14 +178,26 @@ const I18N = {
     checking: "Connecting…", connected: "Connected", disconnected: "Offline",
     workspace: "Workspace", workspaceLabel: "Workspace", chooseFolder: "Change workspace", undoBtn: "Undo", settings: "Settings",
     recheckTitle: "Reconnect / refresh",
-    running: "Running", stop: "Stop", send: "<svg viewBox='0 0 16 16' width='14' height='14' fill='none' stroke='currentColor' stroke-width='1.4' stroke-linecap='round' stroke-linejoin='round' style='display:block'><path d='M14.2 1.8L7.3 14l-2.5-5.5L1.8 6l12.4-4.2z'/><path d='M14.2 1.8L4.8 8.5'/></svg>",
+    running: "Running", stop: "Stop", send: "<svg viewBox='0 0 16 16' width='16' height='16' fill='none' stroke='currentColor' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round' style='display:block'><path d='M14.2 1.8L7.3 14l-2.5-5.5L1.8 6l12.4-4.2z'/><path d='M14.2 1.8L4.8 8.5'/></svg>",
     welcomeTitle: "Ready for your first task?",
     welcomeSub: "Describe a coding task and I'll execute it inside the workspace — read, edit, run commands — step by step, live.",
     sugTour: "Understand the codebase", sugTests: "Write tests", sugRefactor: "Refactor code", sugBug: "Fix a bug",
     needsApproval: "Approval requested", approve: "✓ Approve", deny: "✗ Deny",
     workflows: "Workflows", workflowsTitle: "Workflow runs center",
+    // composer overhaul (12/11)
+    composerHint: "Enter to send · Shift+Enter for a new line",
+    attachFile: "File", attachImage: "Image", attachFolder: "Folder",
+    modelReasonTitle: "Model & reasoning effort",
+    busyPlaceholder: "Keep typing to queue follow-up changes",
+    noModelsMatch: "No models match", modelsCount: (n) => `${n} model${n === 1 ? "" : "s"}`,
+    refreshModels: "Refresh", modelsError: "Couldn't load models — check the model server",
+    recentLabel: "Recent", groupLocal: "Local", groupApi: "API",
+    reasoningLabel: "Reasoning effort",
+    reasoningDescLow: "faster, shorter thinking", reasoningDescMedium: "balanced", reasoningDescHigh: "deeper thinking for hard tasks",
+    reasoningDescOff: "no thinking — fastest replies",
+    noReasoning: "This model has no reasoning settings",
     wfcenterTitle: "▦ Workflow runs", wfcEmpty: "No workflow runs yet.", wfcStop: "Stop run",
-    inputPlaceholder: "Keep typing to queue follow-up changes",
+    inputPlaceholder: "Ask CanAgent to build something…",
     planPlaceholder: "Plan mode — read-only: explore, analyze, ask… (Enter to send)",
     modeBuild: "Full access",
     modePlan: "Plan (read-only)",
@@ -520,18 +544,42 @@ function bindUI() {
     if (S.busy) { await baseFetch("/api/stop", { method: "POST" }); return; }
     send();
   };
-  $("btn-attach").onclick = () => $("file-input").click();
-  $("file-input").onchange = async (e) => {
+  // ATTACH MENU (user spec 12/11): one [+] button → file / image / folder;
+  // the clamp+counter chip is gone (chips above the box carry the state).
+  $("btn-attach").onclick = (e) => {
+    e.stopPropagation();
+    $("attach-menu").classList.toggle("hidden");
+  };
+  document.addEventListener("click", (e) => {
+    const menu = $("attach-menu");
+    if (menu && !menu.classList.contains("hidden") && !menu.contains(e.target) && e.target !== $("btn-attach")) menu.classList.add("hidden");
+  });
+  document.querySelectorAll("#attach-menu button").forEach((b) => {
+    b.onclick = () => {
+      $("attach-menu").classList.add("hidden");
+      $(b.dataset.act === "image" ? "image-input" : b.dataset.act === "folder" ? "folder-input" : "file-input").click();
+    };
+  });
+  const handleFiles = async (e) => {
     const files = [...(e.target?.files ?? [])];
     for (const f of files) await addAttachmentFile(f);
     e.target.value = ""; // allow re-picking the same file later
+  };
+  $("file-input").onchange = handleFiles;
+  $("image-input").onchange = handleFiles;
+  // folder attach: every file inside arrives with a webkitRelativePath —
+  // keep it as the chip name so nested structure stays readable
+  $("folder-input").onchange = async (e) => {
+    const files = [...(e.target?.files ?? [])];
+    for (const f of files) await addAttachmentFile(f, f.webkitRelativePath || f.name);
+    e.target.value = "";
   };
   bindDragDrop();
   $("btn-approve").onclick = () => answerApproval(true);
   $("btn-deny").onclick = () => answerApproval(false);
   $("btn-clear-activity").onclick = clearActivity;
   bindPanel(); // tabs + collapse + drag-resize
-  bindReasoningPill(); // REASONING CONTROLLER — dropdown next to the model pill
+  // reasoning level is controlled inside the model·reasoning popover now
   // MODEL SELECT removed from the sidebar (5.4 UX): the composer pill's
   // picker is the single model surface — guard every legacy reference.
   const msEl = $("model-select");
@@ -541,14 +589,15 @@ function bindUI() {
   // Model-name field gets a ▾ browse button with the same list — both feed
   // the same onPick → quickSave → syncModelPill path, so all surfaces stay
   // in lockstep.
-  $("model-pill").onclick = () => openModelPicker($("model-pill"), (m) => void quickSave({ model: m }));
+  $("model-pill").onclick = () => openModelPicker($("model-pill"), (m) => void quickSave({ model: m }),
+    { withReasoning: true, closeOnPick: false }); // stay open to tune effort
   const cfgBrowse = $("cfg-model-browse");
   if (cfgBrowse) cfgBrowse.onclick = () => openModelPicker(cfgBrowse, (m) => {
     $("cfg-model").value = m;
     // AUTOSAVE (user spec: pick = save): a programmatic value set fires no
     // events — dispatch `change` so the live-save listener persists it.
     $("cfg-model").dispatchEvent(new Event("change", { bubbles: true }));
-  });
+  }, { closeOnPick: true });
 
   const input = $("input");
   input.addEventListener("keydown", (e) => {
@@ -557,7 +606,9 @@ function bindUI() {
   input.addEventListener("input", () => {
     input.style.height = "auto";
     input.style.height = Math.min(input.scrollHeight, 180) + "px";
+    updateSendEnabled(); // empty box + no attachments → Send greyed out
   });
+  updateSendEnabled();
   document.addEventListener("keydown", (e) => {
     // Y key approval (like the TUI) — Escape moved to the unified handler (UX 1.0)
     if ((e.key === "y" || e.key === "Y" || e.key === "ن") && !document.activeElement.matches("input,textarea,select") && S.pendingApprovalId) answerApproval(true);
@@ -941,9 +992,7 @@ function renderAttachments() {
   if (!row) return;
   row.innerHTML = "";
   row.classList.toggle("hidden", !S.attachments.length);
-  // VIDEO-SPEC: the composer bar shows the live context count "◱ N"
-  const cc = $("ctx-chip");
-  if (cc) { const n = cc.querySelector("#ctx-count"); if (n) n.textContent = String(S.attachments.length); else cc.textContent = "◱ " + S.attachments.length; }
+  updateSendEnabled(); // empty composer + no attachments → Send disabled
   for (const a of S.attachments) {
     const chip = document.createElement("div");
     chip.className = "attach-chip" + (a.error ? " bad" : "") + (a.loading ? " loading" : "");
@@ -955,9 +1004,11 @@ function renderAttachments() {
       : a.loading ? "…"
       : a.kind === "image" ? Math.ceil((a.dataUrl || "").length / 1024) + "K"
       : Math.ceil((a.text || "").length / 1024) + "K";
+    // user spec 12/11: chip name ellipsizes in CSS — the FULL name lives in
+    // the tooltip (no more 26-char truncation here)
     chip.innerHTML =
       thumb +
-      `<span class="a-name" title="${escAttr(a.name)}">${esc(short(a.name, 26))}</span>` +
+      `<span class="a-name" title="${escAttr(a.name)}">${esc(a.name)}</span>` +
       `<span class="a-size mono">${sizeTxt}</span>`;
     const del = document.createElement("button");
     del.className = "a-del";
@@ -968,21 +1019,21 @@ function renderAttachments() {
   }
 }
 
-async function addAttachmentFile(file) {
+async function addAttachmentFile(file, nameOverride) {
   if (S.attachments.length >= MAX_ATTACHMENTS) { addDim("⚠ " + (I18N[S.lang].attachMax || "أقصى عدد مرفقات: 10")); return; }
-  const a = { name: file.name, text: "", loading: true };
+  const a = { name: nameOverride || file.name, text: "", loading: true };
   S.attachments.push(a);
   renderAttachments();
   try {
-    if (IMAGE_EXTS.test(file.name)) {
+    if (IMAGE_EXTS.test(a.name)) {
       // VISION attachment — decoded, downscaled ≤1600px, sent as a data URL
       if (file.size > 12 * 1024 * 1024) throw new Error(I18N[S.lang].attachTooBigExtract);
       a.kind = "image";
       a.dataUrl = await downscaleImage(file, 1600);
-    } else if (TEXT_EXTS.test(file.name)) {
+    } else if (TEXT_EXTS.test(a.name)) {
       if (file.size > MAX_FILE_BYTES) throw new Error(I18N[S.lang].attachTooBig);
       a.text = await file.text();
-    } else if (DOC_EXTS.test(file.name)) {
+    } else if (DOC_EXTS.test(a.name)) {
       if (file.size > 12 * 1024 * 1024) throw new Error(I18N[S.lang].attachTooBigExtract);
       const b64 = await new Promise((res, rej) => {
         const r = new FileReader();
@@ -992,7 +1043,7 @@ async function addAttachmentFile(file) {
       });
       const r = await baseFetch("/api/extract", {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name: file.name, dataB64: b64 }),
+        body: JSON.stringify({ name: a.name, dataB64: b64 }),
       });
       const j = await r.json();
       if (!j.ok) throw new Error(j.error || "extract failed");
@@ -2212,36 +2263,10 @@ function stopBrowserStream() {
 }
 /* REASONING CONTROLLER — composer dropdown pill (next to the model pill):
  * select a level → instant quickSave → the pill text mirrors the level. */
-function syncReasoningPill() {
-  const lvl = (S.config && S.config.reasoning && S.config.reasoning.level) || "medium";
-  const el = $("reasoning-pill-level");
-  if (el) el.textContent = lvl;
-  document.querySelectorAll("#reasoning-menu button").forEach((b) => {
-    b.classList.toggle("active", b.getAttribute("data-v") === lvl);
-  });
-}
-function bindReasoningPill() {
-  const wrap = $("reasoning-pill-wrap");
-  const menu = $("reasoning-menu");
-  if (!wrap || wrap.dataset.bound) return;
-  wrap.dataset.bound = "1";
-  $("reasoning-pill").onclick = (e) => {
-    e.stopPropagation();
-    syncReasoningPill();
-    menu.classList.toggle("hidden");
-  };
-  document.querySelectorAll("#reasoning-menu button").forEach((b) => {
-    b.onclick = async (e) => {
-      e.stopPropagation();
-      await quickSave({ reasoning: { level: b.getAttribute("data-v") } });
-      syncReasoningPill();
-      menu.classList.add("hidden");
-    };
-  });
-  document.addEventListener("click", (e) => {
-    if (!wrap.contains(e.target)) menu.classList.add("hidden");
-  });
-}
+/* REASONING CONTROLLER (user spec 12/11): the reasoning level now lives in
+ * the combined model·reasoning pill + popover's sticky segmented control —
+ * no separate dropdown. Both sync fns funnel through syncModelPill. */
+function syncReasoningPill() { syncModelPill(); }
 function bindPanel() {
   const panel = $("activity-panel");
   bindBrowserPanel();
@@ -2509,12 +2534,24 @@ function syncModeChrome(mode) {
  *  2026-11-05: also mirrors the header model name — one function keeps BOTH
  *  the pill and #top-model in sync with S.config.model everywhere. */
 function syncModelPill() {
+  // COMBINED MODEL·REASONING PILL (user spec 12/11): one button shows
+  // "<short model name> · <Level> ⌄"; when the model has no reasoning
+  // support the sep + level hide and only the name remains.
   const raw = String((S.config && S.config.model) || "CanAgent");
-  const short = raw.split(/[\\/]/).pop().replace(/\.gguf$/i, "") || raw;
+  const short = modelDisplayName(raw);
   const mp = $("model-pill-name");
   if (mp) {
     mp.textContent = short;
-    mp.title = raw;
+    mp.title = raw; // full name (paths included) lives in the tooltip
+  }
+  const supported = modelSupportsReasoning(raw);
+  const lvl = nearestReasoningLevel((S.config && S.config.reasoning && S.config.reasoning.level) || "medium");
+  const sep = $("mr-sep");
+  if (sep) sep.classList.toggle("hidden", !supported);
+  const lvlEl = $("mr-level");
+  if (lvlEl) {
+    lvlEl.classList.toggle("hidden", !supported);
+    lvlEl.textContent = lvl[0].toUpperCase() + lvl.slice(1);
   }
   const tm = $("top-model"); // removed (tagline) — null-safe
   if (tm) tm.textContent = raw;
@@ -3163,18 +3200,38 @@ async function answerApproval(ok) {
   if (!ok) addDim("— denied —");
 }
 
+/* SEND ENABLEMENT (user spec 12/11): greyed out when the box is empty AND
+ * there are no attachments; while the agent runs the button is Stop —
+ * always enabled so a runaway turn can be killed. */
+function updateSendEnabled() {
+  const btn = $("btn-send");
+  if (!btn) return;
+  const hasText = !!($("input").value || "").trim();
+  btn.disabled = !S.busy && !hasText && !S.attachments.length;
+}
+
 function setBusy(b) {
   S.busy = b;
   setFilesPolling(b); // live reconcile while the agent works
   // streaming scroll: kill smooth-scroll while events pour in (they fight)
   $("chat").classList.toggle("agent-streaming", b);
   // UNIFIED ACTION BUTTON: ➤ send (idle) ⇄ ■ stop (running) — the SHAPE
-  // changes (user spec): a CSS-drawn white square while running
+  // changes (user spec): a CSS-drawn white square while running, SAME size
+  // and accent colors as Send
   const btn = $("btn-send");
   btn.classList.toggle("stop", b);
   btn.innerHTML = b ? '<span class="stop-square"></span>' : (I18N[S.lang].send || "➤");
   btn.title = b ? "Stop" : "";
   document.body.classList.toggle("agent-busy", b);
+  // BUSY PLACEHOLDER (user spec): idle = "Ask CanAgent to build something…",
+  // running = "Keep typing to queue follow-up changes"
+  const input = $("input");
+  if (input) {
+    input.placeholder = b
+      ? (I18N[S.lang].busyPlaceholder || I18N[S.lang].inputPlaceholder)
+      : (S.mode === "plan" ? I18N[S.lang].planPlaceholder : I18N[S.lang].inputPlaceholder);
+  }
+  updateSendEnabled();
   if (b) showSpinner(); else hideSpinner();
   // a finished turn may have committed a new shadow-git batch → re-arm Undo
   if (!b) void syncUndoState();
@@ -4089,6 +4146,10 @@ async function refreshModels() {
     clearTimeout(t);
     const { models, error } = await r.json();
     S.models = Array.isArray(models) ? models : [];
+    // surfaced by the composer popover's refresh flow (error row + footer)
+    S.modelsError = (!S.models.length && error)
+      ? (I18N[S.lang].modelsError + " — " + String(error).slice(0, 80))
+      : null;
     const sel = $("model-select"); // removed from the sidebar — null-safe now
     const dl = $("model-list"); // datalist removed — null-safe now
     if (sel) sel.innerHTML = "";
@@ -4128,6 +4189,7 @@ async function refreshModels() {
     }
   } catch {
     S.models = [];
+    S.modelsError = I18N[S.lang].modelsError;
     dot.className = "dot bad";
     txt.textContent = I18N[S.lang].disconnected;
     showConnBanner(true, I18N[S.lang].connBanner);
@@ -4627,52 +4689,262 @@ function bindSettingsLiveSave() {
  * opens anchored to `anchor`, lists the full S.models snapshot (plus the
  * configured model even when the catalog omits it), live-filtered; pick →
  * onPick(value). Closes on outside click / Esc / re-click on the anchor. */
-function openModelPicker(anchor, onPick) {
+/* ─── MODEL · REASONING helpers (user spec 12/11) ────────────
+ * The catalog's model ids are plain strings (local gguf paths or provider
+ * ids) — everything display-related is DERIVED here: short name, quant
+ * badge, Local/API grouping, reasoning-support heuristic. */
+function modelDisplayName(id) {
+  return String(id).split(/[\\/]/).pop().replace(/\.(gguf|safetensors|bin)$/i, "") || String(id);
+}
+function modelQuant(id) {
+  const m = modelDisplayName(id).match(/\b(IQ\d+[A-Z0-9_]*|Q\d+[_A-Z0-9]*|BF16|F16|F32|FP16|MLX)\b/i);
+  return m ? m[1].toUpperCase() : "";
+}
+function isLocalModelId(id) {
+  return /[\\/]/.test(String(id)) || /\.(gguf|safetensors|bin)$/i.test(String(id));
+}
+function modelSupportsReasoning(id) {
+  // heuristic — mirrors the server's wire-side soft switches (qwen / gpt-oss
+  // / harmony / r1-style thinking models); everything else ignores the knob
+  return /(qwen|qwq|gpt-oss|harmony|deepseek-r\d|thinking|reason|magistral|nemotron)/i.test(String(id));
+}
+function providerLabel() {
+  // hostname only (no port) so "localhost:1234" still matches the local-host
+  // check in the group labels — a local LM Studio must never show as "API — localhost"
+  try { return new URL(String((S.config && S.config.baseURL) || "")).hostname || ""; } catch { return ""; }
+}
+const RECENT_MODELS_KEY = "ca-recent-models";
+function recentModels() {
+  try { const v = JSON.parse(store.get(RECENT_MODELS_KEY) || "[]"); return Array.isArray(v) ? v.slice(0, 3) : []; }
+  catch { return []; }
+}
+function pushRecentModel(m) {
+  try {
+    const list = recentModels().filter((x) => x !== m);
+    list.unshift(m);
+    store.set(RECENT_MODELS_KEY, JSON.stringify(list.slice(0, 3)));
+  } catch { /* storage unavailable — recents are a nicety, never fatal */ }
+}
+const REASONING_LEVELS = ["off", "low", "medium", "high"];
+function nearestReasoningLevel(saved) {
+  if (REASONING_LEVELS.includes(saved)) return saved;
+  return "medium"; // unknown value → balanced (off is now a first-class option)
+}
+
+/* The MODEL·REASONING popover (opens UPWARD above the pill; a bottom sheet
+ * on narrow screens). Two zones: scrollable model area on top, a sticky
+ * reasoning segmented control pinned at the bottom. Selecting a model does
+ * NOT close — the user tunes effort right after. Esc / outside click close.
+ * Also reused by the Settings browse button (closeOnPick there). */
+function openModelPicker(anchor, onPick, opts = {}) {
   const picker = $("model-picker");
   if (!picker || !anchor) return;
   if (!picker.classList.contains("hidden") && picker._anchor === anchor) {
     picker.classList.add("hidden");
     return;
   }
-  const models = (Array.isArray(S.models) && S.models.length ? S.models.slice() : []);
-  const cur = String((S.config && S.config.model) || "");
-  if (cur && !models.includes(cur)) models.unshift(cur);
+  const closeOnPick = !!opts.closeOnPick;
   picker._anchor = anchor;
   picker.innerHTML = "";
+  picker.classList.remove("mp-sheet");
+
+  const t = I18N[S.lang];
   const filter = document.createElement("input");
   filter.className = "mp-filter";
-  filter.placeholder = I18N[S.lang].pickerFilter || "filter…";
+  filter.placeholder = t.pickerFilter || "filter…";
   filter.spellcheck = false;
   const listBox = document.createElement("div");
+  listBox.className = "mp-body";
+  const foot = document.createElement("div");
+  foot.className = "mp-foot";
+
+  let cur = String((S.config && S.config.model) || "");
+  let activeIdx = -1;
+  let itemButtons = [];
+
+  // sticky reasoning zone (composer only — settings browse stays a plain list)
+  let segButtons = [], descEl = null;
+  let reasoningZone = null;
+  if (opts.withReasoning) {
+    reasoningZone = document.createElement("div");
+    reasoningZone.className = "mp-reasoning";
+    reasoningZone.innerHTML =
+      `<div class="mpr-label">${esc(t.reasoningLabel)}</div>` +
+      `<div class="mpr-seg">${REASONING_LEVELS.map((l) =>
+        `<button class="mpr-btn" data-l="${l}">${l[0].toUpperCase() + l.slice(1)}</button>`).join("")}</div>` +
+      `<div class="mpr-desc"></div>` +
+      `<div class="mpr-none hidden">${esc(t.noReasoning)}</div>`;
+  }
+
+  const reasonLevel = () => nearestReasoningLevel((S.config && S.config.reasoning && S.config.reasoning.level) || "medium");
+  const renderReasoning = () => {
+    if (!reasoningZone) return;
+    const supported = modelSupportsReasoning(cur);
+    const lvl = nearestReasoningLevel((S.config && S.config.reasoning && S.config.reasoning.level) || "medium");
+    reasoningZone.querySelector(".mpr-none").classList.toggle("hidden", supported);
+    segButtons = [...reasoningZone.querySelectorAll(".mpr-btn")];
+    segButtons.forEach((b) => {
+      const l = b.dataset.l;
+      b.classList.toggle("active", supported && l === lvl);
+      b.classList.toggle("dim", !supported);
+      b.disabled = !supported;
+      b.onclick = async (e) => {
+        e.stopPropagation();
+        await quickSave({ reasoning: { level: l } });
+        renderReasoning();
+      };
+      b.onkeydown = (e) => {
+        if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
+          e.preventDefault();
+          const i = segButtons.indexOf(document.activeElement);
+          const next = (i + (e.key === "ArrowRight" ? 1 : -1) + segButtons.length) % segButtons.length;
+          segButtons[next].focus();
+        }
+      };
+    });
+    descEl = reasoningZone.querySelector(".mpr-desc");
+    const descKey = { off: "reasoningDescOff", low: "reasoningDescLow", medium: "reasoningDescMedium", high: "reasoningDescHigh" }[lvl];
+    descEl.textContent = supported ? `${lvl[0].toUpperCase() + lvl.slice(1)} — ${t[descKey]}` : "";
+  };
+
+  const skeleton = () => {
+    listBox.innerHTML = "";
+    for (let i = 0; i < 4; i++) {
+      const s = document.createElement("div");
+      s.className = "mp-skel-row";
+      listBox.appendChild(s);
+    }
+  };
+
   const render = (q) => {
     listBox.innerHTML = "";
-    const ql = (q || "").toLowerCase();
-    let shown = 0;
-    for (const m of models) {
-      if (ql && !m.toLowerCase().includes(ql)) continue;
-      shown++;
+    activeIdx = -1;
+    itemButtons = [];
+    const ql = (q || "").trim().toLowerCase();
+    const models = (Array.isArray(S.models) && S.models.length ? S.models.slice() : []);
+    if (cur && !models.includes(cur)) models.unshift(cur);
+
+    const match = (m) => !ql ||
+      modelDisplayName(m).toLowerCase().includes(ql) ||
+      String(m).toLowerCase().includes(ql) ||
+      providerLabel().toLowerCase().includes(ql) ||
+      modelQuant(m).toLowerCase().includes(ql);
+
+    // groups: Local first, then API — <provider host>
+    const groups = [];
+    const locals = models.filter(isLocalModelId).filter(match);
+    const apis = models.filter((m) => !isLocalModelId(m)).filter(match);
+    if (locals.length) groups.push({ label: t.groupLocal, items: locals });
+    if (apis.length) {
+      const host = providerLabel();
+      const isLocalHost = /^(localhost|127\.0\.0\.1|\[::1\]|0\.0\.0\.0|.*\.local)$/i.test(host);
+      groups.push({ label: host && !isLocalHost ? `${t.groupApi} — ${host}` : t.groupApi, items: apis });
+    }
+
+    // Recent — last 3 used models, top of the list while not filtering
+    if (!ql) {
+      const rec = recentModels().filter((m) => models.includes(m)).slice(0, 3);
+      if (rec.length) {
+        const sec = document.createElement("div");
+        sec.className = "mp-group";
+        sec.innerHTML = `<div class="mp-group-label">${esc(t.recentLabel)}</div>`;
+        for (const m of rec) sec.appendChild(makeItem(m));
+        listBox.appendChild(sec);
+      }
+    }
+    for (const g of groups) {
+      if (!g.items.length) continue; // empty groups stay hidden
+      const sec = document.createElement("div");
+      sec.className = "mp-group";
+      sec.innerHTML = `<div class="mp-group-label">${esc(g.label)}</div>`;
+      for (const m of g.items) sec.appendChild(makeItem(m));
+      listBox.appendChild(sec);
+    }
+    if (!itemButtons.length) {
+      listBox.innerHTML = `<div class="mp-empty">${esc(t.noModelsMatch)}</div>`;
+    }
+    const total = itemButtons.length;
+    foot.querySelector(".mp-count").textContent = t.modelsCount ? t.modelsCount(total) : `${total}`;
+    function makeItem(m) {
       const b = document.createElement("button");
       b.className = "mp-item" + (m === cur ? " current" : "");
-      b.textContent = m;
-      b.onclick = () => { picker.classList.add("hidden"); onPick(m); };
+      const name = modelDisplayName(m);
+      const sub = isLocalModelId(m) ? String(m) : providerLabel();
+      const quant = modelQuant(m);
+      b.innerHTML =
+        `<span class="mp-item-main">` +
+        `<span class="mp-name">${esc(name)}</span>` +
+        (sub && sub !== name ? `<span class="mp-sub" title="${escAttr(m)}">${esc(sub)}</span>` : "") +
+        `</span>` +
+        (quant ? `<span class="mp-quant mono">${esc(quant)}</span>` : "") +
+        `<span class="mp-check">✓</span>`;
+      b.onclick = () => pick(m);
+      b.onmouseenter = () => setActive(itemButtons.indexOf(b));
       listBox.appendChild(b);
+      itemButtons.push(b);
+      return b;
     }
-    if (!shown) listBox.innerHTML = '<div class="mp-empty">—</div>';
   };
-  render("");
+
+  const setActive = (i) => {
+    if (!itemButtons.length) return;
+    activeIdx = Math.max(0, Math.min(itemButtons.length - 1, i));
+    itemButtons.forEach((b, j) => b.classList.toggle("kb-active", j === activeIdx));
+    itemButtons[activeIdx].scrollIntoView({ block: "nearest" });
+  };
+
+  const pick = (m) => {
+    cur = m;
+    pushRecentModel(m);
+    onPick(m); // quickSave → syncModelPill/syncReasoningPill update the pill live
+    render(filter.value);
+    renderReasoning();
+    if (closeOnPick) close();
+  };
+
+  // foot: match count + refresh (with skeleton while loading)
+  foot.innerHTML =
+    `<span class="mp-count"></span>` +
+    `<button class="mp-refresh">${esc(t.refreshModels)}</button>`;
+  foot.querySelector(".mp-refresh").onclick = async () => {
+    skeleton();
+    await refreshModels();
+    render(filter.value);
+    renderReasoning();
+    if (S.modelsError) listBox.innerHTML = `<div class="mp-error">${esc(S.modelsError)}</div>`;
+  };
+
   filter.oninput = () => render(filter.value);
-  picker.append(filter, listBox);
+  filter.onkeydown = (e) => {
+    if (e.key === "ArrowDown") { e.preventDefault(); setActive(activeIdx < 0 ? 0 : activeIdx + 1); }
+    else if (e.key === "ArrowUp") { e.preventDefault(); setActive(activeIdx < 0 ? 0 : activeIdx - 1); }
+    else if (e.key === "Enter") { e.preventDefault(); const b = itemButtons[activeIdx >= 0 ? activeIdx : 0]; if (b) b.click(); }
+    else if (e.key === "Tab" && segButtons.length) { e.preventDefault(); segButtons[0].focus(); }
+  };
+
+  if ((S.models || []).length > 6) picker.append(filter); // filter only when the list is long
+  picker.append(listBox, foot);
+  if (reasoningZone) picker.append(reasoningZone);
+
   picker.classList.remove("hidden");
+  renderReasoning();
+  render("");
   const r = anchor.getBoundingClientRect();
-  picker.style.visibility = "hidden";
-  picker.style.left = "0px"; picker.style.top = "0px";
-  const pw = picker.offsetWidth, ph = picker.offsetHeight;
-  const left = Math.max(8, Math.min(window.innerWidth - pw - 8, r.left));
-  const below = window.innerHeight - r.bottom;
-  const top = Math.max(8, (below > ph + 12 || below > r.top) ? (r.bottom + 6) : Math.max(8, r.top - ph - 6));
-  picker.style.left = left + "px";
-  picker.style.top = top + "px";
-  picker.style.visibility = "";
+  const narrow = window.innerWidth <= 640;
+  if (narrow) {
+    picker.classList.add("mp-sheet"); // mobile: bottom sheet, CSS positions it
+    picker.style.left = ""; picker.style.top = "";
+  } else {
+    picker.style.visibility = "hidden";
+    picker.style.left = "0px"; picker.style.top = "0px";
+    const pw = picker.offsetWidth, ph = picker.offsetHeight;
+    const left = Math.max(8, Math.min(window.innerWidth - pw - 8, r.right - pw));
+    // OPEN UPWARD (user spec) — fall below only when there is no headroom
+    const top = (r.top > ph + 12) ? (r.top - ph - 6) : Math.max(8, Math.min(window.innerHeight - ph - 8, r.bottom + 6));
+    picker.style.left = left + "px";
+    picker.style.top = top + "px";
+    picker.style.visibility = "";
+  }
   filter.focus();
   const close = () => {
     picker.classList.add("hidden");
@@ -4683,7 +4955,7 @@ function openModelPicker(anchor, onPick) {
     if (picker.contains(e.target) || anchor.contains(e.target)) return;
     close();
   };
-  const onKey = (e) => { if (e.key === "Escape") close(); };
+  const onKey = (e) => { if (e.key === "Escape") { e.stopPropagation(); close(); } };
   setTimeout(() => {
     document.addEventListener("mousedown", onDoc, true);
     document.addEventListener("keydown", onKey, true);

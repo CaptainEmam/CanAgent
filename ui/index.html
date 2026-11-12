@@ -141,48 +141,49 @@
             </div>
           </div>
 
-          <!-- composer — centered in chat-col, away from the right panel -->
+          <!-- composer — centered in chat-col, away from the right panel.
+               Layout (user spec 12/11): left = [+ menu] [Build|Plan],
+               right = [Model · Reasoning ⌄] [Send]. 32px controls, 8px gaps,
+               NO vertical divider; attachments live in chips ABOVE the box. -->
           <footer class="composer">
             <div id="attachments-row" class="attachments-row hidden"></div>
             <div class="composer-card">
-              <textarea id="input" rows="2" data-i18n-placeholder="inputPlaceholder" placeholder="اكتب متابعة — هتدخل الطابور…"></textarea>
+              <textarea id="input" rows="2" data-i18n-placeholder="inputPlaceholder" placeholder="Ask CanAgent to build something…"></textarea>
               <div class="composer-bar">
-                <button class="icon-btn bar-plus" id="btn-attach" data-i18n-title="attachTitle" title="إرفاق ملف">
-                  <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M8 3v10M3 8h10"/></svg>
-                </button>
+                <div class="attach-wrap">
+                  <button class="icon-btn bar-plus" id="btn-attach" data-i18n-title="attachTitle" title="Attach file">
+                    <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M8 3v10M3 8h10"/></svg>
+                  </button>
+                  <div id="attach-menu" class="attach-menu hidden">
+                    <button data-act="file"><svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 1.8h5.2L12.2 5.3v8.9c0 .7-.6 1.3-1.3 1.3H3.5c-.7 0-1.3-.6-1.3-1.3V3.1c0-.7.6-1.3 1.3-1.3z"/><path d="M8.7 1.8v3.5h3.5"/></svg><span data-i18n="attachFile">File</span></button>
+                    <button data-act="image"><svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="2.8" width="12" height="10.4" rx="1.5"/><circle cx="5.6" cy="6.4" r="1.2"/><path d="M2.6 11.6l3.4-3.2 2.4 2.2 2.6-2.6 2.4 2.4"/></svg><span data-i18n="attachImage">Image</span></button>
+                    <button data-act="folder"><svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M1.8 4.1c0-.7.6-1.3 1.3-1.3h2.9l1.4 1.5h5.5c.7 0 1.3.6 1.3 1.3v6.2c0 .7-.6 1.3-1.3 1.3H3.1c-.7 0-1.3-.6-1.3-1.3V4.1z"/></svg><span data-i18n="attachFolder">Folder</span></button>
+                  </div>
+                </div>
                 <div class="composer-modes" role="group" aria-label="Agent mode">
                   <button class="cmode-btn active" id="mode-build" data-mode="build" title="Full access: write, edit and run commands">
-                    <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M9 1.8L3.5 9h4.2L7 14.2 12.5 7H8.3z"/></svg>
+                    <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M9 1.8L3.5 9h4.2L7 14.2 12.5 7H8.3z"/></svg>
                     <span data-i18n="modeBuildShort">Build</span>
                   </button>
                   <button class="cmode-btn" id="mode-plan" data-mode="plan" title="Read-only: explore, analyze and plan">
-                    <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="6"/><path d="M10.4 5.6L9 9l-3.4 1.4L7 7z"/></svg>
+                    <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="6"/><path d="M10.4 5.6L9 9l-3.4 1.4L7 7z"/></svg>
                     <span data-i18n="modePlanShort">Plan</span>
                   </button>
                 </div>
-                <span class="ctx-chip mono" id="ctx-chip" title="المرفقات"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" style="display:block"><path d="m14.3 7.4-6.1 6.1a4 4 0 0 1-5.7-5.7l5.7-5.7a2.7 2.7 0 0 1 3.8 3.8l-5.7 5.7a1.3 1.3 0 0 1-1.9-1.9l5.7-5.6"/></svg> <span id="ctx-count">0</span></span>
                 <span class="bar-spacer"></span>
-                <button id="model-pill" class="model-pill" title="الموديل — افتح الإعدادات">
-                  <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="2.5" y="2.5" width="11" height="11" rx="3"/><circle cx="8" cy="8" r="2.2"/></svg>
-                  <span id="model-pill-name">CanAgent</span><span class="mp-chev">⌄</span>
+                <button id="model-pill" class="model-pill model-reason-pill" data-i18n-title="modelReasonTitle" title="Model &amp; reasoning effort">
+                  <span id="model-pill-name" class="mr-name">CanAgent</span>
+                  <span class="mr-sep" id="mr-sep">·</span>
+                  <span class="mr-level" id="mr-level">Medium</span>
+                  <svg class="mr-chev" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6.5L8 10.5l4-4"/></svg>
                 </button>
-                <span class="pill-sep"></span>
-                <div id="reasoning-pill-wrap" class="reasoning-pill-wrap">
-                  <button id="reasoning-pill" class="model-pill reasoning-pill" title="مستوى التفكير — Reasoning">
-                    <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M9.5 2.5A4.5 4.5 0 0 1 14 7c0 1.8-.9 2.6-1.5 3.4-.4.5-.5 1-.5 1.6v.5h-4v-1c-1.8 0-2.8-.7-2.8-1.8 0-.4.1-.7.3-1C4.4 8.2 3.5 7 3.5 5.8 3.5 3.9 6 2.5 9.5 2.5z"/><path d="M8 12.5v1.3"/></svg>
-                    <span id="reasoning-pill-level">–</span><span class="mp-chev">⌄</span>
-                  </button>
-                  <div id="reasoning-menu" class="reasoning-menu hidden">
-                    <button data-v="off">off <span class="r-dim">— بلا تفكير</span></button>
-                    <button data-v="low">low</button>
-                    <button data-v="medium">medium</button>
-                    <button data-v="high">high</button>
-                  </div>
-                </div>
-                <button class="btn-send" id="btn-send" title="Send (Enter)" aria-label="Send"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" style="display:block"><path d="M14.2 1.8L7.3 14l-2.5-5.5L1.8 6l12.4-4.2z"/><path d="M14.2 1.8L4.8 8.5"/></svg></button>
+                <button class="btn-send" id="btn-send" title="Send (Enter)" aria-label="Send"><svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" style="display:block"><path d="M14.2 1.8L7.3 14l-2.5-5.5L1.8 6l12.4-4.2z"/><path d="M14.2 1.8L4.8 8.5"/></svg></button>
               </div>
             </div>
+            <div class="composer-hint" data-i18n="composerHint">Enter للإرسال · Shift+Enter سطر جديد</div>
             <input type="file" id="file-input" multiple class="hidden" />
+            <input type="file" id="image-input" accept="image/*" multiple class="hidden" />
+            <input type="file" id="folder-input" webkitdirectory multiple class="hidden" />
           </footer>
         </div>
 

@@ -324,8 +324,10 @@ html, body, #app { direction: ltr; }
 .ws-chev { flex: none; color: var(--text-faint); }
 
 /* Undo / Workflow runs — two small buttons side by side, equal columns,
- * both contents aligned to the SAME start edge so the icons line up */
-.side-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+ * both contents aligned to the SAME start edge so the icons line up.
+ * The grid is inset 8px on the end side — exactly the workspace row's
+ * padding — so the Workflows column edge lines up with the ⌄ chevron. */
+.side-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-inline-end: 8px; }
 .side-actions .btn { width: 100%; justify-content: flex-start; min-width: 0; padding-inline: 8px; }
 .side-actions .btn span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
@@ -342,6 +344,9 @@ html, body, #app { direction: ltr; }
 .footer-status .conn-text {
   flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   font-size: var(--fs-xs); color: var(--text-faint);
+  /* buttons UA-center their text — the stretched span would float mid-row;
+   * the status text must HUG the dot at the 6px flex gap (user spec) */
+  text-align: start;
 }
 .footer-status .dot { width: 8px; height: 8px; flex: none; }
 .sidebar-footer .btn { flex: none; }
@@ -845,8 +850,10 @@ html, body, #app { direction: ltr; }
 }
 .approval-actions { display: flex; gap: 8px; }
 
-/* ─── Composer (VIDEO-SPEC: one rounded card — textarea on top, controls
-   bar below: + · build/plan · permission pill · context chip · … · model pill · send) ─ */
+/* ─── Composer (user spec 12/11 rebuild): one rounded card — textarea on
+   top, controls bar below. LEFT: [+ menu] [Build|Plan]; RIGHT:
+   [Model · Reasoning ⌄] [Send]. All controls 32px tall, radius 8px,
+   13px text, 16px icons, 8px gaps, vertically centered. NO divider. ─ */
 .composer { border-top: none; padding: 12px max(24px, calc(50% - 595px)) 16px; }
 .composer-card {
   background: var(--surface-2); border: 1px solid var(--border);
@@ -854,10 +861,10 @@ html, body, #app { direction: ltr; }
   transition: border-color var(--t-fast) var(--ease), box-shadow var(--t-fast) var(--ease);
   box-shadow: 0 1px 2px rgba(20, 20, 40, 0.06);
 }
-/* UX polish 12/11 — focus: accent border + a soft violet ring */
+/* focus on the WHOLE box: accent border + a soft accent ring (rgba .18) */
 .composer-card:focus-within {
   border-color: var(--accent);
-  box-shadow: 0 0 0 3px rgba(108, 92, 231, 0.18), 0 1px 2px rgba(20, 20, 40, 0.06);
+  box-shadow: 0 0 0 3px rgba(139, 124, 255, 0.18), 0 1px 2px rgba(20, 20, 40, 0.06);
 }
 #input {
   display: block; width: 100%; resize: none; background: none; border: none;
@@ -866,30 +873,48 @@ html, body, #app { direction: ltr; }
 }
 #input:focus { outline: none; box-shadow: none; }
 #input::placeholder { color: var(--text-faint); }
-/* narrow-window fix (2026-11-06): the tools row used to OVERFLOW outside the
- * composer card when the window shrank — flex items couldn't shrink below
- * their content (min-width:auto) and the row couldn't wrap. Now it wraps
- * INSIDE the card and every pill can shrink (name ellipsizes), so nothing
- * ever pokes out of the chat box at any width. Wide-screen layout unchanged. */
-.composer-bar { display: flex; align-items: center; gap: 6px; row-gap: 6px; padding: 0 2px 2px; flex-wrap: wrap; }
+/* narrow-window fix (2026-11-06): the tools row wraps INSIDE the card and
+ * every pill can shrink (name ellipsizes) — nothing pokes out at any width. */
+.composer-bar { display: flex; align-items: center; gap: 8px; row-gap: 8px; padding: 0 2px 2px; flex-wrap: wrap; }
 .composer-bar > * { max-width: 100%; }
+.bar-spacer { flex: 1; }
+/* the little muted "Enter ⇄ Shift+Enter" hint under the card */
+.composer-hint { font-size: var(--fs-xs); color: var(--text-faint); text-align: center; padding-top: 6px; }
+
+/* [+ button] with its file/image/folder menu */
+.attach-wrap { position: relative; display: inline-flex; }
 .bar-plus {
-  width: 30px; height: 30px; display: inline-grid; place-items: center;
-  color: var(--text-dim); padding: 0; border-radius: var(--r-md);
-  border: 1px solid var(--border); background: var(--surface-2);
+  width: 32px; height: 32px; display: inline-grid; place-items: center;
+  color: var(--text-dim); padding: 0; border-radius: 8px;
+  border: 1px solid var(--border); background: transparent;
   transition: all var(--t-fast) var(--ease);
 }
 .bar-plus:hover { color: var(--text); border-color: var(--border-strong); background: var(--surface-3); }
+.attach-menu {
+  position: absolute; bottom: calc(100% + 8px); inset-inline-start: 0; z-index: 70;
+  background: var(--surface-2); border: 1px solid var(--border-strong); border-radius: 8px;
+  box-shadow: var(--shadow); padding: 4px; display: flex; flex-direction: column; min-width: 150px;
+}
+.attach-menu button {
+  display: inline-flex; align-items: center; gap: 8px;
+  background: none; border: none; color: var(--text-dim); cursor: pointer; text-align: start;
+  padding: 8px 10px; border-radius: 6px; font-size: 13px;
+  transition: background var(--t-fast) var(--ease), color var(--t-fast) var(--ease);
+}
+.attach-menu button:hover { background: var(--surface-3); color: var(--text); }
+.attach-menu button svg { flex: none; }
+
+/* Build / Plan segmented control */
 .composer-modes {
   display: inline-flex; align-items: center; gap: 2px;
-  background: var(--surface-2); border: 1px solid var(--border);
-  border-radius: var(--r-md); padding: 2px;
+  background: transparent; border: 1px solid var(--border);
+  border-radius: 8px; padding: 2px; height: 32px; box-sizing: border-box;
 }
 .cmode-btn {
-  display: inline-flex; align-items: center; gap: 5px;
+  display: inline-flex; align-items: center; gap: 6px; height: 26px;
   background: none; border: 1px solid transparent; color: var(--text-dim);
-  padding: 4px 10px; border-radius: var(--r-sm); cursor: pointer;
-  font-size: var(--fs-sm); font-weight: 600;
+  padding: 0 10px; border-radius: 6px; cursor: pointer;
+  font-size: 13px; font-weight: 600; white-space: nowrap;
   transition: all var(--t-fast) var(--ease);
 }
 .cmode-btn:hover { color: var(--text); background: var(--surface-3); }
@@ -899,63 +924,55 @@ html, body, #app { direction: ltr; }
 .cmode-btn.active[data-mode="plan"], .cmode-btn[data-mode="plan"].active {
   background: var(--warn-soft); border-color: rgba(251, 191, 36, 0.45); color: var(--warn);
 }
-.mode-menu { position: relative; display: inline-flex; }
-.mode-pill {
-  display: inline-flex; align-items: center; gap: 6px; cursor: pointer;
-  background: none; border: none; padding: 5px 8px; border-radius: var(--r-md);
-  color: var(--warn); font-size: var(--fs-md); font-weight: 600;
-  transition: background var(--t-fast) var(--ease), color var(--t-fast) var(--ease);
+/* narrow bar: icons only — the tooltips carry the meaning */
+@media (max-width: 900px) {
+  .cmode-btn span { display: none; }
+  .cmode-btn { padding: 0 8px; }
 }
-.mode-pill:hover { background: var(--surface-2); }
-.mode-pill[data-mode="plan"] { color: var(--accent-2); }
-.mode-pill .mp-shield { font-size: 12px; }
-.mode-pill .mp-chev { font-size: var(--fs-xs); color: color-mix(in srgb, currentColor 60%, transparent); }
-.mode-menu-list {
-  position: absolute; bottom: calc(100% + 8px); inset-inline-start: 0; z-index: 50;
-  background: var(--surface-2); border: 1px solid var(--border-strong); border-radius: var(--r-md);
-  box-shadow: var(--shadow); padding: 4px; display: flex; flex-direction: column; min-width: 190px;
-}
-.mode-menu-list button {
-  background: none; border: none; color: var(--text-dim); cursor: pointer; text-align: start;
-  padding: 8px 10px; border-radius: var(--r-sm); font-size: var(--fs-md);
-  transition: background var(--t-fast) var(--ease), color var(--t-fast) var(--ease);
-}
-.mode-menu-list button:hover { background: var(--surface-3); color: var(--text); }
-.mode-menu-list button.active { color: var(--text); background: var(--surface-3); }
-.ctx-chip {
-  color: var(--text-dim); font-size: var(--fs-sm); padding: 4px 8px;
-  display: inline-flex; align-items: center; gap: 4px; cursor: default;
-}
-.bar-spacer { flex: 1; }
+
+/* the ONE model·reasoning pill: "<name> · <Level> ⌄" — transparent, light
+ * border, light fill on hover ONLY */
 .model-pill {
   display: inline-flex; align-items: center; gap: 7px; cursor: pointer;
-  background: none; border: none; padding: 5px 8px; border-radius: var(--r-md);
-  color: var(--text); font-size: var(--fs-md);
-  transition: background var(--t-fast) var(--ease);
+  background: transparent; border: 1px solid var(--border); color: var(--text);
+  font-size: 13px; height: 32px; padding: 0 10px; border-radius: 8px;
+  min-width: 0;
+  transition: background var(--t-fast) var(--ease), border-color var(--t-fast) var(--ease);
 }
-.model-pill:hover { background: var(--surface-2); }
-.mp-dot { width: 10px; height: 10px; border-radius: 50%; border: 1.6px solid var(--text-dim); flex: none; }
-.model-pill .mp-chev { font-size: var(--fs-xs); color: var(--text-faint); }
-#model-pill-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 220px; }
+.model-pill:hover { background: var(--surface-3); border-color: var(--border-strong); }
+.model-reason-pill .mr-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 180px; }
+.model-reason-pill .mr-sep { color: var(--text-faint); flex: none; }
+.model-reason-pill .mr-sep.hidden,
+.model-reason-pill .mr-level.hidden { display: none; }
+.model-reason-pill .mr-level { color: var(--text-dim); flex: none; text-transform: capitalize; }
+.model-reason-pill .mr-chev { flex: none; color: var(--text-faint); }
+
+/* Send / Stop: accent-colored (never plain white); disabled = grey */
 .btn-send {
-  width: 34px; height: 34px; border-radius: 10px; flex: none;
-  background: #f2f2f2; border: none; color: #000; font-size: var(--fs-base); cursor: pointer;
+  width: 32px; height: 32px; border-radius: 8px; flex: none;
+  background: var(--accent); border: none; color: #fff; cursor: pointer;
   display: grid; place-items: center;
-  transition: background var(--t-fast) var(--ease), transform var(--t-fast) var(--ease);
+  transition: background var(--t-fast) var(--ease), transform var(--t-fast) var(--ease), opacity var(--t-fast) var(--ease);
 }
-.btn-send:hover { background: #ffffff; }
+.btn-send:hover { background: var(--accent-strong); }
 .btn-send:active { transform: scale(0.96); }
-.btn-send.stop { background: #f2f2f2; }
-.stop-square { width: 11px; height: 11px; background: #000; border-radius: 2px; display: inline-block; }
+.btn-send:disabled { background: var(--surface-3); color: var(--text-faint); cursor: not-allowed; transform: none; }
+.btn-send.stop { background: var(--accent); color: #fff; }
+.btn-send.stop:hover { background: var(--accent-strong); }
+.stop-square { width: 11px; height: 11px; background: currentColor; border-radius: 2px; display: inline-block; }
+
+/* attachment chips — above the typing box; wrap, never push the box */
 .attach-chip {
   display: inline-flex; align-items: center; gap: 6px; font-size: var(--fs-sm);
   background: var(--surface-2); border: 1px solid var(--border); border-radius: var(--r-pill);
   padding: 3px 10px; color: var(--text-dim); direction: ltr;
+  max-width: 260px; min-width: 0;
 }
+.attach-chip .a-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); }
 .attach-chip.bad { border-color: var(--danger); color: var(--danger); }
 .attach-chip.loading { opacity: 0.55; animation: breathe 1.2s var(--ease) infinite; }
-.attach-chip .a-x { background: none; border: none; color: var(--text-faint); cursor: pointer; padding: 0 2px; }
-.attach-chip .a-x:hover { color: var(--danger); }
+.attach-chip .a-del, .attach-chip .a-x { background: none; border: none; color: var(--text-faint); cursor: pointer; padding: 0 2px; flex: none; }
+.attach-chip .a-del:hover, .attach-chip .a-x:hover { color: var(--danger); }
 .attachments-row { display: flex; flex-wrap: wrap; gap: 6px; padding: 0 2px 8px; }
 .attachments-row:empty { display: none; }
 #chat.drag-over { outline: 2px dashed var(--accent-line); outline-offset: -6px; border-radius: var(--r-lg); background: var(--accent-soft); }
@@ -1174,25 +1191,8 @@ body.panel-resizing { cursor: col-resize; user-select: none; }
   border: 1px solid var(--border);
 }
 
-/* reasoning pill — compact dropdown next to the model pill in the composer */
-.reasoning-pill-wrap { position: relative; }
-.reasoning-pill .rp-dot { background: var(--warn); }
-.reasoning-menu {
-  position: absolute; bottom: calc(100% + 8px); right: 0;
-  min-width: 170px; display: flex; flex-direction: column; gap: 1px;
-  background: var(--surface-2); border: 1px solid var(--border-strong);
-  border-radius: var(--r-md); padding: 4px; z-index: 60;
-  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.4);
-}
-.reasoning-menu.hidden { display: none; }
-.reasoning-menu button {
-  background: none; border: none; color: var(--text); cursor: pointer;
-  padding: 7px 12px; border-radius: var(--r-sm); text-align: start;
-  font-size: var(--fs-sm); transition: background var(--t-fast) var(--ease);
-}
-.reasoning-menu button:hover { background: var(--accent-soft); }
-.reasoning-menu button.active { color: var(--accent); }
-.reasoning-menu .r-dim { color: var(--text-faint); font-size: var(--fs-xs); }
+/* reasoning dropdown (12/11): replaced by the sticky segmented control in
+   the model·reasoning popover — rules removed with the element */
 
 /* ─── Replay ────────────────────────────────────────────────────────── */
 .rp-controls { display: flex; align-items: center; gap: 8px; padding: 10px 20px; border-bottom: 1px solid var(--border); }
@@ -1504,24 +1504,12 @@ body.panel-resizing { cursor: col-resize; user-select: none; }
 #settings-overlay .settings-content .hint { text-align: start; }
 #settings-overlay .settings-content .settings-group h3 { text-align: start; }
 
-/* ═══════════ COMPOSER PILLS v2 (2026-11-05): modern neutral cluster ═══════════ */
-/* shrinkable in a narrow window: the name ellipsizes instead of pushing the pill out of the card */
-.composer-bar .model-pill { min-width: 0; }
-.composer-bar #model-pill-name { max-width: min(220px, 34vw); }
-.composer-bar .model-pill {
-  background: var(--surface-2, #1c1c1c); border: 1px solid var(--border, #2a2a2a);
-  border-radius: 999px; padding: 6px 13px; font-size: 12.5px; color: var(--text, #ddd);
-  gap: 8px;
-}
-/* THEME-AWARE HOVER (user report 07/11: the hardcoded #242424 painted the
- * pill BLACK in light mode — the model AND reasoning pills share this rule).
- * surface-3 ≈ #1c1c21 in dark (same look as before) and a light gray in
- * light mode — matching the composer card under it. */
-.composer-bar .model-pill:hover { background: var(--surface-3); border-color: var(--border-strong); }
-.composer-bar .reasoning-pill .rp-dot { display: none; } /* user: بلا ألوان */
-#reasoning-pill-level { color: var(--text-dim, #999); }
-.composer-bar .model-pill svg { color: var(--text-dim, #999); flex: none; }
-.pill-sep { width: 1px; height: 18px; background: var(--border, #2a2a2a); flex: none; margin: 0 2px; }
+/* ═══════════ COMPOSER PILLS v3 (user spec 12/11) ═══════════
+ * The old v2 overrides (999px pill, filled bg, divider) are replaced by the
+ * flat 32px/8px spec — see the composer block near the top of this file.
+ * Kept here: the narrow-window shrink so the name never pushes the pill out. */
+.composer-bar .model-pill { min-width: 0; max-width: 100%; }
+.composer-bar .model-pill .mr-name { max-width: min(180px, 38vw); }
 
 /* ═══════════ SETTINGS HEADER BUTTONS v2 (2026-11-05) ═══════════ */
 .settings-nav-head .nav-save {
@@ -1647,9 +1635,12 @@ body.panel-resizing { cursor: col-resize; user-select: none; }
   background: var(--surface-2); color: var(--text-dim); cursor: pointer;
 }
 .model-field-row .icon-btn:hover { color: var(--text); border-color: var(--border-strong); }
+/* ─── MODEL·REASONING POPOVER (user spec 12/11): filter + grouped list on
+ * top, sticky reasoning segmented control pinned at the bottom; opens
+ * UPWARD from the pill (bottom sheet on narrow screens). ── */
 .model-picker {
-  position: fixed; z-index: 95; min-width: 280px; max-width: 460px;
-  max-height: 360px; overflow: auto;
+  position: fixed; z-index: 95; width: min(430px, calc(100vw - 16px));
+  display: flex; flex-direction: column;
   background: var(--surface-1); border: 1px solid var(--border-strong);
   border-radius: var(--r-md); box-shadow: var(--shadow); padding: 6px;
 }
@@ -1657,18 +1648,93 @@ body.panel-resizing { cursor: col-resize; user-select: none; }
   width: 100%; box-sizing: border-box; margin-bottom: 6px; padding: 7px 9px;
   background: var(--surface-2); border: 1px solid var(--border);
   border-radius: var(--r-sm); color: var(--text); font-size: var(--fs-sm);
-  font-family: var(--font-mono);
+  font-family: var(--font-sans); /* regular font, NOT monospace */
 }
 .model-picker .mp-filter:focus { outline: none; border-color: var(--accent-line, var(--accent)); }
-.model-picker .mp-item {
-  display: block; width: 100%; text-align: start; padding: 6px 9px;
-  border: none; background: none; color: var(--text);
-  font-family: var(--font-mono); font-size: var(--fs-sm);
-  border-radius: var(--r-sm); cursor: pointer; overflow-wrap: anywhere;
+.model-picker .mp-body { max-height: 280px; overflow: auto; overscroll-behavior: contain; }
+.model-picker .mp-group-label {
+  font-size: 11px; font-weight: 600; color: var(--text-faint);
+  padding: 7px 9px 3px; text-transform: uppercase; letter-spacing: 0.4px;
 }
+.model-picker .mp-item {
+  display: flex; align-items: center; gap: 8px; width: 100%; text-align: start;
+  padding: 6px 9px; border: none; background: none; color: var(--text);
+  font-size: var(--fs-sm); border-radius: var(--r-sm); cursor: pointer;
+}
+.model-picker .mp-item-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.model-picker .mp-name {
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-family: var(--font-sans); font-weight: 600;
+}
+.model-picker .mp-sub {
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-size: 11px; color: var(--text-faint);
+}
+.model-picker .mp-quant {
+  flex: none; font-family: var(--font-mono); font-size: 10.5px;
+  color: var(--text-dim); background: var(--surface-3);
+  border-radius: 4px; padding: 2px 6px;
+}
+.model-picker .mp-check { flex: none; color: var(--accent-strong); visibility: hidden; }
 .model-picker .mp-item:hover { background: var(--surface-3); }
-.model-picker .mp-item.current { color: var(--accent-strong); font-weight: 700; }
-.model-picker .mp-empty { padding: 8px; color: var(--text-faint); font-size: var(--fs-sm); }
+.model-picker .mp-item.kb-active { background: var(--surface-3); }
+.model-picker .mp-item.current { background: var(--accent-soft); }
+.model-picker .mp-item.current .mp-check { visibility: visible; }
+.model-picker .mp-empty { padding: 10px; color: var(--text-faint); font-size: var(--fs-sm); text-align: center; }
+.model-picker .mp-error { padding: 10px; color: var(--danger); font-size: var(--fs-sm); }
+.model-picker .mp-foot {
+  display: flex; align-items: center; justify-content: space-between;
+  padding: 6px 4px 2px; border-top: 1px solid var(--border); margin-top: 4px;
+}
+.model-picker .mp-count { font-size: 11px; color: var(--text-faint); }
+.model-picker .mp-refresh {
+  display: inline-flex; align-items: center; gap: 5px;
+  background: none; border: none; color: var(--accent); cursor: pointer;
+  font-size: var(--fs-sm); padding: 4px 8px; border-radius: var(--r-sm);
+  transition: background var(--t-fast) var(--ease);
+}
+.model-picker .mp-refresh:hover { background: var(--accent-soft); }
+/* loading skeleton — shimmering rows while /api/models is in flight */
+.model-picker .mp-skel-row {
+  height: 34px; margin: 4px 6px; border-radius: var(--r-sm);
+  background: linear-gradient(100deg, var(--surface-2) 40%, var(--surface-3) 50%, var(--surface-2) 60%);
+  background-size: 200% 100%;
+  animation: mpShimmer 1.2s linear infinite;
+}
+@keyframes mpShimmer { from { background-position: 180% 0; } to { background-position: -20% 0; } }
+
+/* sticky reasoning zone — pinned below the list, never scrolls with it */
+.model-picker .mp-reasoning {
+  border-top: 1px solid var(--border); margin-top: 6px; padding: 8px 6px 4px;
+  background: var(--surface-1); position: sticky; bottom: 0;
+}
+.model-picker .mpr-label { font-size: 11px; font-weight: 600; color: var(--text-faint); text-transform: uppercase; letter-spacing: 0.4px; padding: 0 4px 6px; }
+.model-picker .mpr-seg {
+  display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px;
+  background: var(--surface-2); border: 1px solid var(--border); border-radius: 8px; padding: 3px;
+}
+.model-picker .mpr-btn {
+  background: none; border: 1px solid transparent; color: var(--text-dim);
+  border-radius: 6px; padding: 6px 0; cursor: pointer; font-size: var(--fs-sm); font-weight: 600;
+  transition: all var(--t-fast) var(--ease);
+}
+.model-picker .mpr-btn:hover { color: var(--text); background: var(--surface-3); }
+.model-picker .mpr-btn:focus-visible { outline: 2px solid var(--accent-line); }
+.model-picker .mpr-btn.active { background: var(--accent-soft); border-color: var(--accent-line); color: var(--accent-strong); }
+.model-picker .mpr-btn.dim, .model-picker .mpr-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+.model-picker .mpr-desc { font-size: 11px; color: var(--text-faint); padding: 6px 4px 0; }
+.model-picker .mpr-none { font-size: 11px; color: var(--warn); padding: 6px 4px 0; }
+
+/* MOBILE (user spec): same content, bottom-sheet presentation */
+@media (max-width: 640px) {
+  .model-picker.mp-sheet {
+    left: 0 !important; right: 0; bottom: 0; top: auto !important;
+    width: 100vw; max-width: 100vw;
+    border-radius: 14px 14px 0 0; border-left: none; border-right: none; border-bottom: none;
+    padding-bottom: max(6px, env(safe-area-inset-bottom));
+  }
+  .model-picker.mp-sheet .mp-body { max-height: 44vh; }
+}
 
 /* ─── SIDEBAR BOTTOM ALIGNMENT (user spec 07/11, kept for the flat stack):
  * the bottom section is LTR-anchored in both languages (Arabic text inside
@@ -1713,6 +1779,9 @@ html[data-lang="ar"] .top-tagline { direction: rtl; }
 }
 @media (prefers-reduced-motion: reduce) {
   .top-tagline, .top-tagline > span { animation: none; }
+  /* composer overhaul 12/11: every decorative loop respects the preference */
+  .attach-chip.loading, .model-picker .mp-skel-row { animation: none; }
+  .btn-send:active { transform: none; }
 }
 
 /* the CanAgent logo lives inside the welcome icon box — same breathing
