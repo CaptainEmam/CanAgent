@@ -324,6 +324,10 @@ export function loadConfig(): Config {
   if (process.env.AGENT_BASE_URL) cfg.baseURL = process.env.AGENT_BASE_URL;
   if (process.env.AGENT_API_KEY) cfg.apiKey = process.env.AGENT_API_KEY;
   if (process.env.AGENT_MODEL) cfg.model = process.env.AGENT_MODEL;
+  // ADAPTIVE THINKING (bench harness): "1"/"true" arms the measured opt-in.
+  if (process.env.AGENT_ADAPTIVE_THINKING) {
+    cfg.adaptiveThinking = /^(1|true|on)$/i.test(process.env.AGENT_ADAPTIVE_THINKING);
+  }
 
   // Normalize baseURL (no trailing slash)
   cfg.baseURL = cfg.baseURL.replace(/\/+$/, "");
@@ -369,6 +373,7 @@ export function describeEnvOverrides(): string | null {
   if (process.env.AGENT_BASE_URL) active.push("AGENT_BASE_URL");
   if (process.env.AGENT_API_KEY) active.push("AGENT_API_KEY");
   if (process.env.AGENT_MODEL) active.push("AGENT_MODEL");
+  if (process.env.AGENT_ADAPTIVE_THINKING) active.push("AGENT_ADAPTIVE_THINKING");
   return active.length
     ? `model traffic overridden by environment (${active.join(", ")}) — these fields win over canagent.config.json`
     : null;
