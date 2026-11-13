@@ -172,6 +172,12 @@ export interface Config {
    *  measured opt-in (bench: control vs treatment, n=10 each) until the numbers
    *  justify flipping it. */
   adaptiveThinking?: boolean;
+  /** GOAL ANCHOR V2 (معالجة انجراف الهدف — bench 0, 2026-11-14): rotate the
+   *  pinned objective to the LATEST user message per turn + a COMPLETED
+   *  TASKS line + a corrected Tier2 ledger objective. Single-task sessions
+   *  are byte-identical (latest == first). OFF by default — measured opt-in
+   *  (compressed-session bench: false-completed 2/3 → target 0/3). */
+  goalAnchorV2?: boolean;
   /** COMPACTION PRESSURE TEST (bench 0, 2026-11-14): test-only override that
    *  makes the agent BUDGET as if the server context were this many tokens,
    *  while the real server keeps its full window. Forces fitToBudget/Tier1/
@@ -239,6 +245,7 @@ export const DEFAULTS: Config = {
   telemetry: false,
   // ADAPTIVE THINKING: OFF by default (measured opt-in — see interface note).
   adaptiveThinking: false,
+  goalAnchorV2: false,
   workspace: "",
   lang: "ar",
   theme: "dark",

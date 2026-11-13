@@ -2312,6 +2312,76 @@ function scriptedAgent(script) {
     assert(!/from "\.\.\/|from "\.\//.test(src), "adaptive h) the predicate module is standalone (no runtime imports)");
   }
 
+  /* 30) GOAL ANCHOR V2 (معالجة انجراف الهدف — phase 1, غير متشابك افتراضياً):
+   * flag OFF = no-op حرفي؛ flag ON = المرساة تدور لكل مهمة جديدة + سطر
+   * COMPLETED TASKS + هدف الـ Tier2 ledger يصحح للمهمة الحالية. */
+  {
+    const G = require("../dist/agent/goal-anchor.js");
+
+    // (a) flag OFF: rotate = no-op حرفي (السلوك القديم بالكامل)
+    const prev = { primary: "task one objective", completed: [] };
+    assert(JSON.stringify(G.rotateGoalAnchor(prev, "task two objective", false)) === JSON.stringify(prev),
+      "goal a) flag OFF → rotation is a literal no-op");
+
+    // (b) flag ON single task: first prompt → primary set, completed empty
+    let st = G.rotateGoalAnchor(G.INITIAL_GOAL_STATE, "task one objective here", true);
+    assert(st.primary === "task one objective here" && st.completed.length === 0, "goal b) first prompt → primary set, no completed");
+
+    // (c) flag ON multi-task: second prompt rotates → completed=[first]
+    st = G.rotateGoalAnchor(st, "create parser.py with parse_record", true);
+    assert(st.primary === "create parser.py with parse_record" && st.completed.length === 1 && st.completed[0] === "task one objective here",
+      "goal c) second prompt rotates the objective and archives task one");
+
+    // (d) resume words / tiny prompts never rotate
+    st = G.rotateGoalAnchor(st, "continue", true);
+    assert(st.primary === "create parser.py with parse_record", "goal d1) 'continue' does not rotate");
+    st = G.rotateGoalAnchor(st, "كمل", true);
+    assert(st.primary === "create parser.py with parse_record", "goal d2) 'كمل' does not rotate");
+    st = G.rotateGoalAnchor(st, "ok", true);
+    assert(st.primary === "create parser.py with parse_record", "goal d3) tiny prompt does not rotate");
+
+    // (e) cap: completed list bounded at 8
+    let capped = { primary: "t0", completed: [] };
+    for (let k = 1; k <= 12; k++) capped = G.rotateGoalAnchor(capped, `task number ${k} for the cap probe`, true);
+    assert(capped.completed.length === 8, "goal e) completed list capped at 8 entries");
+
+    // (f) completedTasksNote formatting
+    assert(G.completedTasksNote([]) === null, "goal f1) empty completed → null note");
+    const note = G.completedTasksNote(["task one objective here", "create parser.py with parse_record"]);
+    assert(note.startsWith("COMPLETED TASKS (context history — do not redo): 1. task one objective here | 2. create parser.py"),
+      "goal f2) the note formats numbered entries");
+
+    // (g) Tier2 ledger objective correction
+    const BASE = "You compact a coding-agent transcript. OBJECTIVE: what the user originally asked for.";
+    assert(G.compactSystemPrompt(BASE, false, []) === BASE, "goal g1) flag OFF → ledger system VERBATIM");
+    const corrected = G.compactSystemPrompt(BASE, true, ["task one objective here"]);
+    assert(corrected.startsWith(BASE) && corrected.includes("the CURRENT task (the LATEST user message)") && corrected.includes("COMPLETED TASKS"),
+      "goal g2) flag ON → the ledger prompt corrects the objective to the current task");
+  }
+
+  /* 31) GOAL ANCHOR V2 wiring — agent-level (multi-turn, one session) */
+  {
+    // two sequential runs on ONE agent (same session), flag ON
+    const u2 = { assistantStreamStart() { return { onDelta() {}, end() {} }; }, toolStarted() {}, toolStatus() {}, toolDone() {}, toolError() {}, warns: [], warn(m) { this.warns.push(m); }, approveTool: async () => true, renderMarkdown() {} };
+    const a2 = new Agent({ ...cfg, goalAnchorV2: true }, u2);
+    let i2 = 0;
+    const script2 = ["تم إنجاز المهمة الأولى بنجاح.", "تم إنجاز المهمة الثانية بنجاح."];
+    a2.provider = { chatAuto: async (_m, onDelta) => { const t = script2[Math.min(i2++, 1)]; onDelta(t); return { content: t, finishReason: "stop" }; } };
+    await a2.run("task one: build the greeting module");
+    await a2.run("task two: create parser.py with parse_record");
+    assert(a2.goalAnchorState.primary === "task two: create parser.py with parse_record", "goal-wire a) the objective ROTATED to the latest task");
+    assert(a2.goalAnchorState.completed.length === 1 && a2.goalAnchorState.completed[0].includes("task one"), "goal-wire a) task one archived in COMPLETED TASKS");
+
+    // flag OFF (default): no rotation — the primary stays the FIRST task
+    const a3 = new Agent({ ...cfg }, u2);
+    let i3 = 0;
+    a3.provider = { chatAuto: async (_m, onDelta) => { const t = ["first task done.", "second task done."][Math.min(i3++, 1)]; onDelta(t); return { content: t, finishReason: "stop" }; } };
+    await a3.run("first session task here");
+    await a3.run("second session task here");
+    assert(a3.primaryObjective.includes("first session task"), "goal-wire b) flag OFF → primary stays the FIRST objective (legacy behavior)");
+    assert((a3.goalAnchorState?.completed?.length ?? 0) === 0, "goal-wire b) flag OFF → no completed archive");
+  }
+
   /* 28) ADAPTIVE THINKING wiring (phase 2 — behind cfg.adaptiveThinking):
    * flag OFF (default) → ZERO change (no arming ever, outcomes identical);
    * flag ON → the controller is fed the right facts and arms the one-shot

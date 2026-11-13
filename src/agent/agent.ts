@@ -43,6 +43,7 @@ import {
   INSTALL_CMD_RE,
 } from "./evidence";
 import { AdaptiveThinkingController } from "./adaptive-thinking";
+import { rotateGoalAnchor, completedTasksNote, compactSystemPrompt, INITIAL_GOAL_STATE, type GoalAnchorState } from "./goal-anchor";
 export { DIAGNOSTIC_CMD_RE }; // existing importer API (rca-fixes.test.cjs)
 import {
   CommandLoopGuard,
@@ -929,6 +930,14 @@ export class Agent {
   // the adaptive path never CLEARS the ladder's arming.
   private readonly adaptiveCtrl = new AdaptiveThinkingController();
   private collapseLadderArmed = false;
+  // GOAL ANCHOR V2 (معالجة انجراف الهدف — phase 1): armed ONLY behind
+  // cfg.goalAnchorV2 (default OFF). Rotates the pinned objective to the
+  // LATEST real user message per turn and keeps earlier tasks as a
+  // COMPLETED TASKS line — multi-task sessions stop steering back to task 1.
+  private goalAnchorState: GoalAnchorState = { ...INITIAL_GOAL_STATE };
+  private get goalAnchorV2(): boolean {
+    return this.cfg.goalAnchorV2 === true;
+  }
   private get adaptiveOn(): boolean {
     return this.cfg.adaptiveThinking === true;
   }
@@ -992,11 +1001,15 @@ export class Agent {
       this.sessionFiles.size > 0
         ? `\nSESSION FILES ON DISK (do not recreate from scratch): ${[...this.sessionFiles.entries()].map(([f, st]) => `${f} (${st})`).join(", ")}`
         : "";
-    const primaryNote =
-      this.primaryObjective &&
-      s.objective &&
-      !this.primaryObjective.toLowerCase().includes(s.objective.toLowerCase().slice(0, 24)) &&
-      !s.objective.toLowerCase().includes(this.primaryObjective.toLowerCase().slice(0, 24))
+    const primaryNote = this.goalAnchorV2
+      ? this.primaryObjective
+        ? `\nCURRENT TASK OBJECTIVE (the latest user message — the active goal): ${this.primaryObjective}` +
+          ((n) => (n ? `\n${n}` : ""))(completedTasksNote(this.goalAnchorState.completed))
+        : ""
+      : this.primaryObjective &&
+          s.objective &&
+          !this.primaryObjective.toLowerCase().includes(s.objective.toLowerCase().slice(0, 24)) &&
+          !s.objective.toLowerCase().includes(this.primaryObjective.toLowerCase().slice(0, 24))
         ? `\nPRIMARY USER OBJECTIVE (must be fulfilled — never abandon this for unrelated files): ${this.primaryObjective}`
         : "";
     return (
@@ -1529,6 +1542,7 @@ export class Agent {
   resetHistory() {
     this.sessionFiles.clear();
     this.primaryObjective = "";
+    this.goalAnchorState = { ...INITIAL_GOAL_STATE };
     this.history = [{ role: "system", content: this.buildSystemPrompt() }];
   }
 
@@ -1597,7 +1611,13 @@ export class Agent {
       const tok = softOffToken(this.cfg.model);
       if (tok) userText += "\n" + tok;
     }
-    if (
+    if (this.goalAnchorV2) {
+      // GOAL ANCHOR V2: every real user message ROTATES the current objective;
+      // the previous one joins COMPLETED TASKS (multi-task sessions stop
+      // steering back to task 1 under compaction).
+      this.goalAnchorState = rotateGoalAnchor(this.goalAnchorState, userText, true);
+      if (this.goalAnchorState.primary) this.primaryObjective = this.goalAnchorState.primary;
+    } else if (
       !this.primaryObjective &&
       userText.trim().length > 20 &&
       !/^(?:continue|كمل|اكمل|أكمل|تابع)$/i.test(userText.trim())
@@ -3611,11 +3631,23 @@ export class Agent {
     const rest = history.filter((m) => m.role !== "system");
     const sysLen = estimateMessagesTokens(system);
 
-    // PIN the original objective (first real user message) — never dropped
-    const pinAt = rest.findIndex(
-      (m) => m.role === "user" && !m.content.startsWith("<mresult") && !m.content.startsWith("["),
-    );
-    const pinned = pinAt >= 0 ? rest[pinAt] : null;
+    // PIN the objective: legacy = the FIRST real user message (original task).
+    // GOAL ANCHOR V2: pin the LATEST real user message (the CURRENT task) —
+    // multi-task sessions stop steering back to task 1 under compaction, and
+    // the head carries the COMPLETED TASKS note for context.
+    const realUserIdx: number[] = [];
+    rest.forEach((m, i) => {
+      if (m.role === "user" && !m.content.startsWith("<mresult") && !m.content.startsWith("[")) realUserIdx.push(i);
+    });
+    const pinAt =
+      realUserIdx.length === 0
+        ? -1
+        : this.goalAnchorV2
+          ? realUserIdx[realUserIdx.length - 1]
+          : realUserIdx[0];
+    const completedNote = this.goalAnchorV2 ? completedTasksNote(this.goalAnchorState.completed) : null;
+    let pinned = pinAt >= 0 ? rest[pinAt] : null;
+    if (pinned && completedNote) pinned = { ...pinned, content: pinned.content + "\n\n" + completedNote };
     const pinLen = pinned ? estimateTokens(pinned.content) + 4 : 0;
 
     // verbatim window: newest-first, keep while it fits. ATOMIC GROUPS
@@ -3730,7 +3762,10 @@ export class Agent {
     try {
       const choice = await this.provider.chatAuto(
         [
-          { role: "system", content: COMPACT_SYSTEM },
+          // GOAL ANCHOR V2: the ledger's OBJECTIVE keys on the CURRENT task
+          // (latest user message) + a COMPLETED TASKS line — the old prompt
+          // steered every compaction back to the FIRST task of the session.
+          { role: "system", content: compactSystemPrompt(COMPACT_SYSTEM, this.goalAnchorV2, this.goalAnchorState.completed) },
           { role: "user", content: "Transcript to compact:\n\n" + pend.transcript },
         ],
         () => {},
