@@ -1826,3 +1826,18 @@ html[data-lang="ar"] .top-tagline { direction: rtl; }
 .evidence-card .ev-path { color: var(--text-secondary, #9aa0b0); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 420px; }
 .evidence-card .t-add { color: #4ade80; }
 .evidence-card .t-rem { color: #f87171; }
+.evidence-card.ev-error { border-color: #b91c1c; }
+.evidence-card .ev-cause {
+  margin-top: 6px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: rgba(185, 28, 28, 0.12);
+  color: #fca5a5;
+  font-size: 11px;
+  white-space: pre-wrap;
+  word-break: break-all;
+  max-height: 96px;
+  overflow: hidden;
+}
+.evidence-card .ev-retry-row { margin-top: 8px; display: flex; justify-content: flex-end; }
+.evidence-card .ev-retry { font-size: 12px; padding: 3px 12px; cursor: pointer; }

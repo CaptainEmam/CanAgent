@@ -2211,6 +2211,47 @@ function scriptedAgent(script) {
     assert(fs.readFileSync("ui/index.html", "utf8").includes('src="evidence-card.js"'), "evidence g) index.html loads evidence-card.js");
   }
 
+  /* 29) EVIDENCE FAILURE-STATE cause + retry (item: failure UI): the card
+   * carries a ≤200-char failure CAUSE from tool/runtime events only, an
+   * error state from the fatal event, and every non-verified state offers
+   * the Retry affordance. */
+  {
+    // (a) failed verification → cause = the real failing output, ≤200 chars
+    const t = new EvidenceTracker();
+    const failOut = "============================= FAILURES =============================\n" +
+      "assert 2 == 5\nE       assert 2 == 5\nE        +  where 2 = add(2, 3)\nexit code: 1 (FAILED)";
+    t.feed({ type: "tool-start", id: "b", name: "bash", args: { command: "python -m pytest -q" } });
+    t.feed({ type: "tool-done", id: "b", seq: 4, meta: { outputPreview: failOut } });
+    t.feed({ type: "done", outcome: "completed" });
+    let s = t.snapshot();
+    assert(s.kind === "failed" && typeof s.cause === "string" && s.cause.length <= 200 && s.cause.includes("FAILURES"),
+      "evidence-fail a) failed verification carries the ≤200-char cause from the real output");
+    assert(s.cause.includes("exit code: 1"), "evidence-fail a) the cause tail keeps the exit line");
+
+    // (b) fatal runtime error → Error state with the runtime cause
+    const t2 = new EvidenceTracker();
+    t2.feed({ type: "fatal", error: "ProviderError: model endpoint stalled mid-body (30s)" });
+    t2.feed({ type: "done", outcome: "fatal" });
+    s = t2.snapshot();
+    assert(s.kind === "error" && s.status.startsWith("Error:") && s.cause.includes("stalled mid-body"),
+      "evidence-fail b) fatal → Error state with the runtime cause");
+
+    // (c) claim-without-evidence → fixed non-model cause text
+    const t3 = new EvidenceTracker();
+    t3.finalTextNote("تم بنجاح!");
+    t3.feed({ type: "done", outcome: "completed" });
+    s = t3.snapshot();
+    assert(s.cause === "No verification-class tool run exists in this turn — the success claim has no tool evidence.",
+      "evidence-fail c) claim-without-evidence → the fixed cause line (model text never quoted)");
+
+    // (d) verified state has NO cause (nothing failed)
+    const t4 = new EvidenceTracker();
+    t4.feed({ type: "tool-start", id: "g", name: "bash", args: { command: "python -m pytest -q" } });
+    t4.feed({ type: "tool-done", id: "g", seq: 6, meta: { outputPreview: "12 passed in 0.1s\nexit code: 0 (success)" } });
+    s = t4.snapshot();
+    assert(s.kind === "verified" && s.cause === null, "evidence-fail d) verified → no cause block");
+  }
+
   /* 27) ADAPTIVE THINKING predicate (المقترح أ — المرحلة 1، غير متشابك في الـ
    * agent): إخفاء التفكير للجولة التالية ⟺ لا فشل sticky + جولة أدوات نظيفة
    * واحدة على الأقل. كل الانتقالات: استكشاف → ميكانيكي → فشل → تعافي. */

@@ -25,6 +25,8 @@
     this.lastMutSeq = 0;
     this.outcome = null;
     this.finalText = "";
+    this.lastFailPreview = ""; // the failing verification's real output (tail)
+    this.lastFatal = "";       // runtime error (fatal event), never model text
   };
 
   EvidenceTracker.prototype._path = function (args) {
@@ -63,8 +65,14 @@
           summary: (SUMMARY_RE.exec(out) || [""])[0] || (out.match(/exit code: \d+[^\n]*/) || [""])[0].trim(),
           seq: ev.seq ?? 0,
         });
+        if (!EXIT_OK_RE.test(out)) this.lastFailPreview = out; // the REAL failure output (tail)
         return;
       }
+      return;
+    }
+    if (ev.type === "fatal") {
+      // runtime error (wire event) — a legitimate failure CAUSE, never model text
+      this.lastFatal = String(ev.error ?? "").slice(0, 300);
       return;
     }
     if (ev.type === "done") {
@@ -82,13 +90,27 @@
     this.finalText = String(text ?? "");
   };
 
-  /** Turn-end snapshot: { status, kind, badge, files:[{path,added,removed}] } */
+  /** Failure cause (≤200 chars) for failure-state cards — from TOOL/RUNTIME
+   *  events only. null when there is nothing concrete to show. */
+  EvidenceTracker.prototype.failureCause = function (kind) {
+    const clip = (s) => {
+      const t = String(s ?? "").trim();
+      return t.length > 200 ? t.slice(0, 200) + "…" : t || null;
+    };
+    if (kind === "failed") return clip(this.lastFailPreview) || "verification exited non-zero (no captured output).";
+    if (kind === "error") return clip(this.lastFatal) || "fatal runtime error.";
+    if (kind === "none") return "No verification-class tool run exists in this turn — the success claim has no tool evidence.";
+    return null;
+  };
+
+  /** Turn-end snapshot: { status, kind, badge, cause, files:[{path,added,removed}] } */
   EvidenceTracker.prototype.snapshot = function () {
     const last = this.verifications.length ? this.verifications[this.verifications.length - 1] : null;
     const mutated = this.fileOrder.some((p) => this.files[p].added > 0 || this.files[p].removed > 0);
     const stale = !!last && this.lastMutSeq > last.seq;
     let status, kind;
-    if (last && last.exitOk && !stale) { status = "Verified: " + (last.summary || "green run") + " · exit 0"; kind = "verified"; }
+    if (this.outcome === "fatal" || this.lastFatal) { status = "Error: " + (this.lastFatal.slice(0, 160) || "runtime error"); kind = "error"; }
+    else if (last && last.exitOk && !stale) { status = "Verified: " + (last.summary || "green run") + " · exit 0"; kind = "verified"; }
     else if (last && last.exitOk && stale) { status = "Stale: edited after last green run"; kind = "stale"; }
     else if (last && !last.exitOk) { status = "Failed verification: " + (last.summary || "exit ≠ 0"); kind = "failed"; }
     else { status = "No verification run"; kind = "none"; }
@@ -101,7 +123,8 @@
     const files = this.fileOrder
       .map((p) => ({ path: p, added: this.files[p].added, removed: this.files[p].removed }))
       .filter((f) => f.added > 0 || f.removed > 0);
-    return { status, kind, badge, files, greenLive, stale };
+    const cause = kind === "verified" ? null : this.failureCause(kind);
+    return { status, kind, badge, cause, files, greenLive, stale };
   };
 
   root.EvidenceTracker = EvidenceTracker;

@@ -2787,16 +2787,26 @@ let evidenceTracker = null;
 
 function appendEvidenceCard(snap) {
   const el = document.createElement("div");
-  el.className = "evidence-card" + (snap.badge ? " ev-unverified" : "");
+  el.className = "evidence-card" + (snap.badge ? " ev-unverified" : "") +
+    (snap.kind === "error" ? " ev-error" : "");
   const head = document.createElement("div");
   head.className = "ev-status ev-" + snap.kind;
-  head.textContent = snap.status;
+  head.textContent = (snap.kind === "error" ? "⛔ " : snap.kind === "failed" ? "⚠ " : "") + snap.status;
   el.appendChild(head);
   if (snap.badge) {
     const b = document.createElement("span");
     b.className = "ev-badge";
     b.textContent = "⚠ " + snap.badge;
     el.appendChild(b);
+  }
+  // FAILURE CAUSE (بند الفشل): ≤200 chars from TOOL/RUNTIME events — the
+  // failing verification's real output or the runtime error. Never model text.
+  if (snap.cause) {
+    const cause = document.createElement("div");
+    cause.className = "ev-cause mono";
+    cause.dir = "ltr";
+    cause.textContent = snap.cause;
+    el.appendChild(cause);
   }
   if (snap.files.length) {
     const list = document.createElement("div");
@@ -2815,6 +2825,19 @@ function appendEvidenceCard(snap) {
       list.appendChild(row);
     }
     el.appendChild(list);
+  }
+  // RETRY (failure states): one click re-anchors the turn with the resume
+  // protocol — the task state and session survive, so the agent continues
+  // from where it stopped (infrastructure from 6699887).
+  if (snap.kind !== "verified") {
+    const retryRow = document.createElement("div");
+    retryRow.className = "ev-retry-row";
+    const btn = document.createElement("button");
+    btn.className = "btn btn-secondary ev-retry";
+    btn.textContent = "↻ Retry — continue from where it stopped";
+    btn.addEventListener("click", () => { void send("continue"); });
+    retryRow.appendChild(btn);
+    el.appendChild(retryRow);
   }
   chat.appendChild(el);
   scrollBottom();
