@@ -2211,6 +2211,55 @@ function scriptedAgent(script) {
     assert(fs.readFileSync("ui/index.html", "utf8").includes('src="evidence-card.js"'), "evidence g) index.html loads evidence-card.js");
   }
 
+  /* 27) ADAPTIVE THINKING predicate (المقترح أ — المرحلة 1، غير متشابك في الـ
+   * agent): إخفاء التفكير للجولة التالية ⟺ لا فشل sticky + جولة أدوات نظيفة
+   * واحدة على الأقل. كل الانتقالات: استكشاف → ميكانيكي → فشل → تعافي. */
+  {
+    const { nextThinkingDecision, AdaptiveThinkingController, INITIAL_ADAPTIVE_STATE } =
+      require("../dist/agent/adaptive-thinking.js");
+    const F = (executedTools, roundHasFailure = false) => ({ executedTools, roundHasFailure });
+
+    // (a) exploration: بلا أدوات → لا إخفاء أبداً، مهما طالت
+    let s = INITIAL_ADAPTIVE_STATE, d;
+    for (let k = 0; k < 5; k++) { ({ suppressNext: d, state: s } = nextThinkingDecision(s, F(false))); assert(d === false, `adaptive a${k}) exploration round → thinking ENABLED`); }
+
+    // (b) أول جولة أدوات نظيفة → الإخفاء يبدأ من الجولة التالية
+    let r = nextThinkingDecision(INITIAL_ADAPTIVE_STATE, F(true));
+    assert(r.suppressNext === true && r.state.mechanicalStreak === 1, "adaptive b) first clean tool round → suppress NEXT (streak 1)");
+
+    // (c) streak متصاعد على جولات نظيفة متتالية
+    r = nextThinkingDecision(r.state, F(true));
+    assert(r.suppressNext === true && r.state.mechanicalStreak === 2, "adaptive c) consecutive clean rounds keep suppressing (streak 2)");
+
+    // (d) جولة بلا تنفيذ (رد ختامي/تفكير) تصفّر الـ streak
+    r = nextThinkingDecision(r.state, F(false));
+    assert(r.suppressNext === false && r.state.mechanicalStreak === 0, "adaptive d) a no-execution round resets the streak");
+
+    // (e) الفشل: يمنع الإخفاء فوراً + sticky لبقية الـ turn حتى مع جولات نظيفة بعده
+    r = nextThinkingDecision(INITIAL_ADAPTIVE_STATE, F(true, true));
+    assert(r.suppressNext === false && r.state.failureSeen === true, "adaptive e1) failing tool round → ENABLED immediately + failureSeen");
+    r = nextThinkingDecision(r.state, F(true));
+    assert(r.suppressNext === false, "adaptive e2) clean round AFTER a failure stays ENABLED (sticky)");
+
+    // (f) جولة نظيفة بلا أدوات مع failureSeen → يبقى مفعّلاً
+    r = nextThinkingDecision(r.state, F(false));
+    assert(r.suppressNext === false, "adaptive f) failureSeen survives no-execution rounds");
+
+    // (g) الكونترولر الحالة-ful: نفس الانتقالات عبر observeRound
+    const c = new AdaptiveThinkingController();
+    assert(c.observeRound(F(false)) === false, "adaptive g1) controller: exploration → enabled");
+    assert(c.observeRound(F(true)) === true, "adaptive g2) controller: clean tool round → suppressed");
+    assert(c.observeRound(F(true)) === true, "adaptive g3) controller: streak continues");
+    assert(c.observeRound(F(true, true)) === false, "adaptive g4) controller: failure → enabled");
+    assert(c.observeRound(F(true)) === false, "adaptive g5) controller: sticky failure keeps enabled");
+    c.reset();
+    assert(JSON.stringify(c.debugState) === JSON.stringify(INITIAL_ADAPTIVE_STATE), "adaptive g6) controller reset → initial state");
+
+    // (h) مستقل عن الـ agent: الوحدة لا تستورد شيئاً من الـ runtime
+    const src = fs.readFileSync("src/agent/adaptive-thinking.ts", "utf8");
+    assert(!/from "\.\.\/|from "\.\//.test(src), "adaptive h) the predicate module is standalone (no runtime imports)");
+  }
+
   console.log("done.");
 })().catch((e) => { console.error("HARNESS ERROR:", e); process.exit(1); });
 

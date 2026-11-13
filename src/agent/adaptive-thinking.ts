@@ -1,0 +1,80 @@
+/* ── ADAPTIVE THINKING (المقترح أ — معتمد خلف config flag، phase 1: predicate
+ *    فقط — غير متشابك في الـ agent) ──────────────────────────────────────────
+ *
+ * القياس الحي (bench أ-10): قناة التفكير تستهلك نحو ثلثي التوليد (806 thinking
+ * deltas مقابل 420 content deltas في تشغيل واحد) — حتى في الجولات الميكانيكية
+ * (تنفيذ write/edit واضح بعد خطة معلنة). هذا الـ predicate يقرر إخفاء التفكير
+ * للجولة التالية حسب حالة الـ turn:
+ *
+ *   إخفاء (suppress)  ⟺ لا فشل منذ بداية الـ turn + جولة أدوات نظيفة واحدة على
+ *                       الأقل (streak ≥ 1).
+ *   تفعيل (enabled)   ⟹ أي فشل (sticky لبقية الـ turn — الانضباط التصحيحي يحتاج
+ *                       التفكير)، أو ما زلنا في الاستكشاف (لا أدوات منفذة).
+ *
+ * خيارات متعمدة موثقة:
+ *   - failureSeen مقصود STICKY: بعد أول فشل يبقى التفكير مفعّلاً لبقية الـ turn
+ *     حتى لو تبعتها جولات نظيفة (القاعدة المتفق عليها: بعد فشل → مفعّل؛
+ *     التحفظ هنا مطلوب لأن الفشل قد يعيد فتح مشكلة تشخيصية).
+ *   - الجولة الخضراء (red→green) جولة نظيفة عادية → تُكمل الـ streak → post-goal
+ *     rounds تبقى مخفية التفكير ما دامت نظيفة.
+ *   - لا علاقة هنا بسلّم استرداد الانهيار: attempt-2 هناك يسلّح الإخفاء عبر
+ *     مساره الخاص (suppressThinkingForNextRequest) — الـ caller يجمعهما بـ OR.
+ *
+ * الواجهة: reducer نقي (nextThinkingDecision) + غلاف حالة (الكونترولر) للتوصيل
+ * في المرحلة 2. لا يعرف الـ config ولا الـ agent. ── */
+
+export interface AdaptiveState {
+  /** جولات أدوات نظيفة متتالية (تصفّر عند الفشل وعند الجولات بلا تنفيذ) */
+  mechanicalStreak: number;
+  /** سُجّل أي فشل في هذا الـ turn؟ — sticky (انظر أعلاه) */
+  failureSeen: boolean;
+}
+
+export const INITIAL_ADAPTIVE_STATE: AdaptiveState = { mechanicalStreak: 0, failureSeen: false };
+
+export interface AdaptiveRoundFacts {
+  /** نُفّذت أداة فعلية في هذه الجولة؟ (turnToolCalls > 0) */
+  executedTools: boolean;
+  /** الجولة انتهت بحالة فشل (أدوات بأخطاء / اختبار أحمر / بروتوكول مكسور)؟ */
+  roundHasFailure: boolean;
+}
+
+export interface AdaptiveDecision {
+  /** أخفِ التفكير في الجولة التالية؟ */
+  suppressNext: boolean;
+  state: AdaptiveState;
+}
+
+/** Reducer نقي: حالة الجولة السابقة + وقائع هذه الجولة → القرصة للحالة التالية. */
+export function nextThinkingDecision(
+  prev: AdaptiveState,
+  facts: AdaptiveRoundFacts,
+): AdaptiveDecision {
+  const failureNow = facts.roundHasFailure === true;
+  const state: AdaptiveState = {
+    mechanicalStreak: facts.executedTools && !failureNow ? prev.mechanicalStreak + 1 : 0,
+    failureSeen: prev.failureSeen || failureNow,
+  };
+  const suppressNext = !state.failureSeen && state.mechanicalStreak >= 1;
+  return { suppressNext, state };
+}
+
+/** الغلاف الحالة-ful للتوصيل في المرحلة 2: يُغذى بوقائع كل جولة ويرد إن كان
+ *  يسلّح suppressThinkingForNextRequest للجولة التالية. */
+export class AdaptiveThinkingController {
+  private state: AdaptiveState = { ...INITIAL_ADAPTIVE_STATE };
+
+  observeRound(facts: AdaptiveRoundFacts): boolean {
+    const d = nextThinkingDecision(this.state, facts);
+    this.state = d.state;
+    return d.suppressNext;
+  }
+
+  reset(): void {
+    this.state = { ...INITIAL_ADAPTIVE_STATE };
+  }
+
+  get debugState(): AdaptiveState {
+    return { ...this.state };
+  }
+}
