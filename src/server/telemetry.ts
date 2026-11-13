@@ -62,9 +62,37 @@ export function redactSecrets(s: string): string {
     .replace(/(["']?(?:api[_-]?key|secret|password|access[_-]?token|auth[_-]?token)["']?\s*[:=]\s*["'])([^"'\r\n]{6,})(["'])/gi, "$1[REDACTED]$3");
 }
 
-// Pure: truncate bulky payloads (tool-start args) for the log.
+// Pure: truncate bulky payloads (tool-start args) for the log — PER FIELD
+// (item: bench 0 / 2026-11-13). Only the BULK fields (content / oldString /
+// newString) are capped; path and every short field stay COMPLETE. The old
+// whole-JSON cap destroyed `path` on big writes (the offline oscillation
+// detector lost file attribution — historical hello.py session).
+const BULK_FIELDS = new Set(["content", "oldString", "newString"]);
+const BULK_FIELD_MAX = 400;
+
 export function sanitizeEvent(ev: Record<string, unknown>): Record<string, unknown> {
   if (ev.type !== "tool-start" || ev.args === undefined) return ev;
+  if (ev.args && typeof ev.args === "object" && !Array.isArray(ev.args)) {
+    const out: Record<string, unknown> = {};
+    let truncated = false;
+    for (const [k, v] of Object.entries(ev.args as Record<string, unknown>)) {
+      if (typeof v === "string") {
+        const red = redactSecrets(v);
+        const cap = BULK_FIELDS.has(k) ? BULK_FIELD_MAX : ARGS_MAX;
+        if (red.length > cap) {
+          out[k] = red.slice(0, cap);
+          truncated = true;
+        } else out[k] = red;
+      } else {
+        try {
+          out[k] = JSON.parse(redactSecrets(JSON.stringify(v) ?? ""));
+        } catch {
+          out[k] = v;
+        }
+      }
+    }
+    return truncated ? { ...ev, args: out, argsTruncated: true } : { ...ev, args: out };
+  }
   let raw: string;
   try {
     raw = JSON.stringify(ev.args) ?? "";

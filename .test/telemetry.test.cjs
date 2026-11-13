@@ -21,7 +21,7 @@ const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "canagent-tel-"));
     { type: "assistant-message", text: "z" },
     { type: "round-start" },
     { type: "round-start" },
-    { type: "tool-start", name: "write", args: { path: "a.txt", content: "C".repeat(5000) } },
+    { type: "tool-start", name: "write", args: { path: "src/very/deep/module.py", content: "C".repeat(5000) } },
     { type: "tool-status", id: "t1", msg: "writing" },
     { type: "tool-done", id: "t1" },
     { type: "round-start" },
@@ -43,7 +43,11 @@ const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "canagent-tel-"));
   assert(parsed[parsed.length - 1].type === "turn-end" && parsed[parsed.length - 1].rounds === 3, "turn-end last");
   assert(!parsed.some((p) => ["start", "final", "thinking-delta", "assistant-delta", "assistant-message"].includes(p.type)), "streaming artifacts skipped");
   const ts = parsed.find((p) => p.type === "tool-start" && p.name === "write");
-  assert(ts.argsTruncated === true && ts.args.length <= 820, "tool-start args truncated with flag");
+  // ITEM (bench 0): per-field truncation — bulk fields capped, path COMPLETE
+  assert(typeof ts.args === "object" && !Array.isArray(ts.args), "tool-start args stay STRUCTURED (per-field truncation)");
+  assert(ts.args.path === "src/very/deep/module.py", "tool-start args: path is NEVER truncated (full, even next to a huge content)");
+  assert(typeof ts.args.content === "string" && ts.args.content.length <= 400, "tool-start args: bulk content capped at 400 chars");
+  assert(ts.argsTruncated === true, "tool-start args: truncation flagged");
   const tb = parsed.find((p) => p.type === "tool-start" && p.name === "bash");
   assert(tb.argsTruncated === undefined && JSON.stringify(tb.args).includes("pytest"), "small args untouched");
   assert(parsed.every((p) => typeof p.ts === "number"), "every line carries ts offset");
