@@ -2037,6 +2037,47 @@ function scriptedAgent(script) {
     assert(ui.warns.some((w) => String(w).includes("stopped")), "stop-hard: honest stopped warn surfaced");
   }
 
+  /* 24) EVIDENCE-GATED COMPLETION (bench 0 / A-2): a degenerate final reply —
+   * leaked special token or empty — is NOT a summary. Without green evidence
+   * after the last mutation the turn reports empty-response; WITH it (green
+   * run, zero edits after) the reality anchor keeps completed. */
+  {
+    // (i) mutation + degenerate final (the exact A-2 shape: write → <|mask_start|>)
+    const a24 = scriptedAgent([
+      "<mtool>\n{\"name\":\"write\",\"args\":{\"path\":\".test/.t-degen.txt\",\"content\":\"one\\ntwo\\n\"}}\n</mtool>",
+      "<|mask_start|>",
+    ]);
+    await a24.run("make the file 20 lines");
+    assert(a24.turnOutcome === "empty-response", "evidence i) degenerate final after mutation → empty-response (not completed)");
+    assert(ui.warns.some((w) => String(w).includes("degenerate final reply")), "evidence i) honest degenerate warn surfaced");
+
+    // (ii) mutation + GREEN verification + clean final → completed unchanged
+    const a25 = scriptedAgent([
+      "<mtool>\n{\"name\":\"write\",\"args\":{\"path\":\".test/.t-clean.txt\",\"content\":\"print('x')\\n\"}}\n</mtool>",
+      "<mtool>\n{\"name\":\"bash\",\"args\":{\"command\":\"python -m py_compile .test/.t-clean.txt\"}}\n</mtool>",
+      "Verification passed — the task is done.",
+    ]);
+    await a25.run("clean final check");
+    assert(a25.turnOutcome === "completed", "evidence ii) clean final after green verification → completed (unchanged; got " + a25.turnOutcome + ")");
+    if (a25.turnOutcome !== "completed") for (const w of ui.warns) console.log("    (ii) warn:", String(w).slice(0, 120));
+
+    // (iii) green verification then degenerate final → reality anchor keeps completed
+    const a26 = scriptedAgent([
+      "<mtool>\n{\"name\":\"write\",\"args\":{\"path\":\".test/.t-green.txt\",\"content\":\"print('ok')\\n\"}}\n</mtool>",
+      "<mtool>\n{\"name\":\"bash\",\"args\":{\"command\":\"python -m py_compile .test/.t-green.txt\"}}\n</mtool>",
+      "<|mask_start|>",
+    ]);
+    await a26.run("green then degenerate");
+    assert(a26.turnOutcome === "completed", "evidence iii) degenerate final AFTER green evidence → completed (reality anchor)");
+
+    // (iv) the pure classifier itself (unit-level contract)
+    const { classifyDegenerateFinal, DEGENERATE_FINAL_RE } = require("../dist/agent/evidence.js");
+    assert(classifyDegenerateFinal("<|mask_start|>", -1, 0) === "empty-response", "evidence iv) classifier: leak + no green → empty-response");
+    assert(classifyDegenerateFinal("", 2, 0) === "completed", "evidence iv) classifier: empty + green anchor → completed");
+    assert(classifyDegenerateFinal("done cleanly", 2, 3) === "completed", "evidence iv) classifier: CLEAN text is never degenerate (edits-after-green irrelevant)");
+    assert(DEGENERATE_FINAL_RE.test("<|mask_end|>") && !DEGENERATE_FINAL_RE.test("<mtool>"), "evidence iv) regex: special tokens match, mtool tags do not");
+  }
+
   console.log("done.");
 })().catch((e) => { console.error("HARNESS ERROR:", e); process.exit(1); });
 

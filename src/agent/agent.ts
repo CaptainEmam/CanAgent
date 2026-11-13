@@ -37,6 +37,7 @@ import {
   currentRoundFailedSig,
   ledgerFailed,
   bashSucceededIn,
+  classifyDegenerateFinal,
   INSTALL_CMD_RE,
 } from "./evidence";
 export { DIAGNOSTIC_CMD_RE }; // existing importer API (rca-fixes.test.cjs)
@@ -2808,6 +2809,18 @@ export class Agent {
           this.ui.warn(`⚠ narration without action — execution nudge sent (${narrationNudges}/2)`);
           continue;
         }
+      }
+      // EVIDENCE-GATED COMPLETION (bench 0, run A-2, 2026-11-13): a DEGENERATE
+      // final reply — empty, or a leaked special token like <|mask_start|> (the
+      // model died mid-decode; the "text" is not a summary) — only counts as
+      // `completed` when the disk still carries GREEN evidence from after the
+      // last successful mutation. Otherwise: empty-response (see evidence.ts).
+      const finalVerdict = classifyDegenerateFinal(text, this.lastGreenVerificationStep, this.editsAfterLastGreen);
+      if (finalVerdict === "empty-response") {
+        this.ui.warn(
+          "⚠ degenerate final reply (empty or leaked special token) with NO green evidence after the last mutation — reported empty-response, not completed.",
+        );
+        this.turnOutcome = "empty-response";
       }
       lengthStreak = 0; // a real plain-text reply proves generation is healthy
       return; // plain text reply → the task/step is genuinely complete

@@ -99,3 +99,25 @@ export function ledgerFailed(output: string): boolean {
 export function bashSucceededIn(outputs: string[]): boolean {
   return outputs.some(exitOk);
 }
+
+/* ── EVIDENCE-GATED COMPLETION (bench 0, run A-2, 2026-11-13) ──────────────
+ * The final reply can DEGENERATE: empty, or a leaked special token like
+ * <|mask_start|> (the model died mid-decode — the "text" is not a summary;
+ * live: A-2's closing round was exactly this and still reported completed
+ * while the disk held 19 lines, not 20). A degenerate reply only counts as
+ * `completed` when the disk still carries GREEN evidence from AFTER the last
+ * successful mutation (reality-anchor); otherwise: empty-response. ── */
+export const DEGENERATE_FINAL_RE = /<\|[a-z_][a-z0-9_]{0,30}\|>/i;
+
+export type DegenerateVerdict = "completed" | "empty-response";
+
+export function classifyDegenerateFinal(
+  text: string,
+  lastGreenStep: number,
+  editsAfterGreen: number,
+): DegenerateVerdict {
+  const degenerate = !text.trim() || DEGENERATE_FINAL_RE.test(text);
+  if (!degenerate) return "completed";
+  const greenAfterEdits = lastGreenStep >= 0 && editsAfterGreen === 0;
+  return greenAfterEdits ? "completed" : "empty-response";
+}
