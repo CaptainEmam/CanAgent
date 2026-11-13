@@ -602,15 +602,30 @@ async function writeImpl(abs: string, p: string, content: string, cwd?: string):
 /** ATOMIC WRITE (deep audit P2-12): write to a sibling temp file then rename
  *  over the target — a crash/power-loss mid-write can no longer leave a
  *  truncated file (the rename is atomic on the same volume; the unlink+rename
- *  fallback covers the rare Windows EPERM case). */
+ *  fallback covers the rare Windows EPERM case). On a HARD failure (target
+ *  locked FileShare.None) the temp file is removed and the failure is named
+ *  honestly — no silent .cantmp leftovers, no raw EPERM noise. */
 async function atomicWrite(abs: string, data: string): Promise<void> {
   const tmp = `${abs}.cantmp`;
   await fsp.writeFile(tmp, data, "utf8");
   try {
     await fsp.rename(tmp, abs);
-  } catch {
-    try { await fsp.unlink(abs); } catch { /* dest absent — fine */ }
-    await fsp.rename(tmp, abs);
+  } catch (first) {
+    // Windows EPERM path: one unlink+rename retry (dest replace semantics)
+    let retried = false;
+    try {
+      await fsp.unlink(abs);
+      await fsp.rename(tmp, abs);
+      retried = true;
+    } catch { /* locked — handled below */ }
+    if (retried) return;
+    try { await fsp.unlink(tmp); } catch { /* report the leftover honestly */ }
+    const code = (first as NodeJS.ErrnoException).code ?? (first as Error).message;
+    throw new ToolError(
+      `SAVE FAILED: "${abs}" is locked by another process (rename denied: ${code}). ` +
+        `Close the program holding the file open, then retry the same edit/write. Nothing was modified` +
+        `${fs.existsSync(tmp) ? " (a temp file was left behind and could not be removed)" : ""}.`,
+    );
   }
 }
 
@@ -692,7 +707,17 @@ async function editImpl(abs: string, p: string, oldStr: string, newStr: string, 
   let content: string;
   try {
     content = await fsp.readFile(abs, "utf8");
-  } catch {
+  } catch (e) {
+    // LOCKED FILE (2026-11-13, FileShare.None probe): a file held open with
+    // sharing=None cannot even be READ — report the lock honestly instead of
+    // the misleading "File not found".
+    const code = (e as NodeJS.ErrnoException).code;
+    if (code === "EBUSY" || code === "EACCES" || code === "EPERM") {
+      throw new ToolError(
+        `EDIT FAILED: "${p}" is locked by another process (read denied: ${code}). ` +
+          `Close the program holding the file open, then retry the same edit. Nothing was modified.`,
+      );
+    }
     throw new ToolError(`File not found: ${p}`);
   }
   // ENCODING GUARD (deep audit P1-7): a non-UTF-8 file (CP1256 Arabic legacy,

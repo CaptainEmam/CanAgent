@@ -303,6 +303,38 @@ const ctx = { cwd, approve: async () => true, status: () => {} };
   assert(ymlEd.output.includes("whitespace auto-corrected") && ymlEd.output.includes("syntax check unavailable"),
     "syntax: non-checkable ext after auto-correction says 'syntax check unavailable'");
 
+  // (n) FileShare.None lock (live PowerShell probe, Windows only) — honest
+  // SAVE FAILED message, zero .cantmp leftovers, clean retry after release.
+  if (process.platform === "win32") {
+    const { execFile: xexec } = require("node:child_process");
+    await writeTool.run({ path: "locked.txt", content: "lock test\nline two\n" }, ctx);
+    const lockPath = path.join(cwd, "locked.txt");
+    const psCmd = "$fs=[System.IO.File]::Open('" + lockPath.replace(/\\/g, "/") + "','Open','Read','None'); Start-Sleep -Seconds 25; $fs.Close()";
+    xexec("powershell", ["-NoProfile", "-Command", psCmd], { timeout: 40000 }, () => {});
+    // wait until the lock is REALLY held (a node exclusive open fails EBUSY)
+    let locked = false;
+    for (let i = 0; i < 50 && !locked; i++) {
+      try { const fd = fs.openSync(lockPath, "r+"); fs.closeSync(fd); await new Promise((r) => setTimeout(r, 300)); }
+      catch { locked = true; }
+    }
+    assert(locked, "lock: PowerShell FileShare.None lock established");
+    let lockMsg = "";
+    try { await editTool.run({ path: "locked.txt", oldString: "line two", newString: "line EDITED" }, ctx); }
+    catch (e) { lockMsg = e.message; }
+    assert(lockMsg.includes("EDIT FAILED") && lockMsg.includes("locked by another process"),
+      "lock: FileShare.None produces a clear locked-file message (not misleading 'File not found')");
+    assert(!fs.readdirSync(cwd).some((f) => f.includes("cantmp")), "lock: NO .cantmp leftover after the failed save");
+    // (content-intactness is proven by the successful retry below — the file
+    // is unreadable WHILE the FileShare.None lock is held)
+    // wait for release (exclusive open succeeds again)
+    for (let i = 0; i < 60; i++) {
+      try { const fd = fs.openSync(lockPath, "r+"); fs.closeSync(fd); break; }
+      catch { await new Promise((r) => setTimeout(r, 500)); }
+    }
+    const retry = await editTool.run({ path: "locked.txt", oldString: "line two", newString: "line EDITED" }, ctx);
+    assert(retry.output.includes("Edited locked.txt"), "lock: retry after release succeeds");
+  }
+
   console.log(fail === 0 ? `\nLINE-NUM TESTS: ${pass} PASS / 0 FAIL` : `\nLINE-NUM TESTS: ${pass} PASS / ${fail} FAIL`);
   process.exit(fail ? 1 : 0);
 })().catch((e) => { console.error("HARNESS ERROR:", e.message); process.exit(1); });
