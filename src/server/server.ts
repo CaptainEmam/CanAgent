@@ -24,7 +24,7 @@ import { OpenAIProvider, getUsage, resetUsage, type NativeToolCall } from "../pr
 import { ensureSnapshotRepo, listSnapshots, undoLastSnapshot } from "../snapshot";
 /* sessionRowsToMsgs moved to sessionStore.ts (timeline-restore fix — pure
  * module, unit-testable without booting the server). */
-import { SessionStore, sessionRowsToMsgs } from "../sessionStore";
+import { SessionStore, sessionRowsToMsgs, withFlushTimeout } from "../sessionStore";
 import { createTurnRecorder, listTurns, readTurn, safeTurnName, type TurnRecorder } from "./telemetry";
 // F3: the local API token gate — pure helpers, unit-tested without booting.
 import { needsToken, presentedToken, tokenMatches } from "./auth";
@@ -126,7 +126,11 @@ async function persistSession(): Promise<string | null> {
       currentSessionFile = `auto-${new Date().toISOString().replace(/[:.]/g, "-")}.json`;
     }
     await sessionStore.persist(currentSessionFile, msgs);
-  } catch { /* disk error — never break the chat for a save */ }
+  } catch (e) {
+    // ITEM 1 CONFIRMATION (bench 0): a failed auto-save is LOGGED, never silent
+    // — the user must know the session file may be stale.
+    ui.warn(`⚠ session auto-save FAILED: ${String((e as Error).message).slice(0, 200)} — the chat continues, but this save is stale.`);
+  }
   return currentSessionFile;
 }
 

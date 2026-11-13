@@ -304,3 +304,15 @@ export function sessionRowsToMsgs(raw: unknown[]): Array<{
       };
     });
 }
+
+/* ─────────────────────── flush timeout (item 1 confirmation) ───────────────
+ * BENCH-0 follow-up (2026-11-13): the turn-end session flush must never
+ * delay — or kill — the done event. The caller races the save against this
+ * hard cap; on timeout/failure the turn still ends and the failure is
+ * surfaced (the session file may simply miss the tail). */
+export function withFlushTimeout<T>(p: Promise<T>, ms: number, label: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`${label}: timed out after ${ms}ms`)), ms);
+    p.then((v) => { clearTimeout(timer); resolve(v); }, (e) => { clearTimeout(timer); reject(e); });
+  });
+}

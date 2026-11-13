@@ -179,6 +179,99 @@ const ROWS = [
     console.log(fails === 0 ? "flush: ALL PASS" : `flush: ${fails} FAILING (cumulative)`);
   }
 
+  /* ── 7. FLUSH HARDENING (item 1 confirmation, bench 0): a FAILED or STALLED
+   * session save must never delay or kill the done event. (a) .sessions exists
+   * as a FILE → persist throws → the warn surfaces AND done still emits.
+   * (b) withFlushTimeout unit: a hanging save rejects at the cap, a failing
+   * save rejects immediately, a clean save passes through. */
+  {
+    const { withFlushTimeout } = require("../dist/sessionStore.js");
+    // (b) unit contract first
+    try { await withFlushTimeout(Promise.resolve("ok"), 2000, "unit"); check(true, "flush-timeout: a clean save passes through"); }
+    catch { check(false, "flush-timeout: a clean save passes through"); }
+    try { await withFlushTimeout(Promise.reject(new Error("disk on fire")), 2000, "unit"); check(false, "flush-timeout: a failing save rejects (original error)"); }
+    catch (e) { check(String(e.message).includes("disk on fire"), "flush-timeout: a failing save rejects (original error)"); }
+    const t0 = Date.now();
+    try { await withFlushTimeout(new Promise(() => {}), 120, "unit-hang"); check(false, "flush-timeout: a hung save rejects at the cap"); }
+    catch (e) {
+      const dt = Date.now() - t0;
+      check(String(e.message).includes("timed out") && dt >= 100 && dt < 1500, `flush-timeout: a hung save rejects at the cap (${dt}ms)`);
+    }
+
+    // (a) live server over a poisoned workspace (.sessions is a FILE)
+    const http = require("http");
+    const { spawn } = require("child_process");
+    const FINAL2 = "العمل انتهى — الحفظ فشل لكن الـ done وصل.";
+    const llm2 = http.createServer((req, res) => {
+      let b = "";
+      req.on("data", (c) => (b += c));
+      req.on("end", () => {
+        res.writeHead(200, { "Content-Type": "text/event-stream" });
+        res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: FINAL2 }, finish_reason: null }] })}\n\n`);
+        res.write(`data: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\n`);
+        res.write("data: [DONE]\n\n");
+        res.end();
+      });
+    });
+    await new Promise((r) => llm2.listen(4398, r));
+    const ws2 = fs.mkdtempSync(path.join(os.tmpdir(), "canagent-flush-fail-"));
+    fs.writeFileSync(path.join(ws2, ".sessions"), "poison — this is a FILE, not a directory", "utf8");
+    const srv2 = spawn(process.execPath, [
+      path.join(__dirname, "..", "dist", "server", "server.js"), "--port", "8994", "--dir", ws2,
+    ], {
+      cwd: path.join(__dirname, ".."),
+      env: {
+        ...process.env,
+        CANAGENT_SERVER_TOKEN: "flush-test",
+        AGENT_BASE_URL: "http://127.0.0.1:4398/v1",
+        AGENT_API_KEY: "sk-test",
+        AGENT_MODEL: "mock-model",
+      },
+      stdio: "ignore",
+    });
+    try {
+      let ready = false;
+      for (let i = 0; i < 60 && !ready; i++) {
+        try { const r = await fetch("http://127.0.0.1:8994/api/state", { headers: { "X-CanAgent-Token": "flush-test" } }); ready = r.ok; } catch {}
+        if (!ready) await new Promise((r) => setTimeout(r, 300));
+      }
+      check(ready, "flush-fail: server booted over the poisoned workspace");
+      if (ready) {
+        const r = await fetch("http://127.0.0.1:8994/api/chat", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "X-CanAgent-Token": "flush-test" },
+          body: JSON.stringify({ message: "اختبر فشل الحفظ" }),
+        });
+        const reader = r.body.getReader();
+        const dec = new TextDecoder();
+        let buf = "", doneSeen = false, saveFailWarned = false;
+        while (!doneSeen) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buf += dec.decode(value, { stream: true });
+          let k;
+          while ((k = buf.indexOf("\n\n")) !== -1) {
+            const line = buf.slice(0, k).split("\n").find((l) => l.startsWith("data: "));
+            buf = buf.slice(k + 2);
+            if (!line) continue;
+            try {
+              const ev = JSON.parse(line.slice(6));
+              if (ev.type === "done") doneSeen = true;
+              if (ev.type === "warn" && /save FAILED|flush failed/.test(String(ev.msg || ""))) saveFailWarned = true;
+            } catch {}
+          }
+        }
+        check(doneSeen, "flush-fail: done STILL emitted despite the broken save");
+        check(saveFailWarned, "flush-fail: the save failure was LOGGED (warn surfaced, never silent)");
+      }
+    } finally {
+      try { srv2.kill(); } catch {}
+      try { spawn("taskkill", ["/F", "/PID", String(srv2.pid), "/T"], { stdio: "ignore" }); } catch {}
+      llm2.close();
+    }
+    console.log(fails === 0 ? "flush-fail: ALL PASS" : `flush-fail: ${fails} FAILING (cumulative)`);
+  }
+
   process.exitCode = fails === 0 ? 0 : 1;
 })().catch((e) => {
   console.log("FAIL  session-integrity crashed: " + (e && e.message));
