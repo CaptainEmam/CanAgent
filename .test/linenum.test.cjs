@@ -63,7 +63,7 @@ const ctx = { cwd, approve: async () => true, status: () => {} };
   const writeTool = TOOLS.find((t) => t.spec.name === "write");
   const tenLines = Array.from({ length: 10 }, (_, i) => `row ${i + 1}`).join("\n");
   const w = await writeTool.run({ path: "twenty.py", content: tenLines }, ctx);
-  assert(/\(now 10 lines\)/.test(w.output), "write: result reports `now N lines`");
+  assert(/\(now 10 lines, was \d+\)/.test(w.output) || w.output.includes("(now 10 lines)"), "write: result reports `now N lines`");
   // 20-LINE ACCEPTANCE (≤4 rounds, no visual counting): edit adds 10 lines →
   // the edit RESULT ITSELF says "now 20 lines" — round 2 ends the task.
   const e20 = await editTool.run(
@@ -333,6 +333,36 @@ const ctx = { cwd, approve: async () => true, status: () => {} };
     }
     const retry = await editTool.run({ path: "locked.txt", oldString: "line two", newString: "line EDITED" }, ctx);
     assert(retry.output.includes("Edited locked.txt"), "lock: retry after release succeeds");
+  }
+
+  // (o) REMOVED-LINES REPORT — overwrites report what vanished, computed in
+  // code (bench-0 finding: two runs "completed" the 20-line task while
+  // dropping one of the original 10 lines and nothing said so).
+  {
+    const ten = Array.from({ length: 10 }, (_, i) => `orig line ${i + 1}`).join("\n");
+    // NEW file → no removal report at all
+    const wNew = await writeTool.run({ path: "rem-report.md", content: ten }, ctx);
+    assert(!wNew.output.includes("vs previous"), "removed-report: a NEW file carries no removal report");
+    // overwrite dropping exactly ONE original line → named with its old line number
+    const nine = ten.split("\n").filter((_, i) => i !== 2).join("\n");
+    const wDrop = await writeTool.run({ path: "rem-report.md", content: nine }, ctx);
+    assert(wDrop.output.includes("was 10 — vs previous: +0 −1"), "removed-report: dropped line → was 10, +0 −1 (got: " + wDrop.output.split("\n")[0] + ")");
+    assert(wDrop.output.includes("REMOVED original lines (1)") && wDrop.output.includes("[L3] orig line 3"),
+      "removed-report: the REMOVED line is named with its old-file line number");
+    assert(wDrop.output.includes("restore them with edit"), "removed-report: the restore guidance is present");
+    // identical rewrite → the existing no-change path, untouched
+    const wSame = await writeTool.run({ path: "rem-report.md", content: nine }, ctx);
+    assert(wSame.output.includes("no change"), "removed-report: identical rewrite stays a no-change");
+    // completely different 30-line content → bounded summary, never a flood
+    const flood = Array.from({ length: 30 }, (_, i) => `brand new ${i + 1}`).join("\n");
+    const wFlood = await writeTool.run({ path: "rem-report.md", content: flood }, ctx);
+    assert(/REMOVED original lines \(9\)/.test(wFlood.output) && wFlood.output.includes("+4 more"),
+      "removed-report: 9 removals → 5 named samples + '+4 more' (bounded)");
+    assert(wFlood.output.split("\n").length < 40, "removed-report: the report stays bounded even for a total rewrite");
+    // meta carries the evidence-card data (+N −M for telemetry/UI)
+    const metaAny = wFlood.meta || {};
+    assert(metaAny.removedLines === 9 && metaAny.addedLines === 30 && metaAny.wasLines === 9,
+      "removed-report: meta exposes removedLines/addedLines/wasLines for telemetry + the evidence card");
   }
 
   console.log(fail === 0 ? `\nLINE-NUM TESTS: ${pass} PASS / 0 FAIL` : `\nLINE-NUM TESTS: ${pass} PASS / ${fail} FAIL`);

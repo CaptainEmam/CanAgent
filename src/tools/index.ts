@@ -581,6 +581,24 @@ async function writeImpl(abs: string, p: string, content: string, cwd?: string):
   // "(now N lines)" — the computed fact after the save (2026-11-13): the
   // model ends a line-count task from THIS number, no read/visual recount.
   let output = `${existed ? "Overwrote" : "Created"} ${p} (now ${lines} lines)`;
+  // REMOVED-LINES REPORT (bench-0 verifier finding, 2026-11-13): two live
+  // runs "completed" the 20-line task while DROPPING one of the original 10
+  // lines — the old result never said what vanished. Overwrites now report
+  // the computed line diff against the previous content: +added −removed and
+  // (when something was removed) the literal lost lines, computed IN CODE —
+  // never from the model's own claim.
+  if (existed && oldText !== undefined) {
+    const d = lineDiffReport(oldText, content);
+    output += `, was ${d.wasLines} — vs previous: +${d.added} −${d.removed}`;
+    meta = { ...(meta ?? {}), addedLines: d.added, removedLines: d.removed, wasLines: d.wasLines };
+    if (d.removed > 0) {
+      const shown = d.removedSamples.map((s) => `  [L${s.line}] ${s.text}`).join("\n");
+      output +=
+        `\nREMOVED original lines (${d.removed}):\n${shown}` +
+        (d.removed > d.removedSamples.length ? `\n  +${d.removed - d.removedSamples.length} more` : "") +
+        `\nIf those removals were NOT intended, restore them with edit — a rewrite must keep every unchanged original line verbatim.`;
+    }
+  }
   // Pre-write AST validation for Python: surface syntax/indentation errors
   // IMMEDIATELY (same round) instead of letting pytest discover them later.
   // Never blocks the save — the note tells the model when to ignore it.
@@ -597,6 +615,33 @@ async function writeImpl(abs: string, p: string, content: string, cwd?: string):
     if (lintNote) output += `\n${lintNote}`;
   } catch { /* best-effort — never block a save on lint tooling */ }
   return { output, meta };
+}
+
+/** REMOVED-LINES REPORT helper (bench-0 verifier finding): a frequency-based
+ *  line diff between the previous and the new content. Multiset semantics —
+ *  reordered-but-preserved lines are NOT reported as removed. Samples carry
+ *  the old-file line numbers of the first 5 losses. */
+function lineDiffReport(oldText: string, newText: string): {
+  added: number; removed: number; wasLines: number; removedSamples: Array<{ line: number; text: string }>;
+} {
+  const oldLines = oldText.replace(/\r\n/g, "\n").split("\n");
+  const newLines = newText.replace(/\r\n/g, "\n").split("\n");
+  if (oldLines.length > 1 && oldLines[oldLines.length - 1] === "") oldLines.pop();
+  if (newLines.length > 1 && newLines[newLines.length - 1] === "") newLines.pop();
+  const avail = new Map<string, number>();
+  for (const l of newLines) avail.set(l, (avail.get(l) ?? 0) + 1);
+  const consumed = oldLines.map((l) => {
+    const c = avail.get(l) ?? 0;
+    if (c > 0) { avail.set(l, c - 1); return false; }
+    return true; // this old line has no counterpart in the new content
+  });
+  const removed = consumed.filter(Boolean).length;
+  const added = Math.max(0, newLines.length - (oldLines.length - removed));
+  const removedSamples: Array<{ line: number; text: string }> = [];
+  for (let i = 0; i < oldLines.length && removedSamples.length < 5; i++) {
+    if (consumed[i]) removedSamples.push({ line: i + 1, text: oldLines[i].slice(0, 200) });
+  }
+  return { added, removed, wasLines: oldLines.length, removedSamples };
 }
 
 /** ATOMIC WRITE (deep audit P2-12): write to a sibling temp file then rename
@@ -994,7 +1039,9 @@ const writeTool: Tool = {
   spec: {
     name: "write",
     description:
-      "Create a new file or completely replace an existing one. Parent directories are created automatically.",
+      "Create a new file or completely replace an existing one. Parent directories are created automatically. " +
+      "Replaces the whole file — to modify an existing file prefer edit; if you rewrite, every unchanged original line must stay identical " +
+      "(the result reports any REMOVED original lines).",
     parameters: { path: "File path", content: "Full file content to write" },
     needsPermission: "write",
   },
