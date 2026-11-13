@@ -2153,6 +2153,64 @@ function scriptedAgent(script) {
     }
   }
 
+  /* 26) EVIDENCE CARD tracker (بند ب): turn-end evidence from TOOL EVENTS
+   * ONLY — per-file +N −M from server-computed meta, verification from bash
+   * rows, stale after post-green mutations, Unverified badge for claims
+   * without evidence (model text arms the badge, NEVER the evidence). */
+  {
+    const { EvidenceTracker } = require("../ui/evidence-card.js");
+
+    // (a) mutation then a GREEN verification → Verified + per-file rows
+    const t = new EvidenceTracker();
+    t.feed({ type: "tool-start", id: "t1", name: "write", args: { path: "app.py" } });
+    t.feed({ type: "tool-done", id: "t1", seq: 3, meta: { addedLines: 12, removedLines: 3 } });
+    t.feed({ type: "tool-start", id: "t2", name: "bash", args: { command: "python -m pytest -q" } });
+    t.feed({ type: "tool-done", id: "t2", seq: 5, meta: { outputPreview: "12 passed in 0.1s\nexit code: 0 (success)" } });
+    let s = t.snapshot();
+    assert(s.status === "Verified: 12 passed · exit 0" && s.kind === "verified", "evidence a) green run → Verified with summary + exit 0");
+    assert(s.files.length === 1 && s.files[0].path === "app.py" && s.files[0].added === 12 && s.files[0].removed === 3, "evidence a) per-file +12 −3 from server meta");
+    assert(s.badge === null, "evidence a) no badge with live green evidence");
+
+    // (b) mutation AFTER the green run → Stale
+    t.feed({ type: "tool-start", id: "t3", name: "edit", args: { path: "app.py" } });
+    t.feed({ type: "tool-done", id: "t3", seq: 7, meta: { addedLines: 1, removedLines: 1 } });
+    s = t.snapshot();
+    assert(s.status === "Stale: edited after last green run" && s.kind === "stale", "evidence b) mutation after green → Stale");
+
+    // (c) mutation, NO verification, success-claim final text → Unverified badge
+    const t2 = new EvidenceTracker();
+    t2.feed({ type: "tool-start", id: "w", name: "write", args: { path: "x.py" } });
+    t2.feed({ type: "tool-done", id: "w", seq: 2, meta: { addedLines: 20, removedLines: 0 } });
+    t2.finalTextNote("تم إنجاز المهمة بنجاح");
+    t2.feed({ type: "done", outcome: "completed" });
+    s = t2.snapshot();
+    assert(s.status === "No verification run" && s.badge === "Unverified (claim without evidence)", "evidence c) claim without evidence → No verification run + Unverified badge");
+    assert(s.files.length === 1 && s.files[0].added === 20 && s.files[0].removed === 0, "evidence c) +20 −0 file row");
+
+    // (d) turnOutcome unverified → badge regardless of text
+    const t3 = new EvidenceTracker();
+    t3.feed({ type: "done", outcome: "unverified" });
+    assert(t3.snapshot().badge === "Unverified", "evidence d) outcome unverified → Unverified badge");
+
+    // (e) red verification → Failed verification status
+    const t4 = new EvidenceTracker();
+    t4.feed({ type: "tool-start", id: "b", name: "bash", args: { command: "python -m pytest -q" } });
+    t4.feed({ type: "tool-done", id: "b", seq: 4, meta: { outputPreview: "1 failed in 0.2s\nexit code: 1 (FAILED)" } });
+    s = t4.snapshot();
+    assert(s.kind === "failed" && /Failed verification/.test(s.status), "evidence e) red run → Failed verification status");
+
+    // (f) model text NEVER creates evidence: no bash rows → no verification even with flowery text
+    const t5 = new EvidenceTracker();
+    t5.finalTextNote("all tests passed successfully!");
+    t5.feed({ type: "done", outcome: "completed" });
+    s = t5.snapshot();
+    assert(s.status === "No verification run" && !s.greenLive, "evidence f) flowery model text without tool rows is NOT evidence");
+
+    // (g) shipping wiring: app.js uses the tracker, index.html loads it
+    assert(fs.readFileSync("ui/app.js", "utf8").includes("EvidenceTracker"), "evidence g) app.js wired to the tracker");
+    assert(fs.readFileSync("ui/index.html", "utf8").includes('src="evidence-card.js"'), "evidence g) index.html loads evidence-card.js");
+  }
+
   console.log("done.");
 })().catch((e) => { console.error("HARNESS ERROR:", e); process.exit(1); });
 

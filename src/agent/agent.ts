@@ -3403,8 +3403,11 @@ export class Agent {
       }
       // UX 2.1 — terminal rows render their REAL output in the UI: thread an
       // output excerpt through meta (never sent to the model, UI-only).
+      // EVIDENCE CARD (بند ب): the excerpt keeps HEAD + TAIL — the exit-code
+      // line and test summaries ("12 passed") live at the END of outputs.
+      const __out = String(result.output ?? "");
       const uiMeta = call.name === "bash"
-        ? { ...(result.meta ?? {}), outputPreview: String(result.output ?? "").slice(0, 600) }
+        ? { ...(result.meta ?? {}), outputPreview: __out.length <= 600 ? __out : __out.slice(0, 350) + "\n…(mid output elided)…\n" + __out.slice(-250) }
         : result.meta;
       this.ui.toolDone(call.name, call.args, result.truncated === true, uiMeta);
       // book a successful execution for the turn-level redundancy guard

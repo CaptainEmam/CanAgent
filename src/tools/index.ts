@@ -1031,7 +1031,8 @@ async function editImpl(abs: string, p: string, oldStr: string, newStr: string, 
   } catch { /* best-effort — never block an edit on lint tooling */ }
   return {
     output: `Edited ${p}: ${replaceAll ? count : 1} replacement${count > 1 ? "s" : ""} (now ${nowLines} lines)` + (lintNote ? `\n${lintNote}` : ""),
-    meta,
+    // evidence-card data (بند ب): the replaced-block delta, server-computed
+    meta: { ...(meta ?? {}), addedLines: countLines(newStr), removedLines: countLines(oldStr) },
   };
 }
 

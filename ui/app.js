@@ -2781,12 +2781,58 @@ function handleWorkflowEvent(ev) {
   }
 }
 
+// EVIDENCE CARD state (بند ب): per-turn evidence from TOOL EVENTS ONLY.
+// Created at turn start, fed every SSE event, rendered at done.
+let evidenceTracker = null;
+
+function appendEvidenceCard(snap) {
+  const el = document.createElement("div");
+  el.className = "evidence-card" + (snap.badge ? " ev-unverified" : "");
+  const head = document.createElement("div");
+  head.className = "ev-status ev-" + snap.kind;
+  head.textContent = snap.status;
+  el.appendChild(head);
+  if (snap.badge) {
+    const b = document.createElement("span");
+    b.className = "ev-badge";
+    b.textContent = "⚠ " + snap.badge;
+    el.appendChild(b);
+  }
+  if (snap.files.length) {
+    const list = document.createElement("div");
+    list.className = "ev-files";
+    for (const f of snap.files) {
+      const row = document.createElement("div");
+      row.className = "ev-file-row";
+      const p = document.createElement("span");
+      p.className = "ev-path";
+      p.textContent = f.path;
+      const diff = document.createElement("span");
+      diff.className = "t-diff";
+      diff.dir = "ltr";
+      diff.innerHTML = `<span class="t-add">+${f.added}</span><span class="t-rem"> −${f.removed}</span>`;
+      row.append(p, diff);
+      list.appendChild(row);
+    }
+    el.appendChild(list);
+  }
+  chat.appendChild(el);
+  scrollBottom();
+}
+
 function handleEvent(ev) {
   // TL debug line — the order proof: compare this log against the rendered
   // DOM order. seq/id come from the server; a mismatch here means the wire
   // order itself is broken (server), a match with wrong DOM means render.
   if (TL_DEBUG) console.log("[tl]", ev.type, ev.seq ?? "-", ev.id ?? "");
+  // EVIDENCE CARD (بند ب): every SSE event feeds the tracker; the card
+  // renders at done. Tool events only — model text is never evidence.
+  if (evidenceTracker) evidenceTracker.feed(ev);
   switch (ev.type) {
+    case "start": {
+      evidenceTracker = new EvidenceTracker(); // fresh evidence per turn
+      break;
+    }
     case "round-start": {
       startThinking(ev.id); // a NEW thought block, in its place (TL placement)
       break;
@@ -3197,6 +3243,15 @@ function handleEvent(ev) {
       else if (ev.outcome === "fatal") addActivity("warn", "⚠ turn crashed: model round failed — task NOT complete");
       else if (ev.outcome === "environment-stalled") addActivity("warn", "⚠ turn ended: shell environment stalled — commands hung repeatedly (system/antivirus issue), task NOT complete");
       else addActivity("info", "✔ task completed");
+      // EVIDENCE CARD (بند ب): render the tool-events-only evidence — per-file
+      // +N −M (server-computed meta) + the verification line + stale/badge.
+      // The final model text arms the badge ONLY (never evidence).
+      if (evidenceTracker) {
+        evidenceTracker.finalTextNote(lastAssistantText || "");
+        evidenceTracker.feed({ type: "done", outcome: ev.outcome });
+        try { appendEvidenceCard(evidenceTracker.snapshot()); } catch { /* card is best-effort */ }
+        evidenceTracker = null;
+      }
       // any leftover pending notes whose turn never came (stop/fatal): free them
       document.querySelectorAll(".pending-card").forEach((el) => el.remove());
       prunePendingDock();

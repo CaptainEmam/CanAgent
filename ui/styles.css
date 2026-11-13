@@ -1795,3 +1795,34 @@ html[data-lang="ar"] .top-tagline { direction: rtl; }
 
 /* F10: plugin server launch commands, visible before enabling */
 .plugin-row .pcmd { display: block; width: 100%; font-family: var(--mono, monospace); font-size: 11px; color: var(--text-dim); opacity: 0.9; word-break: break-all; }
+
+/* ── Evidence card (بند ب): tool-events-only turn evidence ── */
+.evidence-card {
+  margin: 8px 0 4px;
+  padding: 8px 12px;
+  border: 1px solid rgba(128, 128, 160, 0.35);
+  border-radius: 8px;
+  background: rgba(128, 128, 160, 0.07);
+  font-size: 12px;
+  max-width: 720px;
+}
+.evidence-card .ev-status { font-weight: 600; }
+.evidence-card .ev-verified { color: #4ade80; }
+.evidence-card .ev-stale { color: #fbbf24; }
+.evidence-card .ev-failed,
+.evidence-card .ev-none { color: #f87171; }
+.evidence-card .ev-badge {
+  display: inline-block;
+  margin-left: 8px;
+  padding: 1px 8px;
+  border-radius: 10px;
+  background: #7f1d1d;
+  color: #fecaca;
+  font-size: 11px;
+  vertical-align: middle;
+}
+.evidence-card .ev-files { margin-top: 6px; display: flex; flex-direction: column; gap: 2px; }
+.evidence-card .ev-file-row { display: flex; gap: 8px; align-items: baseline; }
+.evidence-card .ev-path { color: var(--text-secondary, #9aa0b0); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 420px; }
+.evidence-card .t-add { color: #4ade80; }
+.evidence-card .t-rem { color: #f87171; }
