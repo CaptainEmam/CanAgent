@@ -152,6 +152,14 @@ export class OpenAIProvider {
     this.suppressThinkingOnce = true;
   }
 
+  /** ONE-SHOT TEMPERATURE OVERRIDE (collapse recovery attempt 2, item 3 /
+   *  bench 0): the NEXT request samples at the given temperature, then the
+   *  configured value returns. Attempt-2-only lever — never a user setting. */
+  private temperatureOnce: number | null = null;
+  setTemperatureForNextRequest(t: number): void {
+    this.temperatureOnce = t;
+  }
+
   /** BODY-READ DEADLINE (deep audit P2-1): the per-attempt transport timer is
    *  cleared the moment headers land — a server that stalls mid-body (local
    *  MoE offload hiccup, swap pressure) used to hang the blocking paths
@@ -229,7 +237,11 @@ export class OpenAIProvider {
     // (min_p, rep_pen, top_k) with HTTP 400 Bad Request.
     const isGoogle = /googleapis\.com/i.test(this.cfg.baseURL);
     const isOpenAI = /api\.openai\.com/i.test(this.cfg.baseURL);
-    const sampling: Record<string, unknown> = { temperature: this.cfg.temperature ?? 0.2 };
+    // ONE-SHOT TEMPERATURE OVERRIDE (collapse recovery attempt 2): consumed
+    // here, then the configured value returns for every later request.
+    const tempOnce = this.temperatureOnce;
+    this.temperatureOnce = null;
+    const sampling: Record<string, unknown> = { temperature: tempOnce ?? this.cfg.temperature ?? 0.2 };
 
     if (typeof this.cfg.topP === "number") sampling.top_p = this.cfg.topP;
     if (!isGoogle) {

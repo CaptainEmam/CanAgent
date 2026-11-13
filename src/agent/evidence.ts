@@ -121,3 +121,25 @@ export function classifyDegenerateFinal(
   const greenAfterEdits = lastGreenStep >= 0 && editsAfterGreen === 0;
   return greenAfterEdits ? "completed" : "empty-response";
 }
+
+/** COLLAPSE RECOVERY evidence (item 3): summarize <mtool> blocks found inside
+ *  the THINKING channel — they are logged as tool-in-thought, never executed. */
+export function thoughtToolSummary(reasoning: string): string {
+  const calls = extractThoughtCalls(reasoning);
+  if (!calls.length) return "(none)";
+  return calls
+    .slice(0, 3)
+    .map((c) => `${c.name}(${JSON.stringify(c.args).slice(0, 80)})`)
+    .join("; ") + (calls.length > 3 ? ` (+${calls.length - 3} more)` : "");
+}
+
+function extractThoughtCalls(reasoning: string): Array<{ name: string; args: unknown }> {
+  const out: Array<{ name: string; args: unknown }> = [];
+  for (const m of reasoning.matchAll(/<mtool>\s*([\s\S]*?)\s*<\/mtool>/g)) {
+    try {
+      const parsed = JSON.parse(m[1]);
+      if (parsed && typeof parsed.name === "string") out.push({ name: parsed.name, args: parsed.args ?? {} });
+    } catch { /* junk thought block — still evidence of the leak */ }
+  }
+  return out;
+}

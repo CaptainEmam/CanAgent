@@ -3171,7 +3171,26 @@ function handleEvent(ev) {
       // SYSTEM FEED IS ENGLISH-ONLY (user spec): concise telemetry strings,
       // independent of the UI display language.
       if (ev.stopped) addDim("⏹ stopped");
-      else if (ev.outcome === "empty-response") addActivity("warn", "⚠ turn ended: empty response — task NOT complete");
+      else if (ev.outcome === "empty-response") {
+        addActivity("warn", "⚠ turn ended: empty response (degenerate model round) — task NOT complete. The round was auto-retried twice before giving up.");
+        // COLLAPSE RECOVERY (item 3): an explicit, one-click way back — the
+        // retry re-anchors the turn with "continue" (the resume protocol
+        // re-anchors task state; no work is lost).
+        const act = actListEl();
+        if (act) {
+          const card = document.createElement("div");
+          card.className = "act-retry-row";
+          card.style.cssText = "display:flex;gap:8px;align-items:center;margin:4px 0;";
+          const msg = document.createElement("span");
+          msg.textContent = "الرد انهار بعد إعادة المحاولة مرتين — أعد المحاولة؟";
+          const btn = document.createElement("button");
+          btn.className = "btn btn-secondary";
+          btn.textContent = "↻ Retry";
+          btn.addEventListener("click", () => { void send("continue"); });
+          card.append(msg, btn);
+          act.prepend(card);
+        }
+      }
       else if (ev.outcome === "protocol-collapsed") addActivity("warn", "⚠ turn ended: tool-call protocol collapsed");
       else if (ev.outcome === "unverified") addActivity("warn", "⚠ turn ended: final reply without verification");
       else if (ev.outcome === "max-iterations") addActivity("warn", "⚠ turn ended: iteration budget exhausted — task NOT confirmed complete (write \"continue\" to resume)");

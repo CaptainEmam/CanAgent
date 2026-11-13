@@ -199,10 +199,15 @@ const FIXED  = 'const {test}=require("node:test");const assert=require("node:ass
                                                               // without it the 4 empty rounds alone exhaust it
     await a.run("guard-sim S4: empty rounds must not kill a small budget");
     const h = a.visibleMessages();
-    assert(ui.warns.filter((w) => String(w).includes("continuation nudge sent")).length === 3,
-      "S4: 3 nudges total (2+re-armed 1) — budget reset by real work");
+    // ITEM 3 (bench 0 / A-2): the empty round AFTER the real bash is a
+    // collapse-after-tool → it goes through the dedicated recovery ladder
+    // (attempt 1: [system harness notice]) instead of the generic nudge.
+    assert(ui.warns.filter((w) => String(w).includes("continuation nudge sent")).length === 2,
+      "S4: 2 free nudges pre-tool (the post-tool empty is a collapse, not a nudge)");
+    assert(ui.warns.some((w) => String(w).includes("collapsed round recovered (attempt 1/2)")),
+      "S4: post-tool empty round → collapse-recovery ladder (item 3, attempt 1)");
     assert(results(h, "bash").some((m) => m.content.includes("sim-s4-ok")), "S4: the real command executed");
-    assert(a.turnOutcome === "completed", "S4: turn completed under a tiny budget — nudges were free (R3, I1)");
+    assert(a.turnOutcome === "completed", "S4: turn completed under a tiny budget — nudges free, collapse retry burns one step");
     fs.rmSync(temp, { recursive: true, force: true });
     freshWarns();
   }

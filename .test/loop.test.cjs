@@ -2078,6 +2078,81 @@ function scriptedAgent(script) {
     assert(DEGENERATE_FINAL_RE.test("<|mask_end|>") && !DEGENERATE_FINAL_RE.test("<mtool>"), "evidence iv) regex: special tokens match, mtool tags do not");
   }
 
+  /* 25) COLLAPSE RECOVERY (item 3, bench 0 / A-2): a degenerate round after a
+   * tool result retries twice — attempt 1 = [system harness notice] (context
+   * changes), attempt 2 = thinking suppressed + temperature 0.5. The leaked
+   * text never enters ANY request context; thought-channel tool calls are
+   * logged as evidence and NEVER executed; telemetry warn carries round /
+   * ctx-tokens / leak / toolInThought / attempt. */
+  {
+    const mkAgent = (script) => {
+      const u = { assistantStreamStart() { return { onDelta() {}, end() {} }; }, toolStarted() {}, toolStatus() {}, toolDone() {}, toolError() {}, warns: [], warn(m) { this.warns.push(m); }, approveTool: async () => true, renderMarkdown() {} };
+      const a = new Agent({ ...cfg }, u);
+      let i = 0;
+      const ctxSeen = [];
+      a.provider = {
+        chatAuto: async (msgs, onDelta) => {
+          ctxSeen.push(msgs);
+          const t = script[Math.min(i++, script.length - 1)];
+          const body = typeof t === "string" ? t : t.content;
+          onDelta(body);
+          return typeof t === "string" ? { content: t, finishReason: "stop" } : { ...t, finishReason: "stop" };
+        },
+      };
+      return { a, u, ctxSeen };
+    };
+
+    // (a) collapse → attempt-1 [round recovery] notice → clean reply completes
+    {
+      const { a, u, ctxSeen } = mkAgent([
+        "<mtool>\n{\"name\":\"write\",\"args\":{\"path\":\".test/.t-collapse.txt\",\"content\":\"print(1)\\n\"}}\n</mtool>",
+        "<|mask_start|>",
+        "الرد استُعيد — الملف مكتوب والمهمة انتهت.",
+      ]);
+      await a.run("اكتب ملف الاختبار ثم أنهي");
+      assert(a.turnOutcome === "completed", "collapse a) recovery attempt 1 → turn completes normally (got " + a.turnOutcome + ")");
+      assert(u.warns.some((w) => w.includes("collapsed round recovered (attempt 1/2)") && w.includes("ctx≈") && w.includes("leak=<|mask_start|>")), "collapse a) attempt-1 telemetry warn carries round/ctx/leak fields");
+      assert(u.warns.some((w) => w.includes("✓ collapsed round recovered")), "collapse a) recovery-success warn surfaced");
+      // the notice rides the NEXT request (it is pushed during round-2 processing)
+      const nextCtx = ctxSeen[2] ?? ctxSeen[ctxSeen.length - 1];
+      assert(nextCtx.some((m) => m.role === "user" && m.content.includes("[round recovery]")), "collapse a) the harness notice entered the NEXT request's context");
+      // no ASSISTANT row ever carries the leak (the recovery notice legitimately
+      // names the token to teach the model what NOT to emit)
+      assert(!ctxSeen.flat().some((m) => m.role === "assistant" && String(m.content).includes("<|mask_start|>")), "collapse a) no assistant row in any context carries the leak");
+    }
+
+    // (b) three collapses → the 2-attempt ladder exhausts → honest empty-response
+    {
+      const { a, u, ctxSeen } = mkAgent([
+        "<mtool>\n{\"name\":\"write\",\"args\":{\"path\":\".test/.t-collapse-b.txt\",\"content\":\"print(1)\\n\"}}\n</mtool>",
+        "<|mask_start|>", "<|mask_start|>", "<|mask_start|>",
+      ]);
+      await a.run("انهيار ثلاث مرات متتالية");
+      assert(a.turnOutcome === "empty-response", "collapse b) ladder exhausted → honest empty-response (got " + a.turnOutcome + ")");
+      assert(u.warns.some((w) => w.includes("(attempt 2/2)")), "collapse b) attempt 2 ran");
+      assert(!u.warns.some((w) => w.includes("(attempt 3/2)")), "collapse b) the ladder NEVER exceeds 2 attempts");
+      assert(!ctxSeen.flat().some((m) => m.role === "assistant" && String(m.content).includes("<|mask_start|>")), "collapse b) no assistant row ever carries the leak");
+    }
+
+    // (c) tool-in-thought: logged as evidence, NEVER executed
+    {
+      fs.rmSync(".test/.t-pwned.txt", { force: true });
+      const { a, u } = mkAgent([
+        "<mtool>\n{\"name\":\"write\",\"args\":{\"path\":\".test/.t-collapse-c.txt\",\"content\":\"print(1)\\n\"}}\n</mtool>",
+        {
+          content: "<|mask_start|>",
+          reasoning: "أشغّل الأمر الآن <mtool>\n{\"name\":\"bash\",\"args\":{\"command\":\"echo pwned> .test/.t-pwned.txt\"}}\n</mtool>",
+        },
+        "استُعيدت الجولة والمهمة انتهت.",
+      ]);
+      await a.run("سيناريو القناة الداخلية");
+      assert(u.warns.some((w) => w.includes("toolInThought=yes")), "collapse c) tool-in-thought flagged in the telemetry warn");
+      assert(u.warns.some((w) => w.includes("NOT executed")), "collapse c) explicit NOT-executed logging");
+      assert(!fs.existsSync(".test/.t-pwned.txt"), "collapse c) the thought-channel tool NEVER executed (no marker file)");
+      assert(a.turnOutcome === "completed", "collapse c) recovery still completed the turn (got " + a.turnOutcome + ")");
+    }
+  }
+
   console.log("done.");
 })().catch((e) => { console.error("HARNESS ERROR:", e); process.exit(1); });
 

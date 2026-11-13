@@ -38,6 +38,8 @@ import {
   ledgerFailed,
   bashSucceededIn,
   classifyDegenerateFinal,
+  DEGENERATE_FINAL_RE,
+  thoughtToolSummary,
   INSTALL_CMD_RE,
 } from "./evidence";
 export { DIAGNOSTIC_CMD_RE }; // existing importer API (rca-fixes.test.cjs)
@@ -1696,6 +1698,12 @@ export class Agent {
     let verificationNudges = 0;
     let unverifiedConcludeNudges = 0;
     let verifiedExecutionSuccess = false;
+    // COLLAPSE RECOVERY (item 3, bench 0 / A-2): per-turn ladder budget —
+    // attempt 1 re-issues with a [system harness notice], attempt 2 re-issues
+    // with thinking suppressed + temperature 0.5. Both consumed → the turn
+    // reports empty-response honestly (and the UI offers Retry).
+    let collapseRetries = 0;
+    let pendingCollapseAttempt = 0;
     // EDIT-CHURN circuit breaker state — Phase 1c: owned by this.roundGuards
     this.spawnedPorts.clear();
     this.successSig.clear();
@@ -2089,6 +2097,67 @@ export class Agent {
       // an accumulation of empty assistant messages between "continue" nudges
       // teaches the model the despair pattern ("we cannot finish… sorry") and
       // pollutes the template. The text protocol keeps its exact behavior.
+      // ── COLLAPSE RECOVERY (item 3, bench 0 / A-2, 2026-11-13) ──────────────
+      // A reply that follows an executed tool and is DEGENERATE — empty, a
+      // leaked special token (<|mask_start|> family: the model died mid-decode
+      // — live: A-2 round 3), or thinking with neither visible text nor a tool
+      // call — is a PROTOCOL COLLAPSE, not a summary. Ladder (max 2 attempts,
+      // each burns a normal budget step):
+      //   1. [system harness notice] — the context CHANGES around the retry.
+      //   2. thinking suppressed + temperature 0.5 for THIS request only.
+      // The collapsed text never re-teaches the leak: it is NOT pushed into
+      // history (nothing meaningful remains once the tokens are stripped).
+      // <mtool> blocks inside the THINKING channel are never executed — they
+      // are logged as tool-in-thought evidence only.
+      const leakInRound = DEGENERATE_FINAL_RE.test(roundText) || DEGENERATE_FINAL_RE.test(reasoningText);
+      const emptyAfterTools =
+        !visible && roundCalls.length === 0 && nativeMeta.length === 0 &&
+        calls.length === 0 && recoveredNoBlock.length === 0 && !finalFromReasoning;
+      const thinkingOnly =
+        !visible && !emptyAfterTools && (roundThinking ?? "").trim().length > 0 &&
+        roundCalls.length === 0 && nativeMeta.length === 0 && calls.length === 0 && recoveredNoBlock.length === 0;
+      const collapsedRound =
+        !this.harmonyFamily && !this.gemmaFamily && // Qwen text-protocol family — the bench-0 collapse shape (harmony tel-dumps have their own dedicated feedback path)
+        this.lastToolRound > 0 && this.roundCounter > this.lastToolRound &&
+        choice?.finishReason !== "length" && (leakInRound || emptyAfterTools || thinkingOnly);
+      if (pendingCollapseAttempt > 0 && !collapsedRound) {
+        this.ui.warn(`✓ collapsed round recovered: attempt ${pendingCollapseAttempt} succeeded at round ${this.roundCounter} — the turn continues normally.`);
+        pendingCollapseAttempt = 0;
+      }
+      if (collapsedRound && collapseRetries < 2) {
+        collapseRetries++;
+        pendingCollapseAttempt = collapseRetries;
+        const ctxTokens = estimateMessagesTokens(this.history);
+        const leak = (roundText.match(/<\|[a-z_][a-z0-9_]{1,30}\|>/i) ?? reasoningText.match(/<\|[a-z_][a-z0-9_]{1,30}\|>/i) ?? ["(none)"])[0];
+        // tool-in-thought: a <mtool> block inside the THINKING channel is
+        // evidence, never an execution (Qwen text protocol — harmony recovers
+        // reasoning calls by design elsewhere).
+        const toolInThought = !this.harmonyFamily && !this.gemmaFamily && extractToolCalls(reasoningText).length > 0;
+        this.ui.warn(
+          `⚠ collapsed round recovered (attempt ${collapseRetries}/2): round=${this.roundCounter} ctx≈${ctxTokens} tokens leak=${leak} toolInThought=${toolInThought ? "yes" : "no"} — ` +
+            (collapseRetries === 1
+              ? "re-issuing with a [system harness notice] (the context changes around the retry)"
+              : "re-issuing with thinking suppressed + temperature 0.5 (this request only)"),
+        );
+        if (toolInThought) {
+          this.ui.warn(`⚠ tool-in-thought logged, NOT executed: ${thoughtToolSummary(reasoningText)} — re-issue the call in a proper <mtool> block.`);
+        }
+        if (collapseRetries === 2) {
+          this.provider.suppressThinkingForNextRequest?.();
+          this.provider.setTemperatureForNextRequest?.(0.5);
+        }
+        if (collapseRetries === 1) {
+          this.history.push({
+            role: "user",
+            content:
+              "[system harness notice: automated guard, NOT user text] [round recovery] Your previous reply was CUT MID-DECODE (empty or leaked special tokens right after a tool result). " +
+              "The tool results above are FRESH — react to the LATEST one now: issue the NEXT concrete step as a proper tool call, or a clean short summary if (and only if) the task is verified done. " +
+              "Never emit special tokens like <|mask_start|>; keep the reply short and complete." + langTail(this.history),
+          });
+        }
+        continue;
+      }
+
       const pushedText = collapseRepeatedBlocks(textClean);
       // Recovered calls get REAL <mtool> blocks synthesized into the stored
       // turn — on replay the model must see its own executed calls.
@@ -2516,7 +2585,7 @@ export class Agent {
           // Retries 1-2: suppress thinking for the next request instead —
           // same prompt, no context growth, the answer channel finally ships.
           if (!this.harmonyFamily && lengthStreak <= 2) {
-            this.provider.suppressThinkingForNextRequest();
+            this.provider.suppressThinkingForNextRequest?.();
             this.ui.warn(`⚠ generation cap cut the analysis (round ${lengthStreak}/5) — retrying with thinking disabled`);
             continue;
           }
