@@ -44,6 +44,12 @@ import {
 } from "./evidence";
 import { AdaptiveThinkingController } from "./adaptive-thinking";
 import { rotateGoalAnchor, completedTasksNote, compactSystemPrompt, INITIAL_GOAL_STATE, type GoalAnchorState } from "./goal-anchor";
+import {
+  extractTaskTokens,
+  evaluateTurnCompletion,
+  ObjectiveGuardLedger,
+  type ObjectiveGuardEvent,
+} from "./objective-guard";
 export { DIAGNOSTIC_CMD_RE }; // existing importer API (rca-fixes.test.cjs)
 import {
   CommandLoopGuard,
@@ -938,6 +944,23 @@ export class Agent {
   private get goalAnchorV2(): boolean {
     return this.cfg.goalAnchorV2 === true;
   }
+  // OBJECTIVE GUARD (معالجة انجراف الهدف — phase 2): armed ONLY behind
+  // cfg.objectiveGuard (default OFF). Extracts file/function names from the
+  // user message, matches them against THIS turn's tool events, and on a
+  // "completed" turn with zero evidence emits ONE warn (max 2 per session)
+  // into the task ledger — no workspace rollback, no prompt-text changes.
+  private objectiveLedger = new ObjectiveGuardLedger();
+  private turnGuardTokens: string[] = [];
+  private turnGuardEvents: ObjectiveGuardEvent[] = [];
+  /** CHAT_ONLY / question turn — carries no "touch a file" claim → never judged. */
+  private turnGuardChat = false;
+  private get objectiveGuardOn(): boolean {
+    return this.cfg.objectiveGuard === true;
+  }
+  /** Task ledger entries (read seam for the UI/tests). */
+  getTaskLedger() {
+    return this.objectiveLedger.entries;
+  }
   private get adaptiveOn(): boolean {
     return this.cfg.adaptiveThinking === true;
   }
@@ -1543,6 +1566,7 @@ export class Agent {
     this.sessionFiles.clear();
     this.primaryObjective = "";
     this.goalAnchorState = { ...INITIAL_GOAL_STATE };
+    this.objectiveLedger = new ObjectiveGuardLedger();
     this.history = [{ role: "system", content: this.buildSystemPrompt() }];
   }
 
@@ -1556,6 +1580,7 @@ export class Agent {
   loadMessages(messages: Array<{ role: "user" | "assistant" | "system" | "tool"; content: string; tool_call_id?: string; toolCalls?: NativeToolCall[]; thinking?: string }>, opts?: { unverified?: boolean }) {
     this.sessionFiles.clear();
     this.primaryObjective = "";
+    this.objectiveLedger = new ObjectiveGuardLedger();
     // NB: only PLAIN user rows are marked — prefixing <mresult rows would
     // break the restored-timeline parsers; the marker on the surrounding
     // user turn flags the whole transcript's provenance.
@@ -1601,6 +1626,18 @@ export class Agent {
     this.turnOutcome = "completed"; // honest turn-end reporting (overridden below on stop paths)
     this.rescueUsed = false; // ROADMAP 2.4: max ONE cloud rescue per turn
     this.fullSuiteRuns = 0; // FULL-SUITE THROTTLE: per-turn counter (T4 economy)
+    // OBJECTIVE GUARD: per-turn state — tokens from the RAW user text (before
+    // the soft-off token is appended) and a fresh event list. Flag OFF → both
+    // stay empty (a literal no-op: no extraction, no events, no warns).
+    if (this.objectiveGuardOn) {
+      this.turnGuardTokens = extractTaskTokens(userText);
+      this.turnGuardEvents = [];
+      this.turnGuardChat = CHAT_ONLY_RE.test(userText) || /[?\u061F]\s*$/.test(userText);
+    } else {
+      this.turnGuardTokens = [];
+      this.turnGuardEvents = [];
+      this.turnGuardChat = false;
+    }
     // PLUGIN SYSTEM: load MCP tools + skills once, before the first round —
     // the round loop rebuilds the system prompt every round, so round 1
     // already advertises them (best-effort; never blocks the turn).
@@ -2967,6 +3004,27 @@ export class Agent {
   private async runTeardown(): Promise<void> {
     await this.flushPendingSnapshot(); // ROADMAP 0.1: the last batch is snapshotted even at turn end
     void this.buildLedgerNow(); // ROADMAP 0.5: rebuild the state ledger OFF the turn (slot free)
+    // OBJECTIVE GUARD (phase 2): a turn that ENDED "completed" with extracted
+    // names but ZERO matching tool events is a probable false-completed.
+    // Local + honest: ONE warn (max 2 per session) + a task-ledger entry —
+    // no workspace rollback, no prompt/history injection. Chat/question turns
+    // (CHAT_ONLY_RE, trailing ?) carry no "touch a file" claim — never judged.
+    if (this.objectiveGuardOn && this.turnOutcome === "completed" && this.turnGuardTokens.length > 0 && !this.turnGuardChat) {
+      const verdict = evaluateTurnCompletion(this.turnGuardTokens, this.turnGuardEvents);
+      this.objectiveLedger.record({
+        task: this.turnUserText.trim().replace(/\s+/g, " ").slice(0, 120),
+        tokens: [...this.turnGuardTokens],
+        evidence: verdict.evidence.slice(0, 8),
+        verdict: verdict.evidenced ? "evidenced" : "no-evidence",
+      });
+      if (!verdict.evidenced && this.objectiveLedger.canWarn()) {
+        this.objectiveLedger.noteWarn();
+        this.ui.warn(
+          `⚠ objective guard: the task names ${this.turnGuardTokens.slice(0, 4).join(", ")} but NO turn event touched any of them — ` +
+          "the completion claim is unverified against the request (nothing rolled back; verify or continue the task).",
+        );
+      }
+    }
     // B3 — CUMULATIVE LEARNING: a VERIFIED turn's deterministic error hints
     // become durable AGENTS.md knowledge (future sessions start smarter).
     // Only `completed` — an unverified fix must never teach.
@@ -2993,6 +3051,18 @@ export class Agent {
   }
 
   private async execToolCall(call: ParsedToolCall, deferred?: DeferredResult[], outputsSink?: string[], native?: NativeToolCall, signal?: AbortSignal) {
+    // OBJECTIVE GUARD: record this call as a turn event (write/edit paths,
+    // bash commands, pyrun code) BEFORE any lift/gate — the completion
+    // evaluation matches the user's extracted names against these details.
+    if (this.objectiveGuardOn) {
+      const kind = call.name === "write" || call.name === "edit" || call.name === "bash" || call.name === "pyrun" ? call.name : null;
+      if (kind) {
+        const detail = kind === "write" || kind === "edit"
+          ? String(call.args.path ?? "")
+          : String(call.args.command ?? call.args.code ?? "");
+        if (detail.trim()) this.turnGuardEvents.push({ kind, detail });
+      }
+    }
     // BASH HEREDOC LIFT (harmony): a well-formed bash call whose command is a
     // POSIX python heredoc can NEVER run under cmd.exe (and the Windows lint
     // rejects its single quotes) — lift the body to the internal pyrun tool

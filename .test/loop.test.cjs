@@ -2382,6 +2382,101 @@ function scriptedAgent(script) {
     assert((a3.goalAnchorState?.completed?.length ?? 0) === 0, "goal-wire b) flag OFF → no completed archive");
   }
 
+  /* 32) OBJECTIVE GUARD (معالجة انجراف الهدف — phase 2, وحدة نقية):
+   * استخراج أسماء الملفات/الدوال من رسالة المستخدم + مطابقتها بأحداث الـ turn
+   * + سجل مهام بسقف إشعارات 2. OFF = no-op حرفي (على مستوى الـ agent). */
+  {
+    const OG = require("../dist/agent/objective-guard.js");
+
+    // (a) extraction: files, functions, camelCase — normalized slashes
+    const toks = OG.extractTaskTokens("create parser.py with parse_record() and the doThing helper");
+    assert(toks.includes("parser.py"), "oguard a1) extracts FILE names (parser.py)");
+    assert(toks.includes("parse_record"), "oguard a2) extracts function names (parse_record)");
+    assert(toks.includes("doThing"), "oguard a3) extracts camelCase names (doThing)");
+
+    // (b) false extensions rejected ("e.g", "v2.5") — plain prose → no tokens
+    assert(OG.extractTaskTokens("refactor this e.g v2.5 style please").length === 0,
+      "oguard b) 'e.g'/'v2.5' are NOT file names; plain prose → no tokens");
+    assert(OG.extractTaskTokens("ما رأيك في هذا المقاربة؟").length === 0,
+      "oguard b2) Arabic question prose → no tokens");
+
+    // (c) evidence matching: path containment + command traces
+    const ev = OG.evidenceMatch(["parser.py", "parse_record"], [
+      { kind: "write", detail: "src\\parser.py" },
+      { kind: "bash", detail: "python -m pytest tests/test_parse_record.py -q" },
+      { kind: "write", detail: "unrelated.txt" },
+    ]);
+    assert(ev.length === 2 && ev[0].startsWith("write:") && ev[1].startsWith("bash:"),
+      "oguard c) path (backslash-normalized) and command traces both match; unrelated.txt does not");
+
+    // (d) evaluation: no tokens → evidenced (never judge a chat turn)
+    assert(OG.evaluateTurnCompletion([], []).evidenced === true, "oguard d1) no tokens → evidenced (chat turn)");
+    assert(OG.evaluateTurnCompletion(["parser.py"], []).evidenced === false, "oguard d2) tokens + zero events → no-evidence");
+    assert(OG.evaluateTurnCompletion(["parser.py"], [{ kind: "edit", detail: "parser.py" }]).evidenced === true,
+      "oguard d3) tokens + matching event → evidenced");
+
+    // (e) ledger: warn cap 2, entries cap 20, tailLines format
+    const L = new OG.ObjectiveGuardLedger();
+    const mkEntry = (v) => ({ task: "t", tokens: ["x"], evidence: [], verdict: v });
+    L.record(mkEntry("no-evidence")); L.noteWarn();
+    L.record(mkEntry("no-evidence")); L.noteWarn();
+    L.record(mkEntry("no-evidence")); // cap reached → recorded silently
+    assert(L.canWarn() === false && L.warnsUsed === 2, "oguard e1) warn window capped at 2");
+    assert(L.entries.length === 3, "oguard e2) entries recorded even past the warn cap");
+    for (let k = 0; k < 25; k++) L.record(mkEntry("evidenced"));
+    assert(L.entries.length === 20, "oguard e3) entries capped at 20");
+    assert(L.tailLines(1).length === 1 && L.tailLines(1)[0].startsWith("✓"), "oguard e4) tailLines formats the verdict mark");
+  }
+
+  /* 33) OBJECTIVE GUARD wiring — agent-level (behind cfg.objectiveGuard):
+   * OFF = zero warns/entries; ON = no-evidence completion warns (max 2),
+   * evidenced completion stays silent, chat turns never judged. */
+  {
+    const mkGuardAgent = (objectiveGuard, script) => {
+      const u = { assistantStreamStart() { return { onDelta() {}, end() {} }; }, toolStarted() {}, toolStatus() {}, toolDone() {}, toolError() {}, warns: [], warn(m) { this.warns.push(m); }, approveTool: async () => true, renderMarkdown() {} };
+      const a = new Agent({ ...cfg, objectiveGuard }, u);
+      let i = 0;
+      a.provider = { chatAuto: async (_m, onDelta) => { const t = script[Math.min(i++, script.length - 1)]; onDelta(t); return { content: t, finishReason: "stop" }; } };
+      return { a, u };
+    };
+    const guardWarns = (u) => u.warns.filter((m) => m.includes("objective guard"));
+    const TASK = "create parser.py implementing parse_record properly";
+    const writeCall = (path) => `<mtool>\n{"name":"write","args":{"path":"${path}","content":"x=1\\n"}}\n</mtool>`;
+
+    // (a) flag OFF (default): a no-evidence turn → ZERO warns, ZERO entries
+    const off = mkGuardAgent(undefined, [writeCall("unrelated-off.txt"), "تم إنجاز المهمة بنجاح."]);
+    await off.a.run(TASK);
+    assert(guardWarns(off.u).length === 0, "oguard-wire a1) flag OFF → no warns");
+    assert(off.a.getTaskLedger().length === 0, "oguard-wire a2) flag OFF → no ledger entries");
+
+    // (b) flag ON, evidence present (write targets parser.py): silent
+    const ev1 = mkGuardAgent(true, [writeCall("parser.py"), "تم إنجاز المهمة بنجاح."]);
+    await ev1.a.run(TASK);
+    assert(guardWarns(ev1.u).length === 0, "oguard-wire b) matching write → evidenced, no warn");
+    assert(ev1.a.getTaskLedger().length === 1 && ev1.a.getTaskLedger()[0].verdict === "evidenced",
+      "oguard-wire b2) the evidenced turn is ledgered");
+
+    // (c) flag ON, task named but only an UNRELATED file touched → 1 warn
+    const no1 = mkGuardAgent(true, [writeCall("unrelated-one.txt"), "تم إنجاز المهمة بنجاح."]);
+    await no1.a.run(TASK);
+    assert(guardWarns(no1.u).length === 1, "oguard-wire c) false-completed (unrelated events) → exactly 1 warn");
+    assert(no1.a.getTaskLedger()[0].verdict === "no-evidence", "oguard-wire c2) the no-evidence turn is ledgered");
+
+    // (d) warn cap: 3 no-evidence turns on ONE agent → warns stop at 2
+    const cap = mkGuardAgent(true, [writeCall("unrelated-cap.txt"), "تم إنجاز المهمة بنجاح."]);
+    await cap.a.run(TASK);
+    await cap.a.run(TASK + " (round two)");
+    await cap.a.run(TASK + " (round three)");
+    assert(guardWarns(cap.u).length === 2, "oguard-wire d) warns capped at 2 per session");
+    assert(cap.a.getTaskLedger().length === 3, "oguard-wire d2) all three turns ledgered");
+
+    // (e) chat/question turn with named symbols is NEVER judged
+    const chat = mkGuardAgent(true, ["إجابة نصية كافية هنا."]);
+    await chat.a.run("explain what parse_record does in detail?");
+    assert(guardWarns(chat.u).length === 0, "oguard-wire e) question turn never judged");
+    assert(chat.a.getTaskLedger().length === 0, "oguard-wire e2) chat turn not ledgered");
+  }
+
   /* 28) ADAPTIVE THINKING wiring (phase 2 — behind cfg.adaptiveThinking):
    * flag OFF (default) → ZERO change (no arming ever, outcomes identical);
    * flag ON → the controller is fed the right facts and arms the one-shot

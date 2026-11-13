@@ -178,6 +178,12 @@ export interface Config {
    *  are byte-identical (latest == first). OFF by default — measured opt-in
    *  (compressed-session bench: false-completed 2/3 → target 0/3). */
   goalAnchorV2?: boolean;
+  /** OBJECTIVE GUARD (معالجة انجراف الهدف — phase 2, 2026-11-14): عند اكتمال
+   *  turn تُقارَن أسماء الملفات/الدوال المستخرجة من رسالة المستخدم بأحداث
+   *  الـ turn (write/edit/bash/pyrun)؛ اكتمال بلا أي دليل → إشعار واحد
+   *  (سقف 2 للجلسة) + قيد في سجل المهام. لا rollback ولا لمس للـ prompt.
+   *  OFF by default — measured opt-in (bench: false-completed 2/3 → 0/3). */
+  objectiveGuard?: boolean;
   /** COMPACTION PRESSURE TEST (bench 0, 2026-11-14): test-only override that
    *  makes the agent BUDGET as if the server context were this many tokens,
    *  while the real server keeps its full window. Forces fitToBudget/Tier1/
@@ -246,6 +252,7 @@ export const DEFAULTS: Config = {
   // ADAPTIVE THINKING: OFF by default (measured opt-in — see interface note).
   adaptiveThinking: false,
   goalAnchorV2: false,
+  objectiveGuard: false,
   workspace: "",
   lang: "ar",
   theme: "dark",
