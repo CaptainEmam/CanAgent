@@ -1526,6 +1526,17 @@ function scriptedAgent(script) {
   {
     const g49 = new Agent({ ...cfg, nativeTools: false }, ui);
     g49.serverCtxTokens = 16384;
+    // COMPACTION PRESSURE (bench 0): the test-only override shrinks the
+    // BUDGET below the probed window — default (absent) ignores it entirely.
+    const base = g49.tokenBudget();
+    g49.cfg.ctxTokensOverride = 12000;
+    const pressed = g49.tokenBudget();
+    g49.cfg.ctxTokensOverride = undefined;
+    assert(g49.tokenBudget() === base, "ctx-override: absent override → probed window unchanged");
+    assert(pressed < base, `ctx-override: 12000 override shrinks the budget (${base} → ${pressed})`);
+    const g49b = new Agent({ ...cfg, nativeTools: false, ctxTokensOverride: 12000 }, ui);
+    g49b.serverCtxTokens = 16384;
+    assert(g49b.tokenBudget() === pressed, "ctx-override: constructor-level override → the identical pressed budget");
     const budget = g49.tokenBudget();
     const fat = "F".repeat(30000);  // 3 fat dumps ≈ 22k tokens → must overflow
     const small = "S".repeat(300);  // stays verbatim in the newest window

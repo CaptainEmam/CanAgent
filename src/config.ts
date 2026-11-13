@@ -172,6 +172,12 @@ export interface Config {
    *  measured opt-in (bench: control vs treatment, n=10 each) until the numbers
    *  justify flipping it. */
   adaptiveThinking?: boolean;
+  /** COMPACTION PRESSURE TEST (bench 0, 2026-11-14): test-only override that
+   *  makes the agent BUDGET as if the server context were this many tokens,
+   *  while the real server keeps its full window. Forces fitToBudget/Tier1/
+   *  Tier2 compaction to fire deterministically without touching Kobold.
+   *  Set via AGENT_CTX_TOKENS (bench harness) — never a user setting. */
+  ctxTokensOverride?: number;
   model: string;
   baseURL: string;
   apiKey: string;
@@ -328,6 +334,10 @@ export function loadConfig(): Config {
   if (process.env.AGENT_ADAPTIVE_THINKING) {
     cfg.adaptiveThinking = /^(1|true|on)$/i.test(process.env.AGENT_ADAPTIVE_THINKING);
   }
+  // COMPACTION PRESSURE (bench harness): test-only budget override.
+  if (process.env.AGENT_CTX_TOKENS && Number(process.env.AGENT_CTX_TOKENS) >= 4096) {
+    cfg.ctxTokensOverride = Number(process.env.AGENT_CTX_TOKENS);
+  }
 
   // Normalize baseURL (no trailing slash)
   cfg.baseURL = cfg.baseURL.replace(/\/+$/, "");
@@ -374,6 +384,7 @@ export function describeEnvOverrides(): string | null {
   if (process.env.AGENT_API_KEY) active.push("AGENT_API_KEY");
   if (process.env.AGENT_MODEL) active.push("AGENT_MODEL");
   if (process.env.AGENT_ADAPTIVE_THINKING) active.push("AGENT_ADAPTIVE_THINKING");
+  if (process.env.AGENT_CTX_TOKENS) active.push("AGENT_CTX_TOKENS");
   return active.length
     ? `model traffic overridden by environment (${active.join(", ")}) — these fields win over canagent.config.json`
     : null;

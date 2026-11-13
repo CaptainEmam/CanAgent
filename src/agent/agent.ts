@@ -1113,7 +1113,12 @@ export class Agent {
    *  its "max_length near max_context_length" warning (and prompt truncation)
    *  fires when prompt+max_tokens nears n_ctx, so the room must be REAL. */
   private tokenBudget(): number {
-    if (!this.serverCtxTokens) {
+    // COMPACTION PRESSURE TEST (bench 0, 2026-11-14): cfg.ctxTokensOverride
+    // (AGENT_CTX_TOKENS, test-only) replaces the probed n_ctx — the agent
+    // BUDGETS as if the window were tiny while the real server keeps its full
+    // context, forcing Tier1/Tier2 compaction to fire deterministically.
+    const effectiveCtx = this.cfg.ctxTokensOverride ?? this.serverCtxTokens;
+    if (!effectiveCtx) {
       // no ctx knowledge yet → approximate the config char limit (latinish 4)
       return Math.max(1024, Math.floor(this.cfg.contextCharLimit / 4));
     }
@@ -1128,12 +1133,12 @@ export class Agent {
       this.cfg.maxTokens ?? 0,
       Math.min(this.cfg.maxTokens ?? Number.POSITIVE_INFINITY, this.cfg.nativeMaxTokens ?? 8192),
     );
-    const reserve = Math.max(1024, Math.min(genCap, Math.floor(this.serverCtxTokens * 0.5))) + 1200;
+    const reserve = Math.max(1024, Math.min(genCap, Math.floor(effectiveCtx * 0.5))) + 1200;
     // SELF-CALIBRATION (live 31/10: the estimator under-counted the template
     // + schema overhead and a 400 still killed a fat session) — every round
     // compares the REAL prompt_tokens (usage chunk) against the estimate and
     // steers an EMA correction: budget = raw / correction.
-    return Math.max(1024, Math.floor((this.serverCtxTokens - reserve) / this.tokCorrection));
+    return Math.max(1024, Math.floor((effectiveCtx - reserve) / this.tokCorrection));
   }
 
   /** Boot probe (llama.cpp `/props` + KoboldCpp `/api/extra/true_max_context_length`):
