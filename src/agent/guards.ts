@@ -342,7 +342,8 @@ export class ChurnBreaker {
 export const CROSS_FILE_CHURN_FEEDBACK =
   "PAUSE: you have spent 5+ rounds writing/editing files with NO passing verification in between — and the failure is now hopping BETWEEN files. " +
   "Writes 'succeeding' is not progress. Run ONE decisive diagnostic NOW with bash (python -m compileall -q <src_dirs>, or the ONE failing test file: python -m pytest tests/test_x.py -x -q), " +
-  "read its FULL output, and fix the ROOT cause it names. Then re-verify before any further edit.";
+  "read its FULL output, and fix the ROOT cause it names. Then re-verify before any further edit.\n" +
+  "SCOPE (item 4): verify the REQUESTED property ONLY. A failure that existed BEFORE your change (e.g. EOFError from an interactive input() run without stdin) is REPORTED in your summary as a pre-existing failure — do NOT fix it and do NOT alter the user's requested code (removing an input() line to make a run 'clean' is a scope violation).";
 
 /* ── A1-4 — DupStreakGuard (extracted VERBATIM from run()) ──────────────
  * Consecutive messages whose identical calls were BLOCKED (5 → stop). The

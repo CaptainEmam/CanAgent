@@ -307,7 +307,8 @@ const CHURN_PAUSE = (file: string): string =>
   "PAUSE: your last 3 write/edit rounds on \"" + file + "\" ran WITHOUT a passing verification in between — writes \"succeeding\" is not progress.\n" +
   "Run ONE decisive diagnostic NOW (bash): python -c \"import <your.entry.module>\" or pytest -x --tb=long -q, and READ its real output. " +
   "If it passes, the task is DONE — reply with your final summary instead of writing again. " +
-  "The next edit must target the exact file:line:field that diagnostic names — any further unchanged-strategy edit is churn.";
+  "The next edit must target the exact file:line:field that diagnostic names — any further unchanged-strategy edit is churn.\n" +
+  "SCOPE (item 4): verify the REQUESTED property ONLY. A failure that existed BEFORE your change (e.g. EOFError from an interactive input() run without stdin) is REPORTED in your summary as a pre-existing failure — do NOT fix it and do NOT alter the user's requested code (removing an input() line to make a run 'clean' is a scope violation).";
 
 /* ── SESSION COMPACTION (two tiers, request-time only — history is never
  *    mutated, so a restart restores everything and the summary recomputes) ──
