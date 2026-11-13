@@ -15,6 +15,7 @@
   "apiKey": "PUT_KEY_HERE_IF_CLOUD",
 
   "maxIterations": 30,
+  "adaptiveThinking": false,
   "requestTimeoutMs": 300000,
   "maxTokens": null,
   "contextCharLimit": 200000,

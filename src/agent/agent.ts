@@ -42,6 +42,7 @@ import {
   thoughtToolSummary,
   INSTALL_CMD_RE,
 } from "./evidence";
+import { AdaptiveThinkingController } from "./adaptive-thinking";
 export { DIAGNOSTIC_CMD_RE }; // existing importer API (rca-fixes.test.cjs)
 import {
   CommandLoopGuard,
@@ -920,6 +921,18 @@ export class Agent {
   private lastGreenVerificationStep = -1;
   private editsAfterLastGreen = 0;
 
+  // ADAPTIVE THINKING (المقترح أ — phase 2 wiring): armed ONLY behind
+  // cfg.adaptiveThinking (default OFF — measured opt-in). The controller is
+  // fed the per-round facts at the outcome-reconcile point; when it says
+  // suppress AND the collapse ladder has not already armed this round's
+  // one-shot, the agent arms suppressThinkingForNextRequest. OR semantics —
+  // the adaptive path never CLEARS the ladder's arming.
+  private readonly adaptiveCtrl = new AdaptiveThinkingController();
+  private collapseLadderArmed = false;
+  private get adaptiveOn(): boolean {
+    return this.cfg.adaptiveThinking === true;
+  }
+
   /** The single lock point for protocol-collapsed — applies the reality
    *  upgrade when the verified state still reflects the disk. */
   private lockCollapsed(): void {
@@ -1748,6 +1761,10 @@ export class Agent {
       // model round about to start (request latency = visible thinking time)
       if (typeof (this.ui as AgentUi).roundStart === "function") (this.ui as AgentUi).roundStart!();
       this.roundCounter++; // audit P3: real step counter for the reality anchor
+      // ADAPTIVE THINKING (phase 2): per-round ladder-arming bookkeeping reset —
+      // the collapse ladder's one-shot suppression was consumed by THIS round's
+      // request, so the OR at the adaptive feed below starts clean.
+      this.collapseLadderArmed = false;
       // W2 — ANALYSIS-PARALYSIS GUARD (E2E 11/11 snake/library RCA): with a
       // huge restored context the model spiraled in thinking-only rounds
       // (19,819 events, ZERO tool executions) on a two-line fix. After 4
@@ -2146,6 +2163,7 @@ export class Agent {
         if (collapseRetries === 2) {
           this.provider.suppressThinkingForNextRequest?.();
           this.provider.setTemperatureForNextRequest?.(0.5);
+          this.collapseLadderArmed = true; // OR bookkeeping — see the adaptive feed below
         }
         if (collapseRetries === 1) {
           this.history.push({
@@ -2361,6 +2379,16 @@ export class Agent {
         } else if (touched.length > 0) {
           this.editsAfterLastGreen += touched.length;
         }
+      }
+      // ADAPTIVE THINKING feed (phase 2 — behind cfg.adaptiveThinking, default
+      // OFF): the round facts go to the predicate; when it says suppress AND
+      // the collapse ladder has not already armed this round's one-shot, arm
+      // it here. OR semantics — the adaptive path never CLEARS the ladder's
+      // arming (a collapse round continues before this feed, so the two never
+      // collide on the same round).
+      if (this.adaptiveOn) {
+        const suppressNext = this.adaptiveCtrl.observeRound({ executedTools: toolsExecuted, roundHasFailure });
+        if (suppressNext && !this.collapseLadderArmed) this.provider.suppressThinkingForNextRequest?.();
       }
       const roundHasSyntaxError = roundOutputs.some((o) => o.includes("syntax check FAILED"));
       const roundIsOverwriteOnly =

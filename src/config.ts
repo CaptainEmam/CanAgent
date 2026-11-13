@@ -166,6 +166,12 @@ export interface Config {
   /** ROADMAP 2.2 — record every chat turn (tools/warns/outcome/usage) as an
    *  append-only JSONL under .sessions/.telemetry/. Local-only data. */
   telemetry?: boolean;
+  /** ADAPTIVE THINKING (المقترح أ — bench 0, 2026-11-13): suppress the thinking
+   *  channel on consecutive clean mechanical rounds (post-tool, failure-free);
+   *  keep it ON for exploration and after ANY failure (sticky). OFF by default —
+   *  measured opt-in (bench: control vs treatment, n=10 each) until the numbers
+   *  justify flipping it. */
+  adaptiveThinking?: boolean;
   model: string;
   baseURL: string;
   apiKey: string;
@@ -225,6 +231,8 @@ export const DEFAULTS: Config = {
   // commercial product is privacy until the user asks otherwise. Toggle:
   // Settings → المظهر واللغة → التسجيل المحلي (persisted via /api/config).
   telemetry: false,
+  // ADAPTIVE THINKING: OFF by default (measured opt-in — see interface note).
+  adaptiveThinking: false,
   workspace: "",
   lang: "ar",
   theme: "dark",

@@ -2260,6 +2260,58 @@ function scriptedAgent(script) {
     assert(!/from "\.\.\/|from "\.\//.test(src), "adaptive h) the predicate module is standalone (no runtime imports)");
   }
 
+  /* 28) ADAPTIVE THINKING wiring (phase 2 — behind cfg.adaptiveThinking):
+   * flag OFF (default) → ZERO change (no arming ever, outcomes identical);
+   * flag ON → the controller is fed the right facts and arms the one-shot
+   * suppression on clean mechanical rounds. */
+  {
+    // scripted agent with a suppression SPY on the provider
+    const mkSpy = (adaptiveThinking) => {
+      const u = { assistantStreamStart() { return { onDelta() {}, end() {} }; }, toolStarted() {}, toolStatus() {}, toolDone() {}, toolError() {}, warns: [], warn(m) { this.warns.push(m); }, approveTool: async () => true, renderMarkdown() {} };
+      const a = new Agent({ ...cfg, adaptiveThinking }, u);
+      let suppressCalls = 0;
+      let i = 0;
+      const script = [
+        "<mtool>\n{\"name\":\"write\",\"args\":{\"path\":\".test/.t-adapt.txt\",\"content\":\"print(1)\\n\"}}\n</mtool>",
+        "", // empty round after the tool → collapse ladder attempt 1
+        "الرد استُعيد والمهمة انتهت.",
+      ];
+      a.provider = {
+        chatAuto: async (_m, onDelta) => {
+          const t = script[Math.min(i++, script.length - 1)];
+          onDelta(t);
+          return { content: t, finishReason: "stop" };
+        },
+        suppressThinkingForNextRequest: () => { suppressCalls++; },
+      };
+      return { a, u, suppress: () => suppressCalls };
+    };
+
+    // (a) flag OFF (default): zero adaptive arming — suppressCalls stays 0,
+    // the turn completes through the unchanged paths
+    {
+      const { a, suppress } = mkSpy(false);
+      assert(a.adaptiveOn === false, "adaptive-wire a0) cfg.adaptiveThinking=false → adaptiveOn false");
+      await a.run("اكتب ملف الاختبار ثم أنهي");
+      assert(suppress() === 0, "adaptive-wire a) flag OFF → suppression NEVER armed (zero behavior change)");
+      assert(a.turnOutcome === "completed", "adaptive-wire a) turn outcome unchanged with the flag OFF");
+    }
+
+    // (b) flag ON: the controller is fed and arms on the clean tool round
+    {
+      const { a, suppress } = mkSpy(true);
+      assert(a.adaptiveOn === true, "adaptive-wire b0) cfg.adaptiveThinking=true → adaptiveOn true");
+      await a.run("اكتب ملف الاختبار ثم أنهي");
+      assert(suppress() >= 1, "adaptive-wire b) flag ON → the clean tool round armed suppression (≥1)");
+      assert(a.turnOutcome === "completed", "adaptive-wire b) turn still completes normally with the flag ON");
+    }
+
+    // (c) loadConfig default: the flag is OFF unless the user opts in
+    const { loadConfig } = require("../dist/config.js");
+    const fresh = loadConfig();
+    assert(fresh.adaptiveThinking === false, "adaptive-wire c) loadConfig default: adaptiveThinking=false (measured opt-in)");
+  }
+
   console.log("done.");
 })().catch((e) => { console.error("HARNESS ERROR:", e); process.exit(1); });
 
