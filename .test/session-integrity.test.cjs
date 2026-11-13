@@ -89,6 +89,96 @@ const ROWS = [
   }
 
   console.log(fails === 0 ? "\nsession-integrity: ALL PASS" : `\nsession-integrity: ${fails} FAILING`);
+
+  /* ── 6. TURN-END SESSION FLUSH (bench 0 / A-2+A-3, 2026-11-13): the session
+   * file must contain the FINAL assistant message the moment the turn's done
+   * event fires. The old flow persisted only via the ~15s heartbeat plus a
+   * fire-and-forget save AFTER res.end() — a process stop right after the
+   * stream closed lost the turn's tail. The server now persists BEFORE done. */
+  {
+    const http = require("http");
+    const { spawn } = require("child_process");
+    const FINAL = "تم إنجاز المهمة بنجاح — الجلسة محفوظة.";
+    const llm = http.createServer((req, res) => {
+      let b = "";
+      req.on("data", (c) => (b += c));
+      req.on("end", () => {
+        res.writeHead(200, { "Content-Type": "text/event-stream" });
+        const chunks = FINAL.match(/.{1,12}/gs) ?? [];
+        let i = 0;
+        const t = setInterval(() => {
+          if (i >= chunks.length) {
+            res.write(`data: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\n`);
+            res.write("data: [DONE]\n\n");
+            res.end();
+            clearInterval(t);
+            return;
+          }
+          res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: chunks[i] }, finish_reason: null }] })}\n\n`);
+          i++;
+        }, 5);
+      });
+    });
+    await new Promise((r) => llm.listen(4399, r));
+    const ws = fs.mkdtempSync(path.join(os.tmpdir(), "canagent-flush-"));
+    const srv = spawn(process.execPath, [
+      path.join(__dirname, "..", "dist", "server", "server.js"), "--port", "8993", "--dir", ws,
+    ], {
+      cwd: path.join(__dirname, ".."),
+      env: {
+        ...process.env,
+        CANAGENT_SERVER_TOKEN: "flush-test",
+        AGENT_BASE_URL: "http://127.0.0.1:4399/v1",
+        AGENT_API_KEY: "sk-test",
+        AGENT_MODEL: "mock-model",
+      },
+      stdio: "ignore",
+    });
+    try {
+      let ready = false;
+      for (let i = 0; i < 60 && !ready; i++) {
+        try { const r = await fetch("http://127.0.0.1:8993/api/state", { headers: { "X-CanAgent-Token": "flush-test" } }); ready = r.ok; } catch {}
+        if (!ready) await new Promise((r) => setTimeout(r, 300));
+      }
+      check(ready, "flush: server booted against the mock model");
+      if (ready) {
+        const r = await fetch("http://127.0.0.1:8993/api/chat", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "X-CanAgent-Token": "flush-test" },
+          body: JSON.stringify({ message: "اختبر حفظ الجلسة" }),
+        });
+        const reader = r.body.getReader();
+        const dec = new TextDecoder();
+        let buf = "", doneSeen = false;
+        while (!doneSeen) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buf += dec.decode(value, { stream: true });
+          let k;
+          while ((k = buf.indexOf("\n\n")) !== -1) {
+            const line = buf.slice(0, k).split("\n").find((l) => l.startsWith("data: "));
+            buf = buf.slice(k + 2);
+            if (!line) continue;
+            try { if (JSON.parse(line.slice(6)).type === "done") doneSeen = true; } catch {}
+          }
+        }
+        check(doneSeen, "flush: turn reached done");
+        const sdir = path.join(ws, ".sessions");
+        const sfiles = fs.readdirSync(sdir).filter((f) => f.startsWith("auto-") && f.endsWith(".json"));
+        check(sfiles.length === 1, "flush: the session file exists at done-time");
+        const rows = JSON.parse(fs.readFileSync(path.join(sdir, sfiles[0]), "utf8"));
+        const last = rows[rows.length - 1];
+        check(last.role === "assistant" && last.content.includes(FINAL),
+          "flush: the LAST assistant message (final text) is in the session file AT done-time");
+      }
+    } finally {
+      try { srv.kill(); } catch {}
+      try { spawn("taskkill", ["/F", "/PID", String(srv.pid), "/T"], { stdio: "ignore" }); } catch {}
+      llm.close();
+    }
+    console.log(fails === 0 ? "flush: ALL PASS" : `flush: ${fails} FAILING (cumulative)`);
+  }
+
   process.exitCode = fails === 0 ? 0 : 1;
 })().catch((e) => {
   console.log("FAIL  session-integrity crashed: " + (e && e.message));

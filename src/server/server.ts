@@ -1287,6 +1287,14 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
       } finally {
         clearInterval(heartbeat);
         const stopped = abortController.signal.aborted;
+        // SESSION FLUSH (bench 0, 2026-11-13): the last checkpoint before this
+        // point could be a 15s-old heartbeat, and the tail fire-and-forget save
+        // raced the client's stop — a process killed right after the stream
+        // closed lost the turn's TAIL (the final assistant message missing from
+        // the session file; live: bench runs A-2/A-3). The turn is not over
+        // until the file holds it: persist BEFORE done goes on the wire, so a
+        // client may rely on the session file at done-time.
+        await persistSession();
         // Honest turn-end: the UI must NOT print "task completed" when the turn
         // died on an empty response / protocol collapse / skipped verification.
         emit({ type: "done", stopped, outcome: agent.turnOutcome });
@@ -1303,8 +1311,6 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
         abortController = null;
         liveEmit = null;
         res.end();
-        // auto-save the conversation right after the turn settles (never blocks the UI)
-        void persistSession();
       }
       return;
     }
