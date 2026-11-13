@@ -825,6 +825,9 @@ async function editImpl(abs: string, p: string, oldStr: string, newStr: string, 
         try { meta2 = diffForEdit(wsWindow, newLinesRaw.join("\n"), matchLineIdx, matchLineIdx); } catch { meta2 = undefined; }
         let lintNote2: string | null = null;
         try { lintNote2 = await postWriteLint(abs, path.dirname(abs)); } catch { /* best-effort */ }
+        if (!lintNote2 && !syntaxCheckerAvailable(abs))
+          lintNote2 =
+            "NOTE: syntax check unavailable (no ruff/python/node checker on PATH) — the whitespace was auto-corrected, verify the file parses with a real run before claiming done.";
         // 3 lines of context before/after the corrected edit (the model
         // verifies the landed shape without another read round)
         const updLines = updated.split("\n");
@@ -1363,6 +1366,48 @@ async function postWriteLint(abs: string, cwd: string): Promise<string | null> {
       return `NOTE: saved, but ruff (error-only rules) flagged this file:\n${out}\nFix these NOW with edit — undefined names and syntax slips are exactly what breaks the next test run. IGNORE if you are mid-way through split writes.`;
     return null;
   }
+  if (ext === ".py") {
+    // FALLBACK (2026-11-13): no ruff → real python compile() over the SAVED
+    // file (in-memory, no .pyc side effects), so a broken edit is named
+    // file+line immediately instead of surfacing at the next test run.
+    const py = await detectPython(cwd);
+    if (py) {
+      pythonSeenAvailable = true;
+      const out = await new Promise<string | null>((res) => {
+        execFile(
+          py.exe,
+          [
+            ...(py.args ?? []),
+            "-c",
+            "import sys; src=open(sys.argv[1],encoding='utf-8-sig',errors='replace').read(); compile(src, sys.argv[1], 'exec')",
+            abs,
+          ],
+          { timeout: 10000, windowsHide: true, maxBuffer: 64 * 1024 },
+          (err, stderr) => {
+            if (!err) { res(null); return; }
+            const text = String(stderr || err.message);
+            const at = /File "([^"]+)", line (\d+)/.exec(text);
+            const why = /(?:SyntaxError|IndentationError|ValueError)[^\n]*/.exec(text)?.[0] ?? "compile failed";
+            res(at ? `line ${at[2]}: ${why}` : text.trim().slice(0, 300));
+          },
+        );
+      });
+      if (out)
+        return `NOTE: saved, but python py-compile FAILED (${out}). Fix with edit NOW — this file cannot import until it parses. IGNORE if you are mid-way through split writes.`;
+      return null;
+    }
+    return null; // no ruff, no python — nothing to check with
+  }
+  if (ext === ".json") {
+    // JSON is always checkable in-process (2026-11-13): a broken config file
+    // is named the same round it is saved, not at first use.
+    try {
+      JSON.parse(fs.readFileSync(abs, "utf8"));
+      return null;
+    } catch (e) {
+      return `NOTE: saved, but the JSON is INVALID (${String((e as Error).message).slice(0, 300)}). Fix with edit NOW.`;
+    }
+  }
   if (ext === ".js" || ext === ".mjs" || ext === ".cjs") {
     const out = await new Promise<string | null>((res) => {
       execFile(process.execPath, ["--check", abs], { timeout: 8000, windowsHide: true, maxBuffer: 64 * 1024 }, (err, stderr) => {
@@ -1374,6 +1419,18 @@ async function postWriteLint(abs: string, cwd: string): Promise<string | null> {
     return null;
   }
   return null;
+}
+
+/** Which extensions postWriteLint can actually check — distinguishes
+ *  "checked and clean" from "no checker on PATH" after an auto-correction.
+ *  pythonSeenAvailable caches the first successful detectPython so later
+ *  auto-corrections don't re-probe (a probe is ~200ms, a miss is worse). */
+let pythonSeenAvailable = false;
+function syntaxCheckerAvailable(abs: string): boolean {
+  const ext = path.extname(abs).toLowerCase();
+  if (ext === ".json" || ext === ".js" || ext === ".mjs" || ext === ".cjs") return true; // in-process / node itself
+  if (ext === ".py") return lintToolCache.get("ruff") === true || pythonSeenAvailable;
+  return false;
 }
 
 /* ── B1 — run_tests: framework detection + correct commands ─────────────

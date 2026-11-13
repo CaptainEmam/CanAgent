@@ -280,6 +280,29 @@ const ctx = { cwd, approve: async () => true, status: () => {} };
   assert(bytes("eol_mixed.txt") === "a\r\nX\nY\nc\r\n",
     "eol c) mixed file: untouched lines byte-exact, newString inserted verbatim");
 
+  // (m) SYNTAX CHECKS — py_compile fallback (no-ruff path) + JSON.parse
+  // JSON: broken config named the same round it is saved
+  await writeTool.run({ path: "cfg.json", content: "{\n  \"a\": 1\n}\n" }, ctx);
+  const jsonOk = await editTool.run({ path: "cfg.json", oldString: "\"a\": 1", newString: "\"a\": 2" }, ctx);
+  assert(!jsonOk.output.includes("INVALID"), "syntax: valid JSON edit carries NO note");
+  const jsonBad = await editTool.run({ path: "cfg.json", oldString: "\"a\": 2", newString: "\"a\": 2,," }, ctx);
+  assert(jsonBad.output.includes("JSON is INVALID"), "syntax: broken JSON named immediately by the edit result");
+  // Python (ruff absent here → py_compile fallback): broken parse named file+line
+  await writeTool.run({ path: "syn.py", content: "x = 1\n" }, ctx);
+  const pyBad = await editTool.run({ path: "syn.py", oldString: "x = 1", newString: "x = (" }, ctx);
+  assert(/py-compile FAILED \(line \d+: (SyntaxError|IndentationError|ValueError)/.test(pyBad.output),
+    "syntax: broken python named via py_compile fallback (line + error)");
+  const pyOk = await editTool.run({ path: "syn.py", oldString: "x = (", newString: "x = 2" }, ctx);
+  assert(!pyOk.output.includes("unavailable"), "syntax: python available → checked clean → NO 'unavailable' note");
+  // YAML is not a syntax-checkable extension → auto-corrected edit notes the gap honestly
+  const ymlEd = await editTool.run({
+    path: "tree.yml",
+    oldString: "  image: redis\n  ports:\n      - \"6379\"", // file has 6/6/10 — constant delta +4
+    newString: "  image: nginx\n  ports:\n      - \"8080\"",
+  }, ctx);
+  assert(ymlEd.output.includes("whitespace auto-corrected") && ymlEd.output.includes("syntax check unavailable"),
+    "syntax: non-checkable ext after auto-correction says 'syntax check unavailable'");
+
   console.log(fail === 0 ? `\nLINE-NUM TESTS: ${pass} PASS / 0 FAIL` : `\nLINE-NUM TESTS: ${pass} PASS / ${fail} FAIL`);
   process.exit(fail ? 1 : 0);
 })().catch((e) => { console.error("HARNESS ERROR:", e.message); process.exit(1); });
