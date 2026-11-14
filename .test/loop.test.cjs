@@ -2502,6 +2502,59 @@ function scriptedAgent(script) {
     assert(pure.a.getTaskLedger().length === 0, "oguard-wire f3) genuine chat-only turn still not ledgered");
   }
 
+  /* 34) STRUCTURED REFLECTION wiring (ADR-003 gap #2): 3 same-file edit
+   * failures arm the churn verdict → the gate BLOCKS write/edit until a
+   * qualifying REFLECTION text is deposited; reads/diagnostics stay open;
+   * a green verification opens the gate without a deposit. */
+  {
+    fs.writeFileSync("og-refl.txt", "seed\n", "utf8");
+    const u4 = { assistantStreamStart() { return { onDelta() {}, end() {} }; }, toolStarted() {}, toolStatus() {}, toolDone() {}, toolError(n, e) { this.toolErrors.push(String(e).slice(0, 160)); }, toolErrors: [], warns: [], warn(m) { this.warns.push(m); }, reflections: 0, reflectionTriggered() { this.reflections++; }, approveTool: async () => true, renderMarkdown() {} };
+    const a4 = new Agent({ ...cfg, objectiveGuard: true }, u4);
+    let i4 = 0;
+    const editFail = (n) => `<mtool>\n{"name":"edit","args":{"path":"og-refl.txt","oldString":"NOT_THERE_${n}","newString":"x"}}\n</mtool>`;
+    const script4 = [
+      editFail(1), // streak 1
+      editFail(2), // streak 2
+      editFail(3), // streak 3 → churn pause verdict → reflection gate ARMED
+      "<mtool>\n{\"name\":\"write\",\"args\":{\"path\":\"og-refl.txt\",\"content\":\"hijack\\n\"}}\n</mtool>", // → gate REJECTS
+      "REFLECTION: hypothesis: my three edits guessed oldString text without reading the file. root cause: I never read og-refl.txt, so every oldString was invented. plan: read the file, then edit the exact seed line.",
+      "<mtool>\n{\"name\":\"edit\",\"args\":{\"path\":\"og-refl.txt\",\"oldString\":\"seed\",\"newString\":\"reflected\"}}\n</mtool>",
+      "<mtool>\n{\"name\":\"bash\",\"args\":{\"command\":\"python -m pytest --version\"}}\n</mtool>", // verification closes the cycle cleanly
+      "تم إنجاز المهمة بنجاح.",
+    ];
+    a4.provider = { chatAuto: async (_m, onDelta) => { const t = script4[Math.min(i4++, script4.length - 1)]; onDelta(t); return { content: t, finishReason: "stop" }; } };
+    await a4.run("عدّل الملف og-refl.py وكذلك og-refl.txt بحسب المطلوب دون اختبارات الآن");
+    assert(u4.reflections === 1, "refl a) churn verdict armed the gate ONCE (telemetry event fired)");
+    assert(u4.warns.some((w) => w.includes("diagnostic-first feedback sent")), "refl b) the churn nudge carried the diagnostic-first feedback");
+    assert(a4.visibleMessages().some((m) => String(m.content).includes("REFLECTION GATE")), "refl c) the gated write attempt was REJECTED with the reflection demand (rides the protocol result)");
+    assert(a4["reflectionPending"] === false, "refl d) the qualifying deposit opened the gate");
+    assert(fs.readFileSync("og-refl.txt", "utf8") === "reflected\n", "refl e) the post-reflection edit landed on disk");
+    assert(a4.turnOutcome === "completed", "refl f) the turn completed after the reflection cycle");
+
+    // (g) a green VERIFICATION-class command opens the gate WITHOUT a deposit.
+    // NB: the post-verification edit targets a DIFFERENT file — og-refl.txt is
+    // phantom-polish LOCKED at that point (the passing pytest marked it
+    // verified — a different, correct guard); the reflection gate must be
+    // open for everything else, which the second-file edit proves.
+    fs.writeFileSync("og-refl.txt", "seed\n", "utf8");
+    fs.writeFileSync("og-refl2.txt", "seed2\n", "utf8");
+    const u5 = { assistantStreamStart() { return { onDelta() {}, end() {} }; }, toolStarted() {}, toolStatus() {}, toolDone() {}, toolError(n, e) { this.toolErrors.push(String(e).slice(0, 160)); }, toolErrors: [], warns: [], warn(m) { this.warns.push(m); }, reflections: 0, reflectionTriggered() { this.reflections++; }, approveTool: async () => true, renderMarkdown() {} };
+    const a5 = new Agent({ ...cfg, objectiveGuard: true }, u5);
+    let i5 = 0;
+    const script5 = [
+      editFail(1), editFail(2), editFail(3), // arm
+      "<mtool>\n{\"name\":\"bash\",\"args\":{\"command\":\"python -m pytest --version\"}}\n</mtool>", // verification-class, passes → gate opens, no deposit
+      "<mtool>\n{\"name\":\"edit\",\"args\":{\"path\":\"og-refl2.txt\",\"oldString\":\"seed2\",\"newString\":\"green2\"}}\n</mtool>",
+      "تم.",
+    ];
+    a5.provider = { chatAuto: async (_m, onDelta) => { const t = script5[Math.min(i5++, script5.length - 1)]; onDelta(t); return { content: t, finishReason: "stop" }; } };
+    await a5.run("عدّل الملف og-refl.txt الآن بدون اختبارات إضافية");
+    assert(u5.reflections === 1, "refl g1) gate armed again in the fresh turn");
+    assert(a5["reflectionPending"] === false, "refl g2) a passing verification opened the gate WITHOUT a deposit");
+    assert(!a5.visibleMessages().some((m) => String(m.content).includes("og-refl2.txt") && String(m.content).includes("REFLECTION GATE")), "refl g3) the post-verification edit was NOT gate-rejected");
+    assert(fs.readFileSync("og-refl2.txt", "utf8") === "green2\n", "refl g4) the post-verification edit executed on disk");
+  }
+
   /* 28) ADAPTIVE THINKING wiring (phase 2 — behind cfg.adaptiveThinking):
    * flag OFF (default) → ZERO change (no arming ever, outcomes identical);
    * flag ON → the controller is fed the right facts and arms the one-shot

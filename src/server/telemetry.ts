@@ -20,6 +20,9 @@ export interface TurnEndSummary {
   errors: number;
   warns: number;
   steers: number;
+  /** STRUCTURED REFLECTION (ADR-003 gap #2): how often the churn verdict
+   *  armed the analysis gate this turn. */
+  reflections: number;
   outcome: string | null;
   stopped: boolean | null;
   session: string | null;
@@ -124,7 +127,7 @@ export function createTurnRecorder(cwd: string, task: string, now: Date = new Da
   const file = stampName(now);
   const startedAt = now.toISOString();
   const t0 = now.getTime();
-  const counters = { rounds: 0, tools: 0, errors: 0, warns: 0, steers: 0 };
+  const counters = { rounds: 0, tools: 0, errors: 0, warns: 0, steers: 0, reflections: 0 };
   const waste = { emptyRounds: 0, guardPauses: 0, truncated: 0 };
   let outcome: string | null = null;
   let stopped: boolean | null = null;
@@ -152,6 +155,7 @@ export function createTurnRecorder(cwd: string, task: string, now: Date = new Da
         else if (/diagnostic-first feedback|strategy redirect|cross-file|CHURN|command loop|churn/i.test(msg)) waste.guardPauses++;
         else if (/truncated/i.test(msg)) waste.truncated++;
       } else if (ev.type === "steer") counters.steers++;
+      else if (ev.type === "reflection-triggered") counters.reflections++;
       else if (ev.type === "done") {
         outcome = typeof ev.outcome === "string" ? ev.outcome : null;
         stopped = ev.stopped === true;
@@ -171,6 +175,7 @@ export function createTurnRecorder(cwd: string, task: string, now: Date = new Da
         errors: counters.errors,
         warns: counters.warns,
         steers: counters.steers,
+        reflections: counters.reflections,
         outcome,
         stopped,
         session: sessionFile ?? null,
@@ -226,6 +231,7 @@ export function listTurns(cwd: string, limit = 200): TurnEndSummary[] {
       errors: base.errors ?? 0,
       warns: base.warns ?? 0,
       steers: base.steers ?? 0,
+      reflections: base.reflections ?? 0,
       outcome: base.outcome ?? "incomplete",
       stopped: base.stopped ?? null,
       session: base.session ?? null,

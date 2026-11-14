@@ -115,7 +115,8 @@ function scriptedAgent(script) {
   ui.warns.length = 0;
   const editOn = (suffix) => `<mtool>\n{"name":"edit","args":{"path":"missing_module.py","oldString":"v${suffix}","newString":"w${suffix}"}}\n</mtool>`;
   const a8 = scriptedAgent([
-    editOn(1), editOn(2), editOn(3),   // 3 consecutive failing rounds on ONE file → PAUSE
+    editOn(1), editOn(2), editOn(3),   // 3 consecutive failing rounds on ONE file → PAUSE + reflection gate
+  "REFLECTION: hypothesis: the last three edits guessed the file contents. root cause: I never read the target file first. plan: read it, then edit the exact lines.",                                       // the deposit OPENS the gate (post-fix agent behavior)
     editOn(4), editOn(5), editOn(6),   // keeps churning → hard stop at 6
     "never reached (churn stop)",
   ]);

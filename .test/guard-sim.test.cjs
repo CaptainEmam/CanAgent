@@ -115,11 +115,15 @@ const FIXED  = 'const {test}=require("node:test");const assert=require("node:ass
     const churnEdit = (n) => tool("edit", { path: "subject.py", oldString: "MISSING_" + n, newString: "x" });
     const probe = tool("read", { path: "other.txt" });
     const script = [];
-    for (let r = 1; r <= 5; r++) script.push(churnEdit(r));                       // rounds 1-5: edit-only (allFailed)
-    script.push(churnEdit(6) + "\nand a probe\n" + probe);                        // round 6: +read → HOLD → redirect #1
+    for (let r = 1; r <= 3; r++) script.push(churnEdit(r));
+    // rounds 1-3: edit-only (allFailed) → PAUSE + REFLECTION GATE — the
+    // post-fix agent DEPOSITS the demanded analysis and churn resumes
+    script.push("REFLECTION: hypothesis: the failing edits guessed the contents. root cause: no read before edit. plan: read subject.py, then edit exactly.");
+    for (let r = 4; r <= 5; r++) script.push(churnEdit(r));                       // gate re-opened by the deposit — churn resumes
+    script.push(churnEdit(6) + "\nand a probe\n" + probe);                        // +read → HOLD → redirect #1
     for (let r = 7; r <= 11; r++) script.push(churnEdit(r));                      // rounds 7-11
-    script.push(churnEdit(12) + "\nand a probe\n" + probe);                       // round 12: redirect #2 → FROZEN
-    script.push(churnEdit(13));                                                   // round 13: must be REFUSED by the freeze
+    script.push(churnEdit(12) + "\nand a probe\n" + probe);                       // redirect #2 → FROZEN
+    script.push(churnEdit(13));                                                   // must be REFUSED by the freeze
     script.push("I am stuck on this file.");                                      // verification nudge 1/2
     script.push("Still stuck.");                                                  // verification nudge 2/2
     script.push("Cannot verify.");                                                // honest unverified ending

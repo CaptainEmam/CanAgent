@@ -10,7 +10,7 @@ import { gemmaSystemPrompt, GEMMA_THOUGHT_TAIL } from "./gemma_prompt";
 import { extractGemmaToolCalls, isGemmaModel } from "../gemma";
 import { OpenAIProvider, ProviderError, softOffToken, type ChatMessage, type NativeToolCall } from "../providers/openai";
 import type { Config } from "../config";
-import type { Tool, ToolContext } from "../types";
+import { ToolError, type Tool, type ToolContext } from "../types";
 import { getCwd } from "../runtime";
 import { probeSystemEnv, formatSysEnv, type SysEnv } from "../sysprobe";
 import { extractSpawnPorts, teardownSpawned } from "./teardown";
@@ -62,6 +62,8 @@ import {
   STRUCTURAL_EDIT_FEEDBACK,
   CROSS_FILE_CHURN_FEEDBACK,
   CHAT_ONLY_RE,
+  REFLECTION_REQUIRED,
+  isReflectionDeposit,
 } from "./guards";
 // ROADMAP 2.3: the <mtool> parser family moved verbatim to toolparse.ts (pure
 // module, shared with the read-only subagent). Re-exported for every existing
@@ -234,6 +236,9 @@ export interface AgentUi {
   /** Optional: live reasoning-channel delta from a streaming native round —
    *  feeds the 🧠 thought card so long rounds are never silent. */
   thinkingDelta?(text: string): void;
+  /** STRUCTURED REFLECTION: fired once each time the churn verdict arms the
+   *  reflection gate (telemetry — how often failures demand analysis). */
+  reflectionTriggered?(): void;
 }
 
 /* TOOL_BLOCK_RE lives in ./toolparse (imported above). */
@@ -966,6 +971,13 @@ export class Agent {
     return this.cfg.adaptiveThinking === true;
   }
 
+  /** STRUCTURED REFLECTION: arm the gate; the telemetry event fires once per
+   *  arming transition (re-arms while already pending stay silent). */
+  private armReflection(): void {
+    if (!this.reflectionPending) this.ui.reflectionTriggered?.();
+    this.reflectionPending = true;
+  }
+
   /** The single lock point for protocol-collapsed — applies the reality
    *  upgrade when the verified state still reflects the disk. */
   private lockCollapsed(): void {
@@ -1132,6 +1144,12 @@ export class Agent {
   private planGateBlocks = 0;
   private planGateOpen = false;
   private turnUserText = "";
+  /* ── STRUCTURED REFLECTION GATE (ADR-003 gap #2): armed by a churn verdict
+   * (3 same-file fails / 5 cross-file) — write/edit BLOCKED until a
+   * qualifying REFLECTION text is deposited (isReflectionDeposit) or a green
+   * verification lands. Reads/diagnostics stay open. ── */
+  private reflectionPending = false;
+  private reflectionBlocks = 0;
   /** FULL-SUITE THROTTLE (T4): untargeted test-suite bash runs this turn —
    *  the 2nd+ run appends a targeted-iteration economy note to the result. */
   private fullSuiteRuns = 0;
@@ -1808,6 +1826,8 @@ export class Agent {
     this.lastRoundFailed = false;
     this.planGateBlocks = 0;
     this.planGateOpen = false;
+    this.reflectionPending = false;
+    this.reflectionBlocks = 0;
     this.turnUserText = userText;
     try {
     // R3 (session RCA 10/11): an EMPTY model reply (nudge path below) is a
@@ -2330,6 +2350,10 @@ export class Agent {
       // round (so the identical-call guards stay silent) — catch the
       // PATTERN instead: every output of the round failed, round after
       // round; and the IDENTICAL round signature failing back-to-back.
+      // STRUCTURED REFLECTION hand-off: identical-repeat failures belong to
+      // the repeat guard (strategy feedback + hard stop); the reflection
+      // gate arms only for DISTINCT wandering attempts.
+      let identicalRepeat = false;
       {
         // T5 (session RCA 06/11): only a PASSING verification-class command
         // resets the failure streak — a mixed round (edit "succeeds" + red
@@ -2343,15 +2367,16 @@ export class Agent {
             roundOutputs[i] !== undefined &&
             exitOk(roundOutputs[i]),
         );
-        const verdict = guards.roundFailure.observe(sig, allFailed, verifiedThisRound);
-        for (const ev of verdict.events) {
+        const rfVerdict = guards.roundFailure.observe(sig, allFailed, verifiedThisRound);
+        for (const ev of rfVerdict.events) {
           if (ev.type === "inject") this.pushToolResult("protocol", ev.text);
           else this.ui.warn(ev.text);
         }
-        if (verdict.stop) {
+        if (rfVerdict.stop) {
           this.lockCollapsed();
           return;
         }
+        identicalRepeat = rfVerdict.repeat;
       }
 
       // dup-only round (every call was a blocked duplicate): the feedback is
@@ -2430,6 +2455,9 @@ export class Agent {
           // reality-anchor: a PASSING verification re-bases the disk state
           this.lastGreenVerificationStep = this.roundCounter;
           this.editsAfterLastGreen = 0;
+          // a green verification proves the current state — the reflection
+          // gate's whole purpose is served; open it without a deposit.
+          this.reflectionPending = false;
           // R5: a green verification proves the current state — lift freezes
           guards.liftFreezes();
           // R4: files written this turn just passed verification → mark them
@@ -2468,12 +2496,19 @@ export class Agent {
           // T5: the whack-a-mole crossed files — same-file tracking was blind
           // to it (8-round ImportError chain, session 06/11). Diagnostic-first
           // feedback in BOTH modes (advisory, never a stop).
+          // NO reflection arm here: arming the gate on every 5-unverified-edit
+          // streak would ping-pong a compliant model right after a deposit
+          // (S2/V8 contracts). The gate arms on same-file pause only.
           this.pushToolResult("protocol", CROSS_FILE_CHURN_FEEDBACK);
           this.ui.warn("⚠ 5 consecutive edit rounds without a passing verification (across files) — diagnostic-first feedback sent");
         }
         if (verdict.pauseNoteFile) {
-          this.pushToolResult("protocol", CHURN_PAUSE(verdict.pauseNoteFile));
+          this.pushToolResult("protocol", CHURN_PAUSE(verdict.pauseNoteFile) + "\n" + REFLECTION_REQUIRED);
           this.ui.warn("⚠ " + guards.churn.count + " consecutive failed rounds on " + verdict.pauseNoteFile + " — diagnostic-first feedback sent");
+          // arm only on an ACTUAL failure: the post-deposit successful-but-
+          // unverified edit round must not re-demand a second reflection
+          // mid-recovery (ping-pong); the churn counters still track it.
+          if (!identicalRepeat && roundHasFailure) this.armReflection();
         }
         if (verdict.redirectFile) {
           // R5 (session RCA 10/11): ONE redirect did not stop the live session —
@@ -2773,6 +2808,22 @@ export class Agent {
         }
         continue;
       }
+      // STRUCTURED REFLECTION deposit (placed FIRST in the plain-reply guard
+      // chain — before the give-up challenge and the advisory redirect, both
+      // of which would otherwise bounce the deposit back into the gate it is
+      // meant to open): a qualifying analysis is CONSUMED as work — the gate
+      // opens and the turn CONTINUES; this reply is progress, not a conclusion.
+      if (this.reflectionPending && roundCalls.length === 0 && isReflectionDeposit(text)) {
+        this.reflectionPending = false;
+        this.history.push({
+          role: "user",
+          content:
+            "[system harness notice: automated guard, NOT user text] Reflection received — the write/edit gate is OPEN. " +
+            "Execute your stated plan now: the ONE concrete edit from your PLAN, then verify via bash." + langTail(this.history),
+        });
+        this.ui.warn("✓ reflection deposit accepted — write/edit gate open");
+        continue;
+      }
       // HARMONY path anti-fabrication + anti-decision-paralysis (active in
       // BOTH wire protocols — gpt-oss runs the text protocol with these same
       // gemma-architecture guards):
@@ -2847,6 +2898,11 @@ export class Agent {
         if (cd.warn) this.ui.warn(cd.warn);
         continue;
       }
+      // Advisory mode interceptor (both protocols):
+      // When a previous tool run produced errors or test failures, and the model
+      // turns into advisory mode by explaining the problem in plain text without
+      // calling tools to fix it, do NOT exit the turn. Redirect it to apply
+      // the fix with edit/write and verify.
       // Advisory mode interceptor (both protocols):
       // When a previous tool run produced errors or test failures, and the model
       // turns into advisory mode by explaining the problem in plain text without
@@ -3166,6 +3222,19 @@ export class Agent {
         const known = [...this.tools.keys()].join(", ");
         putResult(`ERROR: unknown tool "${call.name}". Available: ${known}`);
         this.ui.toolError(call.name, "unknown tool");
+        return;
+      }
+
+      // STRUCTURED REFLECTION GATE (ADR-003 gap #2): after a churn verdict
+      // the model must deposit its analysis (isReflectionDeposit) before any
+      // further mutation. Reads/diagnostics stay allowed. Same contract as
+      // the plan gate: putResult + toolError + return — never a thrown
+      // ToolError at this level (it would escape the executor's try).
+      const gateMutating = call.name === "write" || call.name === "edit";
+      if (this.reflectionPending && gateMutating) {
+        this.reflectionBlocks++;
+        putResult(REFLECTION_REQUIRED);
+        this.ui.toolError(call.name, "reflection gate: analysis required before write/edit");
         return;
       }
 

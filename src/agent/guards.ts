@@ -202,12 +202,20 @@ export interface RoundFailureVerdict {
   /** end the turn (a cap was reached) */
   stop: boolean;
   events: GuardEvent[];
+  /** STRUCTURED REFLECTION hand-off: this failing round was an IDENTICAL
+   *  repeat of the previous one — the repeat guard owns that pathology
+   *  (strategy feedback + hard stop); the reflection gate arms only for
+   *  DISTINCT wandering attempts. */
+  repeat: boolean;
 }
 
 export class RoundFailureGuard {
   private failStreak = 0;
   private repeatFails = 0;
   private lastSig = "";
+  /** the just-finished round was an identical repeat of the previous one
+   *  (exposed for the reflection hand-off — see RoundFailureVerdict.repeat) */
+  private lastWasRepeat = false;
   /** streak value at the last PERSISTENT fire — re-arms every 4 more rounds
    *  instead of the old one-shot (the model ignored the first feedback in a
    *  12-round red loop; the message must come back periodically). */
@@ -230,32 +238,35 @@ export class RoundFailureGuard {
     const events: GuardEvent[] = [];
     if (verified && !allFailed) {
       this.reset();
-      return { stop: false, events };
+      this.lastWasRepeat = false;
+      return { stop: false, events, repeat: false };
     }
     if (allFailed) this.failStreak++;
     // mixed round (neither verified nor allFailed): HOLD — no increment, no
     // reset (edits "succeeding" is not progress while the suite stays red).
     if (this.failStreak >= 12) {
       events.push({ type: "warn", text: "⚠ 12 consecutive all-failing rounds — stopped." });
-      return { stop: true, events };
+      return { stop: true, events, repeat: this.lastWasRepeat };
     }
     if (this.failStreak >= 6 && this.failStreak - this.lastPersistentAt >= 4) {
       this.lastPersistentAt = this.failStreak;
       events.push({ type: "inject", text: PERSISTENT_FAILURE_FEEDBACK });
       events.push({ type: "warn", text: "⚠ " + this.failStreak + " consecutive failing rounds — diagnostic-first feedback sent" });
     }
-    if (sig && sig === this.lastSig && allFailed) this.repeatFails++;
+    const isRepeat = !!(sig && sig === this.lastSig && allFailed);
+    this.lastWasRepeat = isRepeat;
+    if (isRepeat) this.repeatFails++;
     else this.repeatFails = 0;
     this.lastSig = sig;
     if (this.repeatFails >= 4) {
       events.push({ type: "warn", text: "⚠ identical failing step repeated 4× — stopped." });
-      return { stop: true, events };
+      return { stop: true, events, repeat: true };
     }
     if (this.repeatFails >= 2) {
       events.push({ type: "inject", text: REPEAT_FEEDBACK });
       events.push({ type: "warn", text: "⚠ same failing step repeated — strategy-change feedback sent" });
     }
-    return { stop: false, events };
+    return { stop: false, events, repeat: this.lastWasRepeat };
   }
 }
 
@@ -713,4 +724,25 @@ export class AdvisoryGuard {
     this.redirects++;
     return { stop: false, redirectN: this.redirects };
   }
+}
+
+/* ── STRUCTURED REFLECTION (production policy, ADR-003 gap #2 — 2026-11-14) ─
+ * بعد 3 فشل متتالي في التعديل (churn verdict) تُسلَّم البوابة: الموديل ممنوع
+ * من write/edit حتى يودع تحليلاً مُهيكلاً بنص يبدأ بـ REFLECTION: ويغطي
+ * الفرض + السبب الجذري + الخطة (الصياغة العربية مقبولة). القراءات وتشخيصات
+ * bash تبقى مفتوحة عشان التحليل يتأصل في مخرجات حقيقية. ── */
+export const REFLECTION_REQUIRED =
+  "REFLECTION GATE: your next write/edit is BLOCKED. Reply FIRST with a plain-text structured analysis — one message starting with \"REFLECTION:\" covering ALL three:\n" +
+  "1. HYPOTHESIS: what you have tried so far and why each attempt failed.\n" +
+  "2. ROOT CAUSE: the most likely actual reason behind these failures.\n" +
+  "3. PLAN: the concrete alternative you will apply in your next edit.\n" +
+  "Reads and bash diagnostics stay allowed — ground the analysis in their real output. Your call was NOT executed.";
+
+export function isReflectionDeposit(text: string): boolean {
+  if (!/REFLECTION/i.test(text)) return false;
+  return (
+    /(hypothesis|فرض)/i.test(text) &&
+    /(root[ -]?cause|سبب)/i.test(text) &&
+    /(plan|خطة)/i.test(text)
+  );
 }

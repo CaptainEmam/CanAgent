@@ -31,6 +31,7 @@ export type ServerEvent =
   | { type: "final"; text: string }
   | { type: "done"; stopped: boolean; outcome?: string }
   | { type: "usage"; requests: number; retries: number; tokensIn: number; tokensOut: number }
+  | { type: "reflection-triggered" }
   | { type: "fatal"; error: string };
 
 type Emitter = (ev: ServerEvent) => void;
@@ -233,5 +234,10 @@ export class ServerUi implements AgentUi {
    *  card shows the model's analysis as it is produced (anti-silence). */
   thinkingDelta(text: string) {
     this.emit({ type: "thinking-delta", text, ...(this.roundId ? { id: this.roundId } : {}) });
+  }
+
+  /** STRUCTURED REFLECTION: the churn verdict armed the analysis gate. */
+  reflectionTriggered() {
+    this.emit({ type: "reflection-triggered" });
   }
 }
