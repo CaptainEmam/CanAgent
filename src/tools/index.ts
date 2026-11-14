@@ -515,6 +515,7 @@ const readTool: Tool = {
       path: "File path, absolute or relative to project root",
       offset: "1-based line number to start from (optional)",
       limit: "max lines to show, default 2000 (optional)",
+      allow_full: "Optional boolean — bypass the ast_read-first rule and read the whole file",
     },
   },
   run: async (args, ctx) => {
@@ -531,6 +532,22 @@ const readTool: Tool = {
       return { output: `Directory ${p} contains:\n` + entries.map((e) => `  - ${e}`).join("\n") };
     }
     let content = await fsp.readFile(abs, "utf8");
+    // AST_READ GATE (mechanical, ADR-003 gap #2 — tool-description steering
+    // failed 3× in live A/B: the model read 587-line files whole). Whole-file
+    // reads above 300 lines are REFUSED until the model gets the semantic
+    // TOC first (ast_read) or targets offset/limit — or explicitly passes
+    // allow_full. Same contract family as the plan/reflection gates:
+    // mechanical enforcement, not description steering.
+    if (!args.offset && args.limit === undefined && args.allow_full !== true) {
+      const lineCount = content.split("\n").length;
+      if (lineCount > 300) {
+        throw new ToolError(
+          `REFUSED: ${p} is ${lineCount} lines. You MUST call ast_read FIRST to get the TOC, ` +
+            "then read specific symbols or use offset/limit. " +
+            "To read the entire file anyway, pass allow_full: true.",
+        );
+      }
+    }
     if (PROTECTED_CONFIG.test(abs)) {
       content = content.replace(/("apiKey"\s*:\s*")([^"\r\n]+)(")/gi, "$1[REDACTED]$3");
     }
