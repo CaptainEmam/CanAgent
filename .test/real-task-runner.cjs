@@ -43,7 +43,15 @@ const ui = {
     currentRoundTools = [];
   },
   toolStarted(n, args) {
-    const detail = n === "write" || n === "edit" ? String(args?.path ?? "") : n === "bash" ? String(args?.command ?? "").slice(0, 100) : "";
+    // full arg visibility: read/ast_read carry path+offset/limit/symbol —
+    // the ast_read A/B measurement needs the LINES READ, not just the tool
+    let detail = "";
+    if (n === "write" || n === "edit") detail = String(args?.path ?? "");
+    else if (n === "bash") detail = String(args?.command ?? "").slice(0, 100);
+    else if (n === "pyrun") detail = String(args?.code ?? "").slice(0, 100);
+    else if (n === "read") detail = String(args?.path ?? "") + (args?.offset ? ` @${args.offset}` : "") + (args?.limit ? ` (limit ${args.limit})` : "") + (args?.offset || args?.limit ? "" : " (FULL FILE)");
+    else if (n === "ast_read") detail = String(args?.path ?? "") + (args?.symbol ? ` symbol=${args.symbol}` : " (TOC)");
+    else if (args && Object.keys(args).length) detail = JSON.stringify(args).slice(0, 100);
     currentRoundTools.push({ name: n, detail });
     console.log(`[t+${((Date.now() - turnStartAt) / 1000).toFixed(1)}s]   ▶ ${n} ${detail}`);
   },
