@@ -24,7 +24,7 @@ import { OpenAIProvider, getUsage, resetUsage, type NativeToolCall } from "../pr
 import { ensureSnapshotRepo, listSnapshots, undoLastSnapshot } from "../snapshot";
 /* sessionRowsToMsgs moved to sessionStore.ts (timeline-restore fix — pure
  * module, unit-testable without booting the server). */
-import { SessionStore, sessionRowsToMsgs, withFlushTimeout } from "../sessionStore";
+import { SessionStore, sessionRowsToMsgs } from "../sessionStore";
 import { createTurnRecorder, listTurns, readTurn, safeTurnName, type TurnRecorder } from "./telemetry";
 // F3: the local API token gate — pure helpers, unit-tested without booting.
 import { needsToken, presentedToken, tokenMatches } from "./auth";
@@ -983,7 +983,9 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
 
     /* ── LIVE TERMINAL (panel Terminal section — multi-path sessions) ── */
     if (p === "/api/term/new" && req.method === "POST") {
-      const body = await readBody(req).catch(() => ({}));
+      // consistent with every other POST route: malformed JSON surfaces as a
+      // 500 via the outer catch instead of silently becoming an empty body
+      const body = await readBody(req);
       const root = path.resolve(getCwd());
       const rawCwd = String((body as Record<string, unknown>).cwd ?? "").trim();
       let cwd = root;
@@ -1483,7 +1485,19 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
 /* ─── listen ───────────────────────────────────────────────────── */
 
 const requestedPort = Number(argValue("--port") ?? 0) || 0;
-const server = http.createServer((req, res) => void handle(req, res));
+const server = http.createServer((req, res) => {
+  // handle()'s outer catch calls json() → writeHead; a throw AFTER an SSE
+  // writeHead (chat/stream routes) would make that second writeHead throw
+  // ERR_HTTP_HEADERS_SENT inside the catch itself, and the void-discarded
+  // rejection would kill the process (Node 22 default). Absorb it here.
+  handle(req, res).catch((err) => {
+    try {
+      process.stderr.write(`CANAGENT_HANDLER_ERROR ${err?.stack ?? err}\n`);
+      if (!res.headersSent) json(res, 500, { error: String((err as Error)?.message ?? err) });
+      else res.end();
+    } catch { /* socket already gone */ }
+  });
+});
 
 // PORT RESILIENCE (live 07/11: a stale test server held 8971 and the
 // Electron app DIED with an EADDRINUSE dialog — "agent server exited
@@ -1542,11 +1556,20 @@ process.on("uncaughtException", (err) => {
   process.stderr.write(`uncaught: ${err.stack ?? err}\n`);
 });
 
+// A stray floating rejection must not take the server down (Node 22's
+// --unhandled-rejections=throw default) — log loudly, keep serving.
+process.on("unhandledRejection", (reason) => {
+  const stack = reason instanceof Error ? reason.stack : String(reason);
+  process.stderr.write(`unhandledRejection: ${stack}\n`);
+});
+
 // best-effort final save on graceful shutdown signals (standalone / POSIX —
 // on Windows TerminateProcess gives no chance, the 15s heartbeat covers it)
 for (const sig of ["SIGTERM", "SIGINT"] as const) {
   process.on(sig, () => {
     for (const t of terms.values()) termKill(t); // panel terminals: no orphans
-    void persistSession().catch(() => {}).finally(() => process.exit(0));
+    void persistSession().catch((e) => {
+      process.stderr.write(`shutdown auto-save failed: ${e instanceof Error ? e.message : String(e)}\n`);
+    }).finally(() => process.exit(0));
   });
 }

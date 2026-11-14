@@ -198,6 +198,10 @@ export class OpenAIProvider {
     const bail = new Promise<never>((_, rej) => {
       timer = setTimeout(() => rej(new ProviderError(`${what} timed out after ${Math.round(ms / 1000)}s (server stalled mid-body)`)), ms);
     });
+    // If the deadline wins the race, the still-pending body read must not
+    // strand a rejection — Node 22's default (--unhandled-rejections=throw)
+    // would kill the process. The bail error is the one that surfaces.
+    p.catch(() => {});
     return Promise.race([p, bail]).finally(() => clearTimeout(timer));
   }
 

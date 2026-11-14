@@ -160,9 +160,13 @@ export class RoundScanner {
         const mutScan = call.name === "write" || call.name === "edit";
         if (this.deps.supervisorGuards && mutScan && this.mutatingExecuted >= 2) {
           this.mutatingHeld++;
+          // the held note MUST land in this position — a queue failure here
+          // would leave the call silently unaccounted for
           this.execQueue = this.execQueue
             .then(() => { this.collect.push({ name: call.name, output: batchHeldNote(call) }); })
-            .catch(() => {});
+            .catch((e) => {
+              this.collect.push({ name: call.name, output: `${batchHeldNote(call)}\n(held-note queue error: ${String((e as Error)?.message ?? e)})` });
+            });
           continue;
         }
         if (mutScan) this.mutatingExecuted++;

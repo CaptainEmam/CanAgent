@@ -75,11 +75,16 @@ export interface LoadOptions {
   pluginDataRoot?: string;
 }
 
-function readJson(file: string): Record<string, unknown> | null {
+function readJson(file: string, parseErrors?: string[]): Record<string, unknown> | null {
   try {
     if (!fs.existsSync(file)) return null;
     return JSON.parse(fs.readFileSync(file, "utf8")) as Record<string, unknown>;
-  } catch {
+  } catch (e) {
+    // a PRESENT-but-corrupt manifest must be distinguishable from an absent
+    // one — otherwise the plugin vanishes with "no manifest" as the reason
+    if (parseErrors && fs.existsSync(file)) {
+      parseErrors.push(`${path.basename(file)}: ${String((e as Error)?.message ?? e)}`);
+    }
     return null;
   }
 }
@@ -199,13 +204,14 @@ export function loadPlugins(pluginsRoot: string, opts: LoadOptions): LoadResult 
       const version = versions.reduce((best, v) => (newerVersion(v, best) ? v : best), versions[0]);
       const dir = path.join(pluginRoot, version);
 
+      const manifestErrors: string[] = [];
       const raw =
-        readJson(path.join(dir, ".canagent-plugin", "plugin.json")) ??
-        readJson(path.join(dir, ".zcode-plugin", "plugin.json")) ??
-        readJson(path.join(dir, ".claude-plugin", "plugin.json")) ??
-        readJson(path.join(dir, "manifest.json"));
+        readJson(path.join(dir, ".canagent-plugin", "plugin.json"), manifestErrors) ??
+        readJson(path.join(dir, ".zcode-plugin", "plugin.json"), manifestErrors) ??
+        readJson(path.join(dir, ".claude-plugin", "plugin.json"), manifestErrors) ??
+        readJson(path.join(dir, "manifest.json"), manifestErrors);
       if (!raw) {
-        result.skipped.push({ name, reason: "no plugin.json manifest" });
+        result.skipped.push({ name, reason: manifestErrors.length ? `corrupt manifest — ${manifestErrors[0]}` : "no plugin.json manifest" });
         continue;
       }
       const manifest = raw as unknown as PluginManifest;

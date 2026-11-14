@@ -181,6 +181,16 @@ ${bold}Flags${reset}
 `);
 }
 
+// A stray floating rejection (e.g. a body read that loses a timeout race)
+// must not hard-crash the TUI (Node 22's --unhandled-rejections=throw
+// default) — log loudly and keep running.
+process.on("unhandledRejection", (reason) => {
+  console.error(`${red}unhandledRejection:${reset}`, reason instanceof Error ? reason.stack ?? reason.message : reason);
+});
+process.on("uncaughtException", (err) => {
+  console.error(`${red}uncaught:${reset}`, err.stack ?? err.message);
+});
+
 main().catch((e) => {
   console.error(`${red}fatal:${reset}`, e instanceof Error ? e.stack ?? e.message : e);
   process.exit(1);

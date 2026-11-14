@@ -159,7 +159,11 @@ export function discoverSkills(
           source: plugin.name,
           trigger: extractTrigger(raw),
         });
-      } catch { /* unreadable skill — skip silently */ }
+      } catch (e) {
+        // an unreadable skill must not vanish without a trace — the skill
+        // list is the only surface users see, so say why it's missing
+        process.stderr.write(`skill skipped (unreadable): ${file} — ${String((e as Error)?.message ?? e)}\n`);
+      }
     }
   }
 
