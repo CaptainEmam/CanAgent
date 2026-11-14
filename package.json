@@ -20,8 +20,6 @@
   },
   "dependencies": {
     "@lydell/node-pty": "1.2.0-beta.18",
-    "@xterm/addon-fit": "0.11.0",
-    "@xterm/xterm": "6.0.0",
     "docx": "9.5.1",
     "exceljs": "4.4.0",
     "mammoth": "1.9.0",
@@ -33,5 +31,10 @@
     "tree-sitter-python": "^0.25.0",
     "web-tree-sitter": "^0.27.2"
   },
-  "_note_toolchain": "typescript/.tools/typescript, node-types/.tools/node-types, electron/.tools/electron, playwright-meta/.tools/playwright — node_modules is OPTIONAL (dev-only); the product runs from dist/ with zero deps."
+  "devDependencies": {
+    "@xterm/addon-fit": "0.11.0",
+    "@xterm/xterm": "6.0.0"
+  },
+  "_note_xterm": "@xterm/* are the pinned upstream sources vendored into ui/vendor/ — the product loads the vendored copies only, never these packages.",
+  "_note_toolchain": "typescript/.tools/typescript, node-types/.tools/node-types, electron/.tools/electron, playwright-meta/.tools/playwright — node_modules is OPTIONAL (dev-only); the product runs from dist/ with zero hard deps (vendored-first engines + graceful degradation)."
 }

@@ -142,8 +142,9 @@ export interface Config {
   topP?: number;
   topK?: number;
   /** gpt-oss reasoning effort (low/medium/high) sent as reasoning_effort on harmony
-   *  models. DEFAULT "low": agent rounds must ACT in seconds, not think 10+
-   *  minutes per round (live 30/10: 708s thinking rounds). */
+   *  models. DEFAULT "medium" (also mirrored in reasoning.level below) — the
+   *  original live bench (30/10: 708s thinking rounds) argued for "low", but the
+   *  shipped default is medium; agents tune it per model via the settings. */
   reasoningEffort?: "low" | "medium" | "high";
   /** REASONING CONTROLLER (model-agnostic) — off/low/medium/high mapped
    *  per-backend in the wire builder. Falls back to legacy reasoningEffort. */
@@ -226,6 +227,12 @@ export const DEFAULTS: Config = {
   apiKey: "",
   maxIterations: 30,
   requestTimeoutMs: 300_000,
+  // ROADMAP 0.3 transport retry defaults — these used to exist ONLY as inline
+  // fallbacks in providers/openai.ts; they live here now so the config file is
+  // the single source of truth (deep audit P1-4). The inline `??` fallbacks
+  // stay as belt-and-braces for hand-built partial Configs in tests.
+  retryAttempts: 2,
+  retryBaseMs: 800,
   maxTokens: null,
   contextCharLimit: 200_000,
   // F8: a workflow run may not burn model spend forever — 30 min per run,
@@ -303,7 +310,7 @@ export function loadConfig(): Config {
   }
   // DEEP AUDIT P2-4: hand-edited numeric fields as strings ("4096") were
   // serialized verbatim into the wire body. Coerce the known numerics.
-  for (const k of ["maxTokens", "nativeMaxTokens", "maxIterations", "requestTimeoutMs", "contextCharLimit", "workflowRunTimeoutMs"] as const) {
+  for (const k of ["maxTokens", "nativeMaxTokens", "maxIterations", "requestTimeoutMs", "contextCharLimit", "workflowRunTimeoutMs", "retryAttempts", "retryBaseMs"] as const) {
     const v = (raw as Record<string, unknown>)[k];
     if (typeof v === "string" && v.trim() !== "" && Number.isFinite(Number(v))) {
       (raw as Record<string, unknown>)[k] = Number(v);

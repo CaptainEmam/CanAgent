@@ -45,11 +45,6 @@ let cachedState: SnapshotState | null = null;
 let cachedCwd = "";
 let availabilityWarned = false;
 
-/** Human-readable reason the layer last disabled itself (for the UI). */
-export function lastDisableReason(): string | null {
-  return cachedState && !cachedState.enabled ? cachedState.reason : null;
-}
-
 function runGit(repo: string, workTree: string, args: string[]): Promise<string> {
   return new Promise((resolve, reject) => {
     // `--git-dir` + `--work-tree` keep the shadow repo fully decoupled from

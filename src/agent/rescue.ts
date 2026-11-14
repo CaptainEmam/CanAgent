@@ -11,13 +11,6 @@ import { OpenAIProvider } from "../providers/openai";
 import type { Config } from "../config";
 import { rescueGateOpen, resolveAdvisor } from "./roles";
 
-export interface FallbackConfig {
-  enabled?: boolean;
-  baseURL?: string;
-  apiKey?: string;
-  model?: string;
-}
-
 export interface RescuePayload {
   task: string;
   taskState: string;

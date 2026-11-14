@@ -107,6 +107,34 @@ below) is original work: © 2026 CanAgent — All rights reserved.
 - **Copyright**: © Microsoft.
 - **Home**: https://playwright.dev
 
+### web-tree-sitter
+- **Used for**: the `ast_read` / semantic-edit toolchain — WASM-based
+  incremental parsing of workspace files (`src/tools/ast-indexer.ts`, npm
+  dependency; the parser falls back to regex scanning when the WASM runtime
+  is absent).
+- **License**: MIT — notice included in its package directory
+  (`node_modules/web-tree-sitter/LICENSE`).
+- **Copyright**: © 2018-2026 Max Brunsfeld and Tree-sitter contributors.
+- **Home**: https://github.com/tree-sitter/tree-sitter/tree/master/lib/binding_web
+
+### tree-sitter-python
+- **Used for**: the Python grammar WASM loaded by `ast-indexer.ts`
+  (`node_modules/tree-sitter-python/tree-sitter-python.wasm`, npm dependency).
+- **License**: MIT — notice included in its package directory
+  (`node_modules/tree-sitter-python/LICENSE`).
+- **Copyright**: © 2016-2026 Max Brunsfeld and tree-sitter-python contributors.
+- **Home**: https://github.com/tree-sitter/tree-sitter-python
+
+### tree-sitter-javascript
+- **Used for**: the JavaScript grammar WASM loaded by `ast-indexer.ts`
+  (`node_modules/tree-sitter-javascript/tree-sitter-javascript.wasm`, npm
+  dependency).
+- **License**: MIT — notice included in its package directory
+  (`node_modules/tree-sitter-javascript/LICENSE`).
+- **Copyright**: © 2016-2026 Max Brunsfeld and tree-sitter-javascript
+  contributors.
+- **Home**: https://github.com/tree-sitter/tree-sitter-javascript
+
 ### Electron
 - **Used for**: the desktop application shell (bundled under `.tools/electron/`).
 - **License**: MIT — notice included in the bundle (`LICENSE`, `LICENSES.chromium.html`

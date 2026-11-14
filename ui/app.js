@@ -323,7 +323,6 @@ let assistantStreamId = null; // server stream id ("sN") of the open/last text b
  *   2. IN-PLACE UPDATES ONLY — by stable id (TL.els), never by position.
  *   3. IDENTITY = SERVER ID, not index (the React `key` rule, DOM edition). */
 const TL = { items: [], els: new Map() };
-let TL_DEBUG = true; // "[tl] type seq id" per event — flip off once order is confirmed
 let tlTextSeq = 0;   // disambiguates text blocks opened within the same stream
 
 function tlLast() { return TL.items[TL.items.length - 1] || null; }
@@ -380,7 +379,6 @@ async function init() {
     applyTheme(S.theme);
     bindUI();
     window.__initDone = true;
-    console.log("[canagent] init: UI bound");
     clearActivity();
     restoreActivity(); // Phase: activity survives restarts (localStorage, last 100 cards)
     void refreshFiles(); // panel refresh must never depend on the restore chain
@@ -1191,7 +1189,6 @@ function toolIcon(name) {
   return `<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" style="display:block;margin:auto 0">${p}</svg>`;
 }
 
-const GROUP_LABELS = { write: "Edit", edit: "Edit", bash: "Shell", read: "Read", grep: "Grep", glob: "Glob", list: "List", walk: "Walk", explore: "Explore" };
 const EXT_COLORS = { js: "#eab308", mjs: "#eab308", ts: "#3b82f6", tsx: "#38bdf8", jsx: "#eab308", py: "#3b82f6", json: "#94a3b8", md: "#60a5fa", css: "#a78bfa", html: "#fb923c", c: "#65a30d", cpp: "#65a30d", h: "#65a30d", cs: "#22c55e", go: "#22d3ee", rs: "#f97316", java: "#f87171", sh: "#84cc16", cmd: "#84cc16", bat: "#84cc16" };
 
 /** When the agent moves on, close code views (OpenCode behaviour keeps
@@ -2023,14 +2020,6 @@ function openTermStream(id) {
     }
   };
 }
-function appendTermOut(text) {
-  const out = $("term-out");
-  if (!out) return;
-  const stick = out.scrollHeight - out.scrollTop - out.clientHeight < 60;
-  out.textContent += text;
-  if (out.textContent.length > 400000) out.textContent = out.textContent.slice(-300000);
-  if (stick) out.scrollTop = out.scrollHeight;
-}
 async function killTermSession(id) {
   try { await baseFetch("/api/term/kill", { method: "POST", body: JSON.stringify({ id }) }); } catch { /* offline */ }
   const i = termSessions.findIndex((x) => x.id === id);
@@ -2844,10 +2833,6 @@ function appendEvidenceCard(snap) {
 }
 
 function handleEvent(ev) {
-  // TL debug line — the order proof: compare this log against the rendered
-  // DOM order. seq/id come from the server; a mismatch here means the wire
-  // order itself is broken (server), a match with wrong DOM means render.
-  if (TL_DEBUG) console.log("[tl]", ev.type, ev.seq ?? "-", ev.id ?? "");
   // EVIDENCE CARD (بند ب): every SSE event feeds the tracker; the card
   // renders at done. Tool events only — model text is never evidence.
   if (evidenceTracker) evidenceTracker.feed(ev);

@@ -14,13 +14,3 @@ const C = {
 };
 
 export const ansii = C;
-
-export function stripAnsi(s: string): string {
-  // eslint-disable-next-line no-control-regex
-  return s.replace(/\x1b\[[0-9;]*m/g, "");
-}
-
-/** Width of a string as displayed (ANSI-safe). */
-export function displayWidth(s: string): number {
-  return stripAnsi(s).length;
-}

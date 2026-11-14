@@ -23,4 +23,9 @@ node_modules-backup*.zip
 How_to_run.md.bak
 .test/.live-frame.jpg
 canagent.config.json
+# loop.test.cjs tool-simulation debris (unlink on failure paths can miss)
+.test/.t-*.txt
+og-*.txt
+unrelated-*.txt
+parser.py
 
