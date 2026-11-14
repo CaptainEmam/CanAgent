@@ -30,6 +30,12 @@ function str(args: Record<string, unknown>, key: string, required = true): strin
 
 const PROTECTED_CONFIG = /(?:^|[\\/])canagent\.config\.json$/i;
 
+/* TOOLBOX AUDIT (production audit, 2026-11-14): .env-like files hold secrets
+ * too — reading one leaked every value verbatim into the model context and
+ * the session transcript. Protected like canagent.config.json: values
+ * REDACTED on read, keys stay visible. */
+const PROTECTED_SECRETS = /(?:^|[\\/])\.env(\.[\w-]+)?$/i;
+
 /** Walk up to the nearest existing ancestor and return its realpath + remaining tail. */
 function resolveRealPathSync(target: string): string {
   const tail: string[] = [];
@@ -526,6 +532,14 @@ const readTool: Tool = {
     let content = await fsp.readFile(abs, "utf8");
     if (PROTECTED_CONFIG.test(abs)) {
       content = content.replace(/("apiKey"\s*:\s*")([^"\r\n]+)(")/gi, "$1[REDACTED]$3");
+    }
+    if (PROTECTED_SECRETS.test(abs)) {
+      // env-style secrets: KEY=value → the KEY stays, the value never reaches
+      // the model context (audit fix — .env values used to leak verbatim)
+      content = content.replace(
+        /^(\s*[A-Za-z_0-9]*(?:API_?KEY|SECRET|TOKEN|PASSWORD|PASSWD)[A-Za-z_0-9]*\s*=\s*)\S.*$/gim,
+        "$1[REDACTED]",
+      );
     }
     return fmtRange(content, args.offset, args.limit);
   },
@@ -1748,7 +1762,10 @@ const grepTool: Tool = {
     },
   },
   run: async (args, ctx) => {
-    const pattern = str(args, "pattern");
+    // str() throws the GENERIC missing-parameter error before the helpful one
+    // could fire — the common case (key absent entirely) never reached it
+    // (toolbox-audit finding). Raw read, then the dedicated bounce.
+    const pattern = typeof args.pattern === "string" ? args.pattern : "";
     if (!pattern)
       throw new ToolError(
         "MISSING PATTERN: grep needs a regex in `pattern` (e.g. {\"pattern\":\"def test_\", \"include\":\"*.py\"}). " +
@@ -1789,7 +1806,13 @@ const grepTool: Tool = {
       if (matches.length >= 300) { matches.push("...results truncated"); break; }
     }
     if (matches.length === 0) {
-      return { output: `No matches for /${pattern}/` + (include ? ` in ${include}` : "") };
+      // audit fix: the skip count must survive the zero-match path — "No
+      // matches" alone reads as "the file does not exist" when it was in
+      // fact skipped (binary / >2MB)
+      return {
+        output: `No matches for /${pattern}/` + (include ? ` in ${include}` : "") +
+          (skipped ? `\n(${skipped} binary/skip files ignored — the pattern may still exist in those files)` : ""),
+      };
     }
     return { output: matches.join("\n") + (skipped ? `\n(${skipped} binary/skip files ignored)` : "") };
   },
