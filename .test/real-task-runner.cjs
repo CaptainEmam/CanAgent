@@ -46,7 +46,7 @@ const ui = {
     // full arg visibility: read/ast_read carry path+offset/limit/symbol —
     // the ast_read A/B measurement needs the LINES READ, not just the tool
     let detail = "";
-    if (n === "write" || n === "edit") detail = String(args?.path ?? "");
+    if (n === "write" || n === "edit") detail = String(args?.path ?? "") + (args?.anchor ? ` anchor=${args.anchor}` : "") + (n === "edit" && !args?.anchor ? " (no anchor)" : "");
     else if (n === "bash") detail = String(args?.command ?? "").slice(0, 100);
     else if (n === "pyrun") detail = String(args?.code ?? "").slice(0, 100);
     else if (n === "read") detail = String(args?.path ?? "") + (args?.offset ? ` @${args.offset}` : "") + (args?.limit ? ` (limit ${args.limit})` : "") + (args?.offset || args?.limit ? "" : " (FULL FILE)");
