@@ -141,10 +141,39 @@ function trimReasoningLoopTail(text: string): string {
     .trim();
 }
 
-export class OpenAIProvider {
-  constructor(private cfg: Config) {}
+/* ── TRAILING-ASSISTANT SHIELD (production RCA, 2026-11-14) ──────────────
+ * A Retry/steer landing mid-generation can leave the history tail with 2+
+ * consecutive assistant messages; KoboldCpp's OpenAI-compatible API rejects
+ * that with 400 "Cannot have 2 or more assistant messages at the end of the
+ * list" — killing the round before any retry could help. Applied at the
+ * single wire choke point (body()) so EVERY send path (blocking, native
+ * tools, streaming, rescue, ledger) is covered by one fix.
+ *
+ * الفصل: رسالة user فاصلة قبل كل assistant إضافي في الذيل — محتواها يبدأ
+ * بـ "[" (اصطلاح الـ harness: لا يُعد رسالة مستخدم حقيقية في أي فلتر —
+ * lastRealUserText وobjectiveGuard وgoal-anchor كلها تتخطاه). ── */
+export const CONTINUATION_SEPARATOR =
+  "[system harness notice: continuation separator — NOT user text] The previous reply was interrupted mid-turn; continue from where it stopped.";
 
-  /** ONE-SHOT THINKING SUPPRESS (armed by the agent after an empty
+export function sanitizeTrailingAssistants(messages: ChatMessage[]): ChatMessage[] {
+  if (messages.length < 2) return messages;
+  // قياس الجريان الختامي من assistant (assistant مع toolCalls يتبعه role:"tool"
+  // يعني الذيل "tool" — سليم، لا داعي للفصل).
+  let run = 0;
+  for (let i = messages.length - 1; i >= 0 && messages[i].role === "assistant"; i--) run++;
+  if (run < 2) return messages;
+  const out = [...messages];
+  // حقن فاصل user قبل كل assistant من الثاني في الجريان — يكسر كل الأزواج
+  // المتتالية في الذيل، وأزواج الـ assistant وسط القائمة مشروعة عند كل backends.
+  // الحقن تنازلي (من الآخر للأول) عشان الإزاحات لا تُزيح المواضع المحسوبة.
+  for (let k = messages.length - 1; k >= messages.length - run + 1; k--) {
+    out.splice(k, 0, { role: "user", content: CONTINUATION_SEPARATOR });
+  }
+  return out;
+}
+
+export class OpenAIProvider {
+  constructor(private cfg: Config) {}  /** ONE-SHOT THINKING SUPPRESS (armed by the agent after an empty
    *  `length`-cut round on the text protocol) — consumed by the NEXT body()
    *  build, which drops reasoning_effort and sends the qwen off-switch. */
   private suppressThinkingOnce = false;
@@ -204,6 +233,9 @@ export class OpenAIProvider {
   }
 
   private body(messages: ChatMessage[], stream: boolean, tools?: object[]): string {
+    // TRAILING-ASSISTANT SHIELD: applied at the single wire choke point (see
+    // the function above) — every send path is covered by one fix.
+    messages = sanitizeTrailingAssistants(messages);
     // VISION: images ride ONLY on the LAST message that carries them — the
     // model sees each attachment once; older rounds degrade to their text
     // so per-round history resends never re-upload megabytes of base64.
