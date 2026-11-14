@@ -112,6 +112,8 @@ const ui = {
   console.log(`TOTAL: wall=${wallSecTotal}s | rounds=${roundNo} | slow rounds(>90s): ${slowRounds.length} | guard warns: ${ui.warns.filter((w) => w.includes("objective guard")).length}/${ui.warns.length}`);
   console.log(`guard ledger: ${JSON.stringify(agent.getTaskLedger())}`);
   console.log(`anchor state: ${agent.goalAnchorState ? JSON.stringify(agent.goalAnchorState) : "(legacy)"}`);
+  console.log(`tier2 compaction active: ${agent.compactSummary ? "YES — " + agent.compactSummary.text.replace(/\n/g, " | ").slice(0, 200) : "no"}`);
+  console.log(`token budget: ctxOverride=${cfg.ctxTokensOverride ?? "none"} serverCtx=${agent.serverCtxTokens ?? "unknown"} tokCorrection=${agent.tokCorrection}`);
   fs.writeFileSync(path.join(__dirname, "evals", "results", `real-task-${Date.now()}.json`),
     JSON.stringify({ ws: WS, tasks: TASKS.map((t) => t.slice(0, 200)), perTask, wallSecTotal, rounds: roundNo, timeline, warns: ui.warns, ledger: agent.getTaskLedger() }, null, 2));
 })().catch((e) => { console.error("FATAL:", (e && e.stack) || e); process.exit(1); });
