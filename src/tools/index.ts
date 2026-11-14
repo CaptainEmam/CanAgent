@@ -509,7 +509,8 @@ const readTool: Tool = {
     description:
       "Read a text file. Returns numbered lines (`   N: text` — the numbers are reference decoration, NEVER part of the file: do not copy them into edit oldString) " +
       "followed by ONE metadata line `[file: N lines total]` (also decoration — NEVER copy it into edit oldString). " +
-      "The metadata line is the AUTHORITATIVE line count — never recount it visually. Use `offset`/`limit` (units: lines) for big files. Prefer over bash `cat`.",
+      "The metadata line is the AUTHORITATIVE line count — never recount it visually. Use `offset`/`limit` (units: lines) for big files. Prefer over bash `cat`. " +
+      "For files larger than 300 lines, you MUST call ast_read FIRST to get the table of contents, then read only the specific function or lines you need. Do not read the whole large file.",
     parameters: {
       path: "File path, absolute or relative to project root",
       offset: "1-based line number to start from (optional)",
@@ -1981,8 +1982,9 @@ const astReadTool: Tool = {
     name: "ast_read",
     description:
       "Semantic table-of-contents for a code file (tree-sitter AST; falls back to regex). " +
-      "Returns every function/class/method with its line range and signature — read THIS before editing large files, " +
-      "then use `read` with offset/limit (or `symbol`) for just the target function. READ-ONLY.",
+      "Returns every function/class/method with its line range and signature — THE primary tool for ANY file over 300 lines: " +
+      "the TOC costs ~20 lines instead of reading hundreds, saving tokens and time on every navigation and edit. " +
+      "After the TOC, use `symbol` (or `read` with offset/limit) for just the target function — never read the whole large file. READ-ONLY.",
     parameters: {
       path: "File path (.py/.js/.ts/...)",
       symbol: "Optional symbol name — returns that function/class body as numbered lines (perfect pre-edit read)",

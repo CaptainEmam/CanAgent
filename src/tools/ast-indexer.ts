@@ -46,13 +46,17 @@ const JS_WASM = "node_modules/tree-sitter-javascript/tree-sitter-javascript.wasm
 async function wasmParsers(): Promise<Record<string, WasmParser> | null> {
   if (wasmReady) return wasmReady;
   wasmReady = (async () => {
-    try {
-      const wt = await import("web-tree-sitter");
-      const { Parser, Language } = wt as unknown as {
-        Parser: { init: () => Promise<void>; new (): WasmParser & { setLanguage: (l: unknown) => void } };
-        Language: { load: (p: string) => Promise<unknown> };
-      };
-      await Parser.init();
+      try {
+        // web-tree-sitter ships CJS types only (.d.cts) — a typed import() is
+        // unresolvable for tsc; resolve through createRequire (indirect eval
+        // has no `require` in scope — live RCA of the regex-fallback crash).
+        const nodeRequire = require("node:module").createRequire(__filename);
+        const wt = nodeRequire("web-tree-sitter") as unknown as {
+          Parser: { init: () => Promise<void>; new (): WasmParser & { setLanguage: (l: unknown) => void } };
+          Language: { load: (p: string) => Promise<unknown> };
+        };
+        const { Parser, Language } = wt;
+        await Parser.init();
       const mk = async (wasm: string) => {
         const lang = await Language.load(wasm);
         const p = new Parser() as WasmParser & { setLanguage: (l: unknown) => void };

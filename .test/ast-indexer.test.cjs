@@ -88,6 +88,13 @@ class Widget {
   const dirE = await astRead.run({ path: WS }, ctx).then(() => null, (e) => e);
   assert(dirE && String(dirE.message).includes("FILE path"), "tool d7) directory → clear bounce");
 
+  /* ── (e) the steering text reaches the REAL system prompt ── */
+  const { systemPrompt } = require("../dist/agent/prompt.js");
+  const sp = systemPrompt(WS, "2026-11-14");
+  assert(sp.includes("you MUST call ast_read FIRST to get the table of contents"), "prompt e1) the read description carries the ast_read-first directive into the system prompt");
+  assert(sp.includes("THE primary tool for ANY file over 300 lines"), "prompt e2) the ast_read description carries the >300-lines primary-tool claim");
+  assert(sp.includes("Do not read the whole large file"), "prompt e3) the whole-large-file prohibition is in the prompt");
+
   console.log(fail === 0 ? `\nAST INDEXER: ${pass} PASS / 0 FAIL` : `\nAST INDEXER: ${pass} PASS / ${fail} FAIL`);
   try { fs.rmSync(WS, { recursive: true, force: true }); } catch { /* best-effort */ }
   process.exit(fail ? 1 : 0);
