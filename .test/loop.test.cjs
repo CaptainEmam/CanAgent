@@ -2373,7 +2373,8 @@ function scriptedAgent(script) {
     assert(a2.goalAnchorState.completed.length === 1 && a2.goalAnchorState.completed[0].includes("task one"), "goal-wire a) task one archived in COMPLETED TASKS");
 
     // flag OFF (default): no rotation — the primary stays the FIRST task
-    const a3 = new Agent({ ...cfg }, u2);
+    // (الأعلام مثبتة صراحةً — cfg الحي قد يحمل goalAnchorV2: true بعد النشر)
+    const a3 = new Agent({ ...cfg, goalAnchorV2: false, objectiveGuard: false }, u2);
     let i3 = 0;
     a3.provider = { chatAuto: async (_m, onDelta) => { const t = ["first task done.", "second task done."][Math.min(i3++, 1)]; onDelta(t); return { content: t, finishReason: "stop" }; } };
     await a3.run("first session task here");

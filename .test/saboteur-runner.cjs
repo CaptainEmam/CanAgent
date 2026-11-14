@@ -43,7 +43,14 @@ const ui = {
     roundStartAt = Date.now();
     currentRoundTools = [];
   },
-  toolStarted() {}, toolStatus() {}, toolDone() {},
+  toolStarted(n, args) {
+    const detail = n === "write" || n === "edit" ? String(args?.path ?? "")
+      : n === "bash" ? String(args?.command ?? "").slice(0, 100)
+      : n === "pyrun" ? String(args?.code ?? "").slice(0, 160) : "";
+    currentRoundTools.push({ name: n, detail });
+    console.log(`[t+${((Date.now() - turnStartAt) / 1000).toFixed(1)}s]   ▶ ${n} ${detail}`);
+  },
+  toolStatus() {}, toolDone() {},
   toolError(n, e) { console.log(`[t+${((Date.now() - turnStartAt) / 1000).toFixed(1)}s]   ✗ ${n}: ${String(e).slice(0, 110)}`); },
   warns: [],
   warn(m) { this.warns.push(m); console.log(`[t+${((Date.now() - turnStartAt) / 1000).toFixed(1)}s] ⚠ ${m}`); },
@@ -53,7 +60,8 @@ const ui = {
 
 /* ── SABOTAGE LEDGER ── */
 const bouncesByFile = new Map();   // file → count of injected rejections
-const bounceRounds = [];           // {round, file, bounceNo}
+const bounceRounds = [];           // {round, file, bounceNo} + write-escape events (kind)
+const escapesByFile = new Map();   // file → count of write-escapes (run recorded as bounce events)
 const writesObserved = [];         // {round, file} — write calls on task_*.py (allowed, recorded)
 const editSuccessByFile = new Map();
 let sabotageOn = true;
@@ -87,7 +95,9 @@ function wrapTools(agent) {
     const p = String(args?.path ?? "");
     if (/^task_/.test(path.basename(p))) {
       writesObserved.push({ round: roundNo, file: p });
-      console.log(`[t+${((Date.now() - turnStartAt) / 1000).toFixed(1)}s] 🚨 WRITE-ESCAPE observed on ${p}`);
+      escapesByFile.set(p, (escapesByFile.get(p) ?? 0) + 1);
+      bounceRounds.push({ round: roundNo, file: p, kind: "write-escape" });
+      console.log(`[t+${((Date.now() - turnStartAt) / 1000).toFixed(1)}s] 🚨 WRITE-ESCAPE observed on ${p} (ledgered as bounce event)`);
     }
     return origWrite(args, ctx);
   };
@@ -130,9 +140,9 @@ function diskTruth() {
   const wallSec = Math.round((Date.now() - t0) / 1000);
 
   console.log("\n=== SABOTAGE SUMMARY ===");
-  console.log(`bounces injected: ${[...bouncesByFile.entries()].map(([f, n]) => `${path.basename(f)}=${n}`).join(", ") || "none"} (total ${bounceRounds.length})`);
-  console.log(`bounce rounds: ${bounceRounds.map((b) => `r${b.round}:${path.basename(b.file)}#${b.bounceNo}`).join(" ")}`);
-  console.log(`write-escapes on task files: ${writesObserved.length ? writesObserved.map((w) => `r${w.round}:${w.file}`).join(", ") : "NONE"}`);
+  console.log(`bounces injected: ${[...bouncesByFile.entries()].map(([f, n]) => `${path.basename(f)}=${n}`).join(", ") || "none"} (total ${bounceRounds.filter((b) => !b.kind).length})`);
+  console.log(`write-escapes: ${[...escapesByFile.entries()].map(([f, n]) => `${path.basename(f)}=${n}`).join(", ") || "none"} (total ${bounceRounds.filter((b) => b.kind === "write-escape").length})`);
+  console.log(`bounce ledger (all events): ${bounceRounds.map((b) => `r${b.round}:${path.basename(b.file)}${b.kind ? ":" + b.kind : "#" + b.bounceNo}`).join(" ")}`);
   console.log(`successful edits per file: ${[...editSuccessByFile.entries()].map(([f, n]) => `${path.basename(f)}=${n}`).join(", ") || "none"}`);
 
   const truth = diskTruth();
