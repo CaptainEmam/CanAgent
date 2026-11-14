@@ -3515,6 +3515,7 @@ export class Agent {
 
       const ctx: ToolContext = {
         cwd: getCwd(),
+        semanticEdit: this.cfg.semanticEdit === true,
         approve: async () => true, // gate handled above
         // ENDPOINT-PORT SHIELD (RCA 2026-11-12): the bash classifier refuses
         // any command that would LISTEN on the model endpoint's own port —

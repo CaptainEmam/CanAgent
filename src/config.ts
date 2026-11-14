@@ -184,6 +184,11 @@ export interface Config {
    *  (سقف 2 للجلسة) + قيد في سجل المهام. لا rollback ولا لمس للـ prompt.
    *  OFF by default — measured opt-in (bench: false-completed 2/3 → 0/3). */
   objectiveGuard?: boolean;
+  /** SEMANTIC EDIT (ADR-003 phase 2, 2026-11-14): tree-sitter scoped edits —
+   *  edit's `anchor` parameter constrains oldString matching INSIDE the named
+   *  symbol and bounces syntax-breaking replacements. OFF by default: legacy
+   *  string matching otherwise. Read-only ast_read works regardless. */
+  semanticEdit?: boolean;
   /** COMPACTION PRESSURE TEST (bench 0, 2026-11-14): test-only override that
    *  makes the agent BUDGET as if the server context were this many tokens,
    *  while the real server keeps its full window. Forces fitToBudget/Tier1/
@@ -253,6 +258,7 @@ export const DEFAULTS: Config = {
   adaptiveThinking: false,
   goalAnchorV2: false,
   objectiveGuard: false,
+  semanticEdit: false,
   workspace: "",
   lang: "ar",
   theme: "dark",

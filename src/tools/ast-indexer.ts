@@ -218,6 +218,23 @@ export function indexWithRegex(src: string, lang: "py" | "js"): AstSymbol[] {
 const PY_RE = /\.py$/i;
 const JS_RE = /\.(js|mjs|cjs|jsx|ts|tsx)$/i;
 
+/** هل المصير يحتوي ERROR nodes؟ null = لا محرك/امتداد غير مدعوم (البوابة
+ *  تتخطى الفحص) — يقارن قبل/بعد التعديل حتى لا يعاقب ملفاً كان معطوباً
+ *  أصلاً. */
+export async function syntaxBroken(absPath: string, source: string): Promise<boolean | null> {
+  const ext = path.extname(absPath);
+  const lang: "py" | "js" | null = PY_RE.test(ext) ? "py" : JS_RE.test(ext) ? "js" : null;
+  if (!lang) return null;
+  if (!source.trim()) return false;
+  const parsers = await wasmParsers();
+  if (!parsers || !parsers[lang]) return null;
+  try {
+    return parsers[lang].parse(source).rootNode.hasError;
+  } catch {
+    return null;
+  }
+}
+
 /** فهرس ملف واحد. null = امتداد غير مدعوم / ملف ثنائي. */
 export async function indexFile(absPath: string, source?: string): Promise<AstIndex | null> {
   const ext = path.extname(absPath);

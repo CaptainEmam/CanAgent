@@ -37,6 +37,10 @@ export interface ToolContext {
    *  hung to timeout), the Agent caps the NEXT bash attempts at a short
    *  fast-fail budget instead of burning 2 minutes per probe. */
   bashTimeoutOverrideMs?: number;
+  /** SEMANTIC EDIT (ADR-003 phase 2): arms the edit tool's `anchor`
+   *  parameter (tree-sitter scoped replacement + syntax gate). Armed from
+   *  cfg.semanticEdit — default OFF, legacy string matching otherwise. */
+  semanticEdit?: boolean;
   /** ENDPOINT-PORT SHIELD (live RCA 2026-11-12): ports the model endpoint
    *  itself listens on (from baseURL). The bash classifier DENIES any command
    *  that would LISTEN on one of them — a spawned server binding the endpoint

@@ -1177,6 +1177,7 @@ const editTool: Tool = {
       oldString: "Exact text to find (verbatim, keep original indentation, no line-number prefixes)",
       newString: "Replacement text",
       replaceAll: "Optional boolean, replace every occurrence",
+      anchor: "Optional symbol name (semantic edit, when enabled): constrains the replacement INSIDE that function/class — e.g. \"Calculator.compute\"",
     },
     needsPermission: "edit",
   },
@@ -1203,9 +1204,90 @@ const editTool: Tool = {
       );
     }
     const oldStr = str(args, "oldString");
+    // SEMANTIC EDIT (ADR-003 phase 2): anchor-scoped replacement + syntax
+    // gate, armed by ctx.semanticEdit (cfg.semanticEdit, default OFF). The
+    // legacy string-matching path below is untouched otherwise.
+    if (ctx.semanticEdit === true && typeof args.anchor === "string" && args.anchor.trim()) {
+      return semanticEditImpl(abs, p, args.anchor.trim(), oldStr, newStr, replaceAll, ctx);
+    }
     return editImpl(abs, p, oldStr, newStr, replaceAll);
   },
 };
+
+/** Anchor-scoped edit: the oldString must live INSIDE the named symbol's
+ *  body — a match elsewhere in the file cannot be touched. After the splice
+ *  a tree-sitter parse bounces syntax-breaking replacements (only when the
+ *  ORIGINAL file parsed clean — never punishing pre-existing breakage). */
+async function semanticEditImpl(
+  abs: string,
+  p: string,
+  anchor: string,
+  oldStr: string,
+  newStr: string,
+  replaceAll: boolean,
+  ctx: ToolContext,
+): Promise<ToolResult> {
+  const shadow = dependencyShadowError(p);
+  if (shadow) throw new ToolError(shadow);
+  const hook = globalHookError(p);
+  if (hook) throw new ToolError(hook);
+  if (oldStr === newStr) {
+    throw new ToolError(
+      "EDIT NO-OP: oldString and newString are IDENTICAL — verify with a quick read/grep, then move to your NEXT concrete step. Your file was NOT modified.",
+    );
+  }
+  const idx = await indexFile(abs);
+  if (!idx || !idx.symbols.length) {
+    throw new ToolError(`ANCHOR EDIT: no symbols indexed in ${p} — use plain edit (string matching) instead.`);
+  }
+  const want = anchor.toLowerCase();
+  const sym = idx.symbols.find(
+    (s) =>
+      s.name.toLowerCase() === want ||
+      s.name.toLowerCase().endsWith(`.${want}`) ||
+      s.name.toLowerCase().split(".").pop() === want,
+  );
+  if (!sym) {
+    const known = idx.symbols.map((s) => `${s.startLine}-${s.endLine} ${s.name}`).join("\n  ");
+    throw new ToolError(`ANCHOR NOT FOUND: "${anchor}" is not a symbol of ${p}.\nAvailable symbols:\n  ${known}`);
+  }
+  let content: string;
+  try {
+    content = await fsp.readFile(abs, "utf8");
+  } catch {
+    throw new ToolError(`File not found: ${p}`);
+  }
+  const lines = content.split("\n");
+  const segment = lines.slice(sym.startLine - 1, sym.endLine).join("\n");
+  const hits = segment.split(oldStr).length - 1;
+  if (hits === 0) {
+    const excerpt = segment.split("\n").slice(0, 6).join("\n");
+    throw new ToolError(
+      `ANCHOR EDIT FAILED: oldString not found within ${sym.name} (lines ${sym.startLine}-${sym.endLine}).\n` +
+        `The symbol's first lines:\n${excerpt}\nNothing was modified.`,
+    );
+  }
+  if (hits > 1 && !replaceAll) {
+    throw new ToolError(
+      `ANCHOR EDIT AMBIGUOUS: oldString matches ${hits}× inside ${sym.name}. Include more surrounding code, or set replaceAll: true.`,
+    );
+  }
+  const newSegment = replaceAll ? segment.split(oldStr).join(newStr) : segment.replace(oldStr, newStr);
+  const newContent = [...lines.slice(0, sym.startLine - 1), ...newSegment.split("\n"), ...lines.slice(sym.endLine)].join("\n");
+  // SYNTAX GATE: bounce when the replacement breaks a file that parsed clean.
+  const before = await syntaxBroken(abs, content);
+  const after = await syntaxBroken(abs, newContent);
+  if (before === false && after === true) {
+    throw new ToolError(
+      `ANCHOR EDIT REFUSED (syntax): the replacement breaks the structure of ${p} (tree-sitter ERROR nodes). ` +
+        "Nothing was written — fix newString (unbalanced brackets/quotes are the usual cause) and retry.",
+    );
+  }
+  const res = await writeImpl(abs, p, newContent, ctx.cwd);
+  return {
+    output: `${res.output}\n[semantic edit: anchor "${anchor}" → ${sym.name} (lines ${sym.startLine}-${sym.endLine}) — ${hits} replacement(s), syntax clean]`,
+  };
+}
 
 /* ── A3 — UTF-8 hardening (pure helpers, tested in utf8.test.cjs) ──
  * Two real failure modes:
@@ -1982,7 +2064,7 @@ async function collectFiles(dir: string): Promise<string[]> {
   return out;
 }
 
-import { indexFile } from "./ast-indexer";
+import { indexFile, syntaxBroken } from "./ast-indexer";
 
 const BINARY_EXT = /\.(png|jpe?g|gif|bmp|ico|webp|pdf|zip|gz|tar|rar|7z|exe|dll|so|dylib|class|jar|wasm|bin|dat|db|sqlite|mp3|mp4|avi|mov|ttf|otf|woff2?|eot|psd|ai|sketch)$/i;
 function isProbablyBinary(file: string): boolean {
