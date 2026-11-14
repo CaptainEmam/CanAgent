@@ -105,6 +105,21 @@ export function evaluateTurnCompletion(tokens: string[], events: ObjectiveGuardE
 const MAX_ENTRIES = 20;
 export const MAX_GUARD_WARNS = 2;
 
+/** أفعال تصريحية للمهمة — وجودها يلغي قراءة CHAT_ONLY كـ"إجابة شات": قواعد
+ *  النطاق داخل نصوص المهام الحقيقية ("لا تنشئ ملفات جديدة ولا تعدّل غيرها")
+ *  تطابق أنماط "بدون ملفات" حرفياً مع أنها تكليف عمل لا طلب إجابة نصية
+ *  (حية: مهمة الـ saboteur — الحارس انصرف عن الحكم بالكامل). اتجاه الخطأ
+ *  مقصود نحو الحكم لا الصمت: سوء طابق هنا = تقييم إضافي، لا نقطة عمياء. */
+const TASK_ACTION_RE =
+  /(عدّ?ل|أضف|اضف|أصلح|اصلح|صلح|أنشئ|انشئ|حدّث|شغّل|شغل|نفّذ|أكمل|اكمل|أصلحها|fix|add|modify|edit|update|implement|refactor|repair|create|run)/i;
+
+/** قرار "هذا turn محادثة لا مهمة": raw CHAT_ONLY match يُحسب فقط حين لا
+ *  يحوي النص فعل تصريحي للمهمة. */
+export function isChatOnlyTurn(userText: string, chatOnlyRaw: boolean): boolean {
+  if (!chatOnlyRaw) return false;
+  return !TASK_ACTION_RE.test(userText);
+}
+
 export class ObjectiveGuardLedger {
   readonly entries: TaskLedgerEntry[] = [];
   private warnCount = 0;

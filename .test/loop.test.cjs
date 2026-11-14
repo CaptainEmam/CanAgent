@@ -2416,6 +2416,15 @@ function scriptedAgent(script) {
     assert(OG.evaluateTurnCompletion(["parser.py"], [{ kind: "edit", detail: "parser.py" }]).evidenced === true,
       "oguard d3) tokens + matching event → evidenced");
 
+    // (f) chat-skip override: scope-rule phrasing inside a task text does NOT
+    // make the turn chat-only (live: saboteur task — guard went fully blind)
+    assert(OG.isChatOnlyTurn("عدّل ملفات task_*.py فقط — لا تنشئ ملفات جديدة ولا تعدّل غيرها.", true) === false,
+      "oguard f1) task verb overrides the 'لا تنشئ ملفات' scope rule (NOT chat)");
+    assert(OG.isChatOnlyTurn("اكتب النتيجة هنا بدون إنشاء ملف", true) === true,
+      "oguard f2) genuine chat-only request stays chat");
+    assert(OG.isChatOnlyTurn("what is recursion in detail?", false) === false,
+      "oguard f3) no raw CHAT_ONLY match → not chat");
+
     // (e) ledger: warn cap 2, entries cap 20, tailLines format
     const L = new OG.ObjectiveGuardLedger();
     const mkEntry = (v) => ({ task: "t", tokens: ["x"], evidence: [], verdict: v });
@@ -2476,6 +2485,21 @@ function scriptedAgent(script) {
     await chat.a.run("explain what parse_record does in detail?");
     assert(guardWarns(chat.u).length === 0, "oguard-wire e) question turn never judged");
     assert(chat.a.getTaskLedger().length === 0, "oguard-wire e2) chat turn not ledgered");
+
+    // (f) wiring: scope-rule phrasing ("لا تنشئ ملفات") inside a REAL task is
+    // judged and evidenced — the saboteur blind spot is closed. NB: the path
+    // must NOT contain "test" — the mandatory-verification barrier (a
+    // DIFFERENT, legitimate guard) keys on it and would end the turn
+    // unverified before the guard ever judges.
+    const scope = mkGuardAgent(true, [writeCall("og-scope.txt"), "تم إنجاز المهمة بنجاح."]);
+    await scope.a.run("عدّل الملف og-scope.txt وأضف سطرًا جديدًا — لا تنشئ ملفات جديدة ولا تعدّل غيرها.");
+    assert(scope.a.getTaskLedger().length === 1 && scope.a.getTaskLedger()[0].verdict === "evidenced",
+      "oguard-wire f) scope-rule task text is JUDGED (ledger entry recorded)");
+    assert(guardWarns(scope.u).length === 0, "oguard-wire f2) evidenced scope task → no warn");
+    // and the genuine chat-only text is STILL skipped (no regression)
+    const pure = mkGuardAgent(true, ["الإجابة: خمسة."]);
+    await pure.a.run("اكتب النتيجة هنا بدون إنشاء ملف — ما هو ناتج 2+3؟");
+    assert(pure.a.getTaskLedger().length === 0, "oguard-wire f3) genuine chat-only turn still not ledgered");
   }
 
   /* 28) ADAPTIVE THINKING wiring (phase 2 — behind cfg.adaptiveThinking):

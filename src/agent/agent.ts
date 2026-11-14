@@ -47,6 +47,7 @@ import { rotateGoalAnchor, completedTasksNote, compactSystemPrompt, INITIAL_GOAL
 import {
   extractTaskTokens,
   evaluateTurnCompletion,
+  isChatOnlyTurn,
   ObjectiveGuardLedger,
   type ObjectiveGuardEvent,
 } from "./objective-guard";
@@ -1632,7 +1633,10 @@ export class Agent {
     if (this.objectiveGuardOn) {
       this.turnGuardTokens = extractTaskTokens(userText);
       this.turnGuardEvents = [];
-      this.turnGuardChat = CHAT_ONLY_RE.test(userText) || /[?\u061F]\s*$/.test(userText);
+      // CHAT_ONLY raw match alone is NOT enough — task scope rules ("لا تنشئ
+      // ملفات جديدة") collide with it; an imperative task verb un-judges the
+      // judge (isChatOnlyTurn). A trailing ? stays a chat question.
+      this.turnGuardChat = isChatOnlyTurn(userText, CHAT_ONLY_RE.test(userText)) || /[?\u061F]\s*$/.test(userText);
     } else {
       this.turnGuardTokens = [];
       this.turnGuardEvents = [];
