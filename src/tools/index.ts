@@ -1964,10 +1964,74 @@ async function collectFiles(dir: string): Promise<string[]> {
   return out;
 }
 
+import { indexFile } from "./ast-indexer";
+
 const BINARY_EXT = /\.(png|jpe?g|gif|bmp|ico|webp|pdf|zip|gz|tar|rar|7z|exe|dll|so|dylib|class|jar|wasm|bin|dat|db|sqlite|mp3|mp4|avi|mov|ttf|otf|woff2?|eot|psd|ai|sketch)$/i;
 function isProbablyBinary(file: string): boolean {
   return BINARY_EXT.test(file);
 }
+
+/* ── AST_READ (ADR-003 gap #2 — Tree-Sitter phase 1, READ-ONLY) ──────────
+ * Table of Contents دلالي للملفات الكبيرة: الدوال/الكلاسات بالنطاقات
+ * والتواقيع — الموديل يحدد الدالة الهدف ويقرأ نطاقها فقط بدل ملف كامل
+ * (5000 سطر). tree-sitter (WASM) مع regex fallback؛ read-only بالكامل —
+ * أدوات edit/write لم تُمس. ── */
+const astReadTool: Tool = {
+  spec: {
+    name: "ast_read",
+    description:
+      "Semantic table-of-contents for a code file (tree-sitter AST; falls back to regex). " +
+      "Returns every function/class/method with its line range and signature — read THIS before editing large files, " +
+      "then use `read` with offset/limit (or `symbol`) for just the target function. READ-ONLY.",
+    parameters: {
+      path: "File path (.py/.js/.ts/...)",
+      symbol: "Optional symbol name — returns that function/class body as numbered lines (perfect pre-edit read)",
+    },
+  },
+  run: async (args, ctx) => {
+    const p = str(args, "path");
+    const abs = resolveInCwd(ctx, path.resolve(ctx.cwd, p));
+    let stat: fs.Stats;
+    try {
+      stat = fs.statSync(abs);
+    } catch {
+      throw new ToolError(`File not found: ${p}`);
+    }
+    if (stat.isDirectory()) throw new ToolError(`ast_read needs a FILE path (got a directory): ${p}`);
+    if (stat.size > 4 * 1024 * 1024) throw new ToolError(`File too large for ast_read (${stat.size} bytes) — use read/grep instead.`);
+    const idx = await indexFile(abs);
+    if (!idx) throw new ToolError(`ast_read does not support this file type: ${p} (use read/grep)`);
+    const want = str(args, "symbol", false).toLowerCase();
+    if (want) {
+      const sym = idx.symbols.find(
+        (s) =>
+          s.name.toLowerCase() === want ||
+          s.name.toLowerCase().endsWith(`.${want}`) ||
+          s.name.toLowerCase().split(".").pop() === want,
+      );
+      if (!sym) {
+        const known = idx.symbols.map((s) => `${s.startLine}-${s.endLine} ${s.name}`).join("\n  ");
+        throw new ToolError(`Symbol "${args.symbol}" not found in ${p}.\nAvailable symbols:\n  ${known || "(none)"}`);
+      }
+      const lines = fs.readFileSync(abs, "utf8").split("\n");
+      const body = lines
+        .slice(sym.startLine - 1, sym.endLine)
+        .map((l, k) => `${sym.startLine + k}: ${l}`)
+        .join("\n");
+      return {
+        output: `[${sym.kind} ${sym.name} — lines ${sym.startLine}-${sym.endLine} of ${p} (${idx.engine} engine)]\n${body}\n[end of ${sym.name} — numbers are decoration, never copy them into edit oldString]`,
+      };
+    }
+    const head = `AST TOC: ${p} (${stat.size} bytes, engine=${idx.engine}, symbols=${idx.symbols.length})`;
+    if (!idx.symbols.length) return { output: `${head}\n(no functions/classes detected — use read)` };
+    const rows = idx.symbols
+      .slice(0, 300)
+      .map((s) => `${String(s.startLine).padStart(5)}-${String(s.endLine).padEnd(5)} ${s.kind.padEnd(9)} ${s.name}  |  ${s.signature}`);
+    return {
+      output: `${head}\n${rows.join("\n")}${idx.symbols.length > 300 ? `\n(+${idx.symbols.length - 300} more symbols)` : ""}`,
+    };
+  },
+};
 
 function formatBytes(n: number): string {
   if (n < 1024) return `${n} B`;
@@ -2031,7 +2095,7 @@ export const exploreTool: Tool = {
 
 import { workflowTools } from "./workflow-tools";
 
-export const TOOLS: Tool[] = [readTool, writeTool, editTool, listTool, globTool, grepTool, walkTool, bashTool, runTestsTool, snapDiffTool, researchTool, planTool, exploreTool, ...workflowTools];
+export const TOOLS: Tool[] = [readTool, writeTool, editTool, listTool, globTool, grepTool, walkTool, bashTool, runTestsTool, snapDiffTool, researchTool, astReadTool, planTool, exploreTool, ...workflowTools];
 export { pyrunTool, researchTool };
 
 export function toolSpecifications(extra: readonly import("../types").Tool[] = []): string {
