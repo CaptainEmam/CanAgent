@@ -62,31 +62,56 @@ const ui = {
   setWorkspace(WS);
   console.log(`=== REAL TASK RUNNER — ws: ${WS} ===`);
   console.log(`flags: goalAnchorV2=${cfg.goalAnchorV2} objectiveGuard=${cfg.objectiveGuard} | ctxOverride=${cfg.ctxTokensOverride ?? "none"} | model=${path.basename(cfg.model)} | watchdog=${TIMEOUT_MS / 1000}s`);
+  // مهام متعددة في نفس الجلسة: افصل بـ "|||" — نفس الـ Agent (نفس history
+  // والمرساة والحارس)، turn واحد لكل مهمة — هذا هو اختبار goalAnchorV2 الحقيقي.
+  const TASKS = TASK.split("|||").map((t) => t.trim()).filter(Boolean);
   const agent = new Agent(cfg, ui);
-  const ac = new AbortController();
-  const watchdog = setTimeout(() => {
-    console.error(`WATCHDOG: ${TIMEOUT_MS / 1000}s elapsed — aborting (loop protection)`);
-    ac.abort();
-  }, TIMEOUT_MS);
-  const t0 = Date.now();
-  try {
-    await agent.run(TASK, ac.signal);
-  } catch (e) {
-    console.error("RUN ERROR:", (e && e.message) || e);
-  } finally {
-    clearTimeout(watchdog);
+  const perTask = [];
+  let taskNo = 0;
+  for (const taskText of TASKS) {
+    taskNo++;
+    turnStartAt = Date.now();
+    const taskTag = TASKS.length > 1 ? `T${taskNo}` : "T1";
+    const warnsBefore = ui.warns.length;
+    const ledgerBefore = agent.getTaskLedger().length;
+    const anchorBefore = agent.goalAnchorState ? JSON.stringify(agent.goalAnchorState) : null;
+    const ac = new AbortController();
+    const watchdog = setTimeout(() => {
+      console.error(`WATCHDOG: ${TIMEOUT_MS / 1000}s elapsed — aborting (loop protection)`);
+      ac.abort();
+    }, TIMEOUT_MS);
+    const t0 = Date.now();
+    try {
+      await agent.run(taskText, ac.signal);
+    } catch (e) {
+      console.error("RUN ERROR:", (e && e.message) || e);
+    } finally {
+      clearTimeout(watchdog);
+    }
+    // جولة الأخيرة
+    const lastDur = Date.now() - roundStartAt;
+    timeline.push({ task: taskTag, round: roundNo, ms: lastDur, tools: currentRoundTools, slow: lastDur > SLOW_ROUND_MS });
+    console.log(`[t+${((Date.now() - turnStartAt) / 1000).toFixed(1)}s] ${taskTag} round ${roundNo} (final): ${(lastDur / 1000).toFixed(1)}s`);
+    const anchorAfter = agent.goalAnchorState ? JSON.stringify(agent.goalAnchorState) : null;
+    perTask.push({
+      task: taskTag,
+      outcome: agent.turnOutcome,
+      wallSec: Math.round((Date.now() - t0) / 1000),
+      roundsInTask: timeline.filter((r) => r.task === taskTag).length,
+      guardWarns: ui.warns.slice(warnsBefore).filter((w) => w.includes("objective guard")).length,
+      ledgerEntry: agent.getTaskLedger().slice(ledgerBefore)[0] ?? null,
+      anchorRotated: anchorBefore !== anchorAfter,
+      anchorAfter,
+      outcomeBasis: `lastGreenVerificationStep=${agent.lastGreenVerificationStep} editsAfterLastGreen=${agent.editsAfterLastGreen}`,
+    });
   }
-  // جولة الأخيرة
-  const lastDur = Date.now() - roundStartAt;
-  timeline.push({ round: roundNo, ms: lastDur, tools: currentRoundTools, slow: lastDur > SLOW_ROUND_MS });
-  console.log(`[t+${((Date.now() - turnStartAt) / 1000).toFixed(1)}s] round ${roundNo} (final): ${(lastDur / 1000).toFixed(1)}s`);
-  const wallSec = Math.round((Date.now() - t0) / 1000);
+  const wallSecTotal = perTask.reduce((s, t) => s + t.wallSec, 0);
   const slowRounds = timeline.filter((r) => r.slow);
   console.log("\n=== RESULT ===");
-  console.log(`outcome: ${agent.turnOutcome} | wall: ${wallSec}s | rounds: ${roundNo} | slow rounds(>90s): ${slowRounds.length}`);
-  console.log(`guard warns total: ${ui.warns.filter((w) => w.includes("objective guard")).length} | all warns: ${ui.warns.length}`);
+  for (const t of perTask) console.log(`${t.task}: outcome=${t.outcome} | wall=${t.wallSec}s | rounds=${t.roundsInTask} | guardWarns=${t.guardWarns} | anchorRotated=${t.anchorRotated}`);
+  console.log(`TOTAL: wall=${wallSecTotal}s | rounds=${roundNo} | slow rounds(>90s): ${slowRounds.length} | guard warns: ${ui.warns.filter((w) => w.includes("objective guard")).length}/${ui.warns.length}`);
   console.log(`guard ledger: ${JSON.stringify(agent.getTaskLedger())}`);
-  console.log(`outcome basis: lastGreenVerificationStep=${agent.lastGreenVerificationStep} editsAfterLastGreen=${agent.editsAfterLastGreen}`);
+  console.log(`anchor state: ${agent.goalAnchorState ? JSON.stringify(agent.goalAnchorState) : "(legacy)"}`);
   fs.writeFileSync(path.join(__dirname, "evals", "results", `real-task-${Date.now()}.json`),
-    JSON.stringify({ ws: WS, task: TASK.slice(0, 200), outcome: agent.turnOutcome, wallSec, rounds: roundNo, timeline, warns: ui.warns, ledger: agent.getTaskLedger() }, null, 2));
+    JSON.stringify({ ws: WS, tasks: TASKS.map((t) => t.slice(0, 200)), perTask, wallSecTotal, rounds: roundNo, timeline, warns: ui.warns, ledger: agent.getTaskLedger() }, null, 2));
 })().catch((e) => { console.error("FATAL:", (e && e.stack) || e); process.exit(1); });
