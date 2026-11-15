@@ -567,13 +567,36 @@ const readTool: Tool = {
  *  friendly success, a repeat is phantom work → hard rejection. */
 const noOpWrites = new Map<string, number>();
 
+/** PER-PATH FILE MUTEX (deep dive 2026-11-15): writeImpl/editImpl are
+ *  read-modify-write sequences and the workflow engine runs concurrent
+ *  subagents (max_concurrency up to 64) — two simultaneous edits to the same
+ *  file used to interleave and the second write silently dropped the first.
+ *  A keyed async lock serializes mutation per absolute path; entries drop
+ *  once idle so the map cannot grow unboundedly. */
+const fileLocks = new Map<string, Promise<void>>();
+function withFileLock<T>(abs: string, fn: () => Promise<T>): Promise<T> {
+  const prev = fileLocks.get(abs) ?? Promise.resolve();
+  let release!: () => void;
+  const gate = new Promise<void>((resolveGate) => { release = resolveGate; });
+  fileLocks.set(abs, gate);
+  return prev
+    .then(fn, fn) // the previous holder's failure must not poison this op
+    .finally(() => {
+      release();
+      if (fileLocks.get(abs) === gate) fileLocks.delete(abs);
+    });
+}
+
 /** Content signatures rejected by the pollution guard (see writeTool): an
  *  IDENTICAL re-send is the safety outlet — accepted once with a warning. */
 const pollutionReposts = new Map<string, true>();
 
 /** Shared write core: save + diff + python-syntax note (used by writeTool and
  *  the write→edit lift). */
-async function writeImpl(abs: string, p: string, content: string, cwd?: string): Promise<ToolResult> {
+function writeImpl(abs: string, p: string, content: string, cwd?: string): Promise<ToolResult> {
+  return withFileLock(abs, () => writeImplUnlocked(abs, p, content, cwd));
+}
+async function writeImplUnlocked(abs: string, p: string, content: string, cwd?: string): Promise<ToolResult> {
   const shadow = dependencyShadowError(p);
   if (shadow) throw new ToolError(shadow);
   const hook = globalHookError(p);
@@ -771,7 +794,10 @@ function findWsTransform(oldLines: string[], windowLines: string[]): ((line: str
 
 /** Shared edit core: exact find/replace with uniqueness rules + positioned
  *  diff (used by editTool and the write→edit lift). */
-async function editImpl(abs: string, p: string, oldStr: string, newStr: string, replaceAll: boolean): Promise<ToolResult> {
+function editImpl(abs: string, p: string, oldStr: string, newStr: string, replaceAll: boolean): Promise<ToolResult> {
+  return withFileLock(abs, () => editImplUnlocked(abs, p, oldStr, newStr, replaceAll));
+}
+async function editImplUnlocked(abs: string, p: string, oldStr: string, newStr: string, replaceAll: boolean): Promise<ToolResult> {
   const shadow = dependencyShadowError(p);
   if (shadow) throw new ToolError(shadow);
   const hook = globalHookError(p);

@@ -53,6 +53,12 @@ const DENY_PATTERNS: Array<[RegExp, string]> = [
     "hides its intent in an encoded PowerShell command"],
   [/\bcertutil(?:\.exe)?\b[\s\S]{0,120}[-/](?:urlcache|decode|decodehex)\b/i,
     "downloads or decodes a payload via certutil"],
+  // POSIX decode-and-execute (deep dive 2026-11-15): the encode/execute deny
+  // tier covered PowerShell/certutil only — `echo <b64> | base64 -d | sh`
+  // (and the xxd/openssl siblings) carried arbitrary code with no
+  // classification of the decoded payload.
+  [/(?:\bbase64\b|\bxxd\s+-r\b|\bopenssl\s+enc\b)[\s\S]{0,60}?\|\s*(?:sudo\s+)?(?:ba|z|da|k|fi)?sh\b/i,
+    "pipes a decoded payload straight into a shell"],
   // accounts / services / scheduled tasks (machine state)
   [/\bnet\s+(?:user|localgroup)\b[^&|;]*\/(?:add|delete)\b|\bsc\s+(?:config|delete|create)\b|\bschtasks\s+\/(?:create|delete|change)\b|\bnew-service\b|\bremove-service\b|\bset-service\b|\bwmic\s+\w+\s+call\s+/i,
     "manipulates machine accounts, services or scheduled tasks"],

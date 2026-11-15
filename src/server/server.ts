@@ -1383,15 +1383,10 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
     // ROADMAP 0.3 — HEALTH + USAGE: the UI's reconnect logic and the settings
     // panel probe these instead of dying silently ("Connecting…" forever).
     if (p === "/api/health" && req.method === "GET") {
-      return json(res, 200, {
-        ok: true,
-        busy,
-        mode: agentMode,
-        uptimeSec: Math.floor(process.uptime()),
-        model: cfg.model,
-        baseURL: cfg.baseURL,
-        usage: getUsage(),
-      });
+      // HEALTH PAYLOAD FIX (deep dive 2026-11-15): this is the ONE tokenless
+      // endpoint — it must stay data-free as documented. model/baseURL/usage
+      // live behind the token on /api/state and /api/usage.
+      return json(res, 200, { ok: true });
     }
     if (p === "/api/usage" && req.method === "GET") {
       return json(res, 200, { usage: getUsage() });

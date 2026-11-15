@@ -32,6 +32,25 @@ let refs = new Map<number, DomRef>();
 let refsTargetId: string | null = null;
 let lastOpts: BrowserToolOpts | null = null;
 
+/* ── BROWSER SESSION LOCK (deep dive 2026-11-15) ─────────────────────────
+ *  The agent's browser_* tools run serially (one agent loop), but the SIDE
+ *  PANEL entry points below are driven by HTTP handlers that interleave with
+ *  the agent: a panel navigate/newtab/screencast-attach could swap
+ *  currentTargetId or replace the refs map UNDER a held sessionId, landing
+ *  events in the wrong tab or clicking a shifted ref. A single async queue
+ *  serializes every panel operation against the agent's in-flight tool call.
+ *  The lock never nests (panel functions never call each other) and holds
+ *  nothing while awaiting the browser itself. */
+let browserOpChain: Promise<unknown> = Promise.resolve();
+function withBrowserLock<T>(fn: () => Promise<T>): Promise<T> {
+  const tail = browserOpChain.then(fn, fn);
+  browserOpChain = tail.then(
+    () => undefined,
+    () => undefined,
+  );
+  return tail;
+}
+
 /** F12: the stealth profile holds the COOKIES of the managed browser — it
  *  lives in the per-install data dir, NEVER inside the workspace where any
  *  workspace-reading process, backup or exfil path would capture it. A
@@ -369,7 +388,10 @@ export function shutdownBrowser(): void {
  *  page session exists. Called by POST /api/browser/open when the user
  *  opens the Browser tab: the panel should come alive IMMEDIATELY instead
  *  of waiting for the agent's first browsing tool call. */
-export async function ensureBrowserRunning(): Promise<{ url: string; title: string }> {
+export function ensureBrowserRunning(): Promise<{ url: string; title: string }> {
+  return withBrowserLock(ensureBrowserRunningUnlocked);
+}
+async function ensureBrowserRunningUnlocked(): Promise<{ url: string; title: string }> {
   if (!lastOpts) throw new ToolError("browser plugin not loaded yet");
   const { b, sessionId } = await ensureSession(lastOpts);
   return b.pageInfo(sessionId);
@@ -378,7 +400,10 @@ export async function ensureBrowserRunning(): Promise<{ url: string; title: stri
 /** SIDE PANEL — INTERACTIVE input: the user's clicks/typing in the embedded
  *  Browser tab are forwarded here as REAL page events (the panel is a true
  *  browser, not a screenshot). */
-export async function browserPanelInput(action: string, args: Record<string, unknown>): Promise<string> {
+export function browserPanelInput(action: string, args: Record<string, unknown>): Promise<string> {
+  return withBrowserLock(() => browserPanelInputUnlocked(action, args));
+}
+async function browserPanelInputUnlocked(action: string, args: Record<string, unknown>): Promise<string> {
   if (!browser || !browser.alive || !lastOpts) throw new ToolError("browser is not running");
   const { b, sessionId } = await ensureSession(lastOpts);
   switch (action) {
@@ -461,7 +486,10 @@ export async function browserPanelInput(action: string, args: Record<string, unk
 }
 
 /** SIDE PANEL — URL bar navigation. */
-export async function browserPanelNavigate(url: string): Promise<{ url: string; title: string }> {
+export function browserPanelNavigate(url: string): Promise<{ url: string; title: string }> {
+  return withBrowserLock(() => browserPanelNavigateUnlocked(url));
+}
+async function browserPanelNavigateUnlocked(url: string): Promise<{ url: string; title: string }> {
   if (!browser || !browser.alive || !lastOpts) throw new ToolError("browser is not running");
   const { b, sessionId } = await ensureSession(lastOpts);
   return b.navigate(sessionId, url);
@@ -471,7 +499,13 @@ export async function browserPanelNavigate(url: string): Promise<{ url: string; 
  *  the JPEG screencast. Throws honestly when the browser is not running
  *  (the panel shows a hint; opening the panel never spawns a browser).
  *  Returns the stop function. */
-export async function attachPanelStream(
+export function attachPanelStream(
+  onFrame: (base64Jpeg: string) => void,
+  onMeta: (info: { url: string; title: string }) => void,
+): Promise<() => void> {
+  return withBrowserLock(() => attachPanelStreamUnlocked(onFrame, onMeta));
+}
+async function attachPanelStreamUnlocked(
   onFrame: (base64Jpeg: string) => void,
   onMeta: (info: { url: string; title: string }) => void,
 ): Promise<() => void> {

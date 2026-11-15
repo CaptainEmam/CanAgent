@@ -1160,6 +1160,9 @@ async function runChat(message, attachments) {
     S.pendingApprovalId = null;
     setBusy(false); // never leave the composer locked, whatever happens
     tlKillStaleCursors(); // a dead turn must not keep a blinking cursor
+    // TIMER LEAK FIX: a stream that broke mid-thinking never hit stopThinking —
+    // freeze the live 🧠 card honestly instead of leaving the timer running.
+    if (thinkTimer) stopThinking();
     // EVIDENCE CARD RESILIENCE (deep dive 2026-11-15): the card rendered only
     // on the done event — a stream that broke mid-run (network drop, malformed
     // done payload, stop) silently discarded the whole turn's evidence. If
@@ -1948,13 +1951,23 @@ function activateXtermSession(id) {
     entry = xtermMake(id);
     xtermSessions.set(id, entry);
     entry.term.open(host);
-    // REFIT when the panel/pane resizes (resizer drag, expand toggle)
-    entry.ro = new ResizeObserver(() => resizeTermSession(id, entry));
-    entry.ro.observe(host);
   } else {
     host.innerHTML = "";
     host.appendChild(entry.term.element);
     entry.term.refresh(0, entry.term.rows - 1);
+  }
+  // STALE-OBSERVER FIX (deep dive 2026-11-15): every session's observer used
+  // to watch the SAME #term-xterm host forever — one panel resize fired a
+  // resize/POST for EVERY live session. Only the ACTIVE session observes;
+  // switching disconnects the rest (killed sessions drop theirs in
+  // killTermSession).
+  for (const [sid, e] of xtermSessions) {
+    if (sid !== id && e.ro) { e.ro.disconnect(); e.ro = null; }
+  }
+  if (!entry.ro) {
+    // REFIT when the panel/pane resizes (resizer drag, expand toggle)
+    entry.ro = new ResizeObserver(() => resizeTermSession(id, entry));
+    entry.ro.observe(host);
   }
   // live stream — resume from the last chunk this terminal already rendered
   const es = new EventSource("/api/term/stream?id=" + encodeURIComponent(id) + "&from=" + entry.lastSeq);
@@ -2437,6 +2450,10 @@ function armThinkInterval() {
   if (thinkTimer) clearInterval(thinkTimer);
   const el = thinkEl;
   thinkTimer = setInterval(() => {
+    // TIMER LEAK FIX (deep dive 2026-11-15): a stream that died mid-thinking
+    // never reached the turn-end paths that stop this timer — self-clear when
+    // the card is detached (closed on the same 500ms tick, zero cost).
+    if (el && !el.isConnected) { clearInterval(thinkTimer); thinkTimer = null; return; }
     const timeEl = el?.querySelector(".think-time");
     // IN-PLACE mutation only — the number changes inside the same element
     if (timeEl) timeEl.textContent = (thinkTotal + Math.round((Date.now() - thinkStart) / 1000)) + "s";
@@ -3312,6 +3329,19 @@ function handleEvent(ev) {
       prunePendingDock();
       void refreshFiles(); // authoritative reconcile when the turn settles
       void refreshSessions(); // the auto-save just finalized — list & highlight now
+      break;
+    }
+    case "error": {
+      // IN-BAND ERROR (deep dive 2026-11-15): the switch had no error case —
+      // an error event was silently swallowed until stream end. Surface it
+      // (addActivity renders via textContent — no escaping needed here).
+      addActivity("err", "⚠ " + String(ev.error || ev.message || "stream error"));
+      break;
+    }
+    default: {
+      // unknown future event type — log for debugging instead of vanishing
+      // (never toast: a chatty server must not spam the user)
+      console.debug("[canagent] unhandled SSE event type: " + ev?.type);
       break;
     }
   }
@@ -4869,7 +4899,11 @@ function openModelPicker(anchor, onPick, opts = {}) {
   const picker = $("model-picker");
   if (!picker || !anchor) return;
   if (!picker.classList.contains("hidden") && picker._anchor === anchor) {
-    picker.classList.add("hidden");
+    // LISTENER-LEAK FIX (deep dive 2026-11-15): the old early-return left the
+    // previous open's document capture listeners attached (one mousedown+keydown
+    // pair leaked per open/close cycle). Route the toggle through the closer.
+    if (typeof picker._close === "function") picker._close();
+    else picker.classList.add("hidden");
     return;
   }
   const closeOnPick = !!opts.closeOnPick;
@@ -5077,9 +5111,11 @@ function openModelPicker(anchor, onPick, opts = {}) {
   filter.focus();
   const close = () => {
     picker.classList.add("hidden");
+    picker._close = null;
     document.removeEventListener("mousedown", onDoc, true);
     document.removeEventListener("keydown", onKey, true);
   };
+  picker._close = close; // the anchor-toggle path closes through this — no listener leak
   const onDoc = (e) => {
     if (picker.contains(e.target) || anchor.contains(e.target)) return;
     close();

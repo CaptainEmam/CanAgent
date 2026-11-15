@@ -153,8 +153,8 @@ async function drain(events) { // consume a stream fully without parsing semanti
 
     /* ── simple GET routes ── */
     const health = await (await fetch(base + "/api/health", { headers: auth })).json();
-    assert(health.ok === true && health.model === "mock-model-1" && typeof health.busy === "boolean",
-      "health: ok + model from env override + busy flag");
+    assert(health.ok === true && health.model === undefined && health.baseURL === undefined && health.busy === undefined,
+      "health: data-free liveness only (no model/baseURL/busy leak on the tokenless endpoint)");
     const state = await (await fetch(base + "/api/state", { headers: auth })).json();
     assert(typeof state.cwd === "string" && typeof state.config === "object" && typeof state.busy === "boolean",
       "state: cwd + redacted config + busy flag (the settings-render contract)");
@@ -201,10 +201,11 @@ async function drain(events) { // consume a stream fully without parsing semanti
     // drain any tail bytes so the socket closes cleanly
     await new Promise((r) => setTimeout(r, 200));
 
-    /* wait for idle before touching session state (busy guards demand it) */
+    /* wait for idle before touching session state (busy guards demand it) —
+     * /api/health is now data-free liveness; busy lives on the tokened /api/state */
     for (let i = 0; i < 30; i++) {
-      const h = await (await fetch(base + "/api/health", { headers: auth })).json();
-      if (!h.busy) break;
+      const s = await (await fetch(base + "/api/state", { headers: auth })).json();
+      if (!s.busy) break;
       await new Promise((r) => setTimeout(r, 300));
     }
 
