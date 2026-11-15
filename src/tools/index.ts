@@ -1262,8 +1262,29 @@ function matchAnchorSymbols(symbols: AstSymbol[], anchor: string): AstSymbol[] {
 /** Anchor-scoped edit: the oldString must live INSIDE the named symbol's
  *  body — a match elsewhere in the file cannot be touched. After the splice
  *  a tree-sitter parse bounces syntax-breaking replacements (only when the
- *  ORIGINAL file parsed clean — never punishing pre-existing breakage). */
-async function semanticEditImpl(
+ *  ORIGINAL file parsed clean — never punishing pre-existing breakage).
+ *
+ *  FILE-MUTEX FIX (final audit P2): index → read → splice → write is a
+ *  read-modify-write sequence that ran OUTSIDE the per-path mutex (only the
+ *  final writeImpl took it) — with workflow subagents running concurrently,
+ *  a write interleaved between the read and the full-file overwrite was
+ *  silently clobbered, and an interleaved change misaligned the anchor's
+ *  line ranges so the edit could land at the wrong offset. The SAME per-path
+ *  mutex now covers the whole body; the final write uses the UNLOCKED core
+ *  (writeImpl would self-deadlock on the gate we already hold). */
+function semanticEditImpl(
+  abs: string,
+  p: string,
+  anchor: string,
+  oldStr: string,
+  newStr: string,
+  replaceAll: boolean,
+  ctx: ToolContext,
+): Promise<ToolResult> {
+  return withFileLock(abs, () => semanticEditUnlocked(abs, p, anchor, oldStr, newStr, replaceAll, ctx));
+}
+
+async function semanticEditUnlocked(
   abs: string,
   p: string,
   anchor: string,
@@ -1336,7 +1357,7 @@ async function semanticEditImpl(
         "Nothing was written — fix newString (unbalanced brackets/quotes are the usual cause) and retry.",
     );
   }
-  const res = await writeImpl(abs, p, newContent, ctx.cwd);
+  const res = await writeImplUnlocked(abs, p, newContent, ctx.cwd);
   return {
     output: `${res.output}\n[semantic edit: anchor "${anchor}" → ${sym.name} (lines ${sym.startLine}-${sym.endLine}) — ${hits} replacement(s), syntax clean]`,
   };

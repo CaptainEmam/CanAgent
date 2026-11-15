@@ -176,8 +176,9 @@ export interface Config {
   /** GOAL ANCHOR V2 (معالجة انجراف الهدف — bench 0, 2026-11-14): rotate the
    *  pinned objective to the LATEST user message per turn + a COMPLETED
    *  TASKS line + a corrected Tier2 ledger objective. Single-task sessions
-   *  are byte-identical (latest == first). OFF by default — measured opt-in
-   *  (compressed-session bench: false-completed 2/3 → target 0/3). */
+   *  are byte-identical (latest == first). ON by default since the final
+   *  audit (2026-11-15) — the legacy anchor IS the documented drift bug, and
+   *  the rotated state now persists in the session sidecar. */
   goalAnchorV2?: boolean;
   /** OBJECTIVE GUARD (معالجة انجراف الهدف — phase 2, 2026-11-14): عند اكتمال
    *  turn تُقارَن أسماء الملفات/الدوال المستخرجة من رسالة المستخدم بأحداث
@@ -263,7 +264,12 @@ export const DEFAULTS: Config = {
   telemetry: false,
   // ADAPTIVE THINKING: OFF by default (measured opt-in — see interface note).
   adaptiveThinking: false,
-  goalAnchorV2: false,
+  // GOAL ANCHOR V2 (final audit P1, 2026-11-15): the rotation fix ships ON.
+  // The legacy first-message anchor is the documented drift bug (bench 0:
+  // compaction re-steered the model to task 1 → false-completed 2/3); V2
+  // (anchor = the LATEST user message + honest UNFINISHED list) is now
+  // default, and the rotated state persists in the session sidecar.
+  goalAnchorV2: true,
   objectiveGuard: false,
   semanticEdit: false,
   workspace: "",

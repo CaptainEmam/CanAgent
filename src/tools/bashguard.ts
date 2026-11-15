@@ -128,11 +128,34 @@ function isSafeCacheDeleteSegment(seg: string, cwd: string): boolean {
   });
 }
 const WRITE_VERBS =
-  /(^|[\s&|;(])(?:>|>>|\bdel\b|\berase\b|\brd\b|\brmdir\b|\bmove\b|\bcopy\b|\bxcopy\b|\brobocopy\b|\bsetx\b|\breg\s+add\b|\bmklink\b|\bicacls\b|\btakeown\b|\battrib\b|\bout-file\b|\bset-content\b|\badd-content\b|\bnew-item\b|\bremove-item\b|\bmv\b|\bcp\b|\btouch\b|\btee\b)/i;
+  /(^|[\s&|;(])(?:>|>>|\bdel\b|\berase\b|\brd\b|\brmdir\b|\bmove\b|\bcopy\b|\bxcopy\b|\brobocopy\b|\bsetx\b|\breg\s+add\b|\bmklink\b|\bicacls\b|\btakeown\b|\battrib\b|\bout-file\b|\bset-content\b|\badd-content\b|\bnew-item\b|\bremove-item\b|\bcopy-item\b|\bmove-item\b|\bexpand-archive\b|\bmv\b|\bcp\b|\btouch\b|\btee\b)/i;
 /** The agent's own persistent memory — writes go through an approval. */
 const AGENTS_MEMORY = /(^|[\s\\/"'])AGENTS\.md\b/i;
 /** The agent's own state (.canagent / .sessions) — never model-mutable via bash. */
 const PROTECTED_AGENT_STATE = /(^|[\s\\/"'])\.(?:canagent|sessions)(?:[\\/"'\s]|$)/i;
+
+/** cmd.exe treats a newline as a command terminator exactly like `&`; POSIX
+ *  sh treats it like `;`. Every segment scanner below splits on operators
+ *  ONLY, so a second LINE was invisible to cdEscape, the recursive-delete
+ *  exemption and findBindPorts (final audit P1: `cd C:\Users\Public\` +
+ *  newline + `echo x > pwn.txt` ran without escalation). Normalize once. */
+function normalizeNewlines(cmd: string): string {
+  return cmd.replace(/\r?\n/g, "& ");
+}
+
+/** set-variable indirection (final audit P1): `set out=C:\Users\Public &
+ *  echo x > %out%\pwn.txt` gives the outside-write scanner NO absolute token
+ *  (%out% is not expanded by the classifier) — the write lands outside the
+ *  workspace with verdict "allow". A `set NAME=` assignment whose variable is
+ *  then REFERENCED in the same command can resolve to anything at runtime →
+ *  escalate to "ask". Returns the variable name, or null. */
+export function setVarIndirection(cmd: string): string | null {
+  for (const m of cmd.matchAll(/(?:^|[\s&|;(])set\s+([a-z0-9_]+)\s*=/gi)) {
+    const idx = (m.index ?? 0) + m[0].length;
+    if (new RegExp(`%${m[1]}%`, "i").test(cmd.slice(idx))) return m[1];
+  }
+  return null;
+}
 
 /* Path scanner: Windows drive paths, UNC paths, env-var rooted paths (%VAR%\...), POSIX absolute roots, and parent-traversal paths (..\ or ../). */
 const ENV_ROOT_RE = /^%(?:userprofile|appdata|localappdata|homepath|homedrive|systemroot|windir|programfiles(?:\(x86\))?|programdata)%[\\/]/i;
@@ -177,7 +200,7 @@ const TEMP_SCRIPT_EXEC_RE =
  *  the first `cd` that leaves the workspace. Pure + unit-testable. ── */
 export function cdEscape(cmd: string, cwd: string): string | null {
   let dir = cwd;
-  for (const seg of cmd.split(/&&|\|\||\||;|&/)) {
+  for (const seg of normalizeNewlines(cmd).split(/&&|\|\||\||;|&/)) {
     const m = seg.trim().match(/^(?:cd|chdir)(?:\s+\/d)?\s+(.+)$/i);
     if (!m) continue;
     const raw = m[1].trim().replace(/^["']|["']$/g, "").trim();
@@ -243,7 +266,7 @@ const PORT_HARVEST_RES: RegExp[] = [
 export function findBindPorts(command: string): number[] {
   if (!command || !command.trim()) return [];
   const out = new Set<number>();
-  for (const seg of command.split(/&&|\|\||\||;|&/)) {
+  for (const seg of normalizeNewlines(command).split(/&&|\|\||\||;|&/)) {
     if (!LISTEN_RE.test(seg)) continue;
     let harvested = 0;
     for (const re of PORT_HARVEST_RES) {
@@ -273,6 +296,7 @@ export function classifyBashCommand(
   opts?: { protectedPorts?: number[] },
 ): BashVerdict {
   if (!command || !command.trim()) return { verdict: "allow", reason: "" };
+  command = normalizeNewlines(command); // newline = command separator (see normalizeNewlines)
 
   // protect canagent.config.json (holds API keys & security permissions) from shell reads/writes
   if (PROTECTED_CONFIG_FILE.test(command)) {
@@ -349,7 +373,7 @@ export function classifyBashCommand(
 
   // recursive delete, per deleting segment (fixes the flag-order bypass AND
   // the substring cache-exemption hole in one move)
-  for (const seg of command.split(/&&|\|\||\||;|&/)) {
+  for (const seg of normalizeNewlines(command).split(/&&|\|\||\||;|&/)) {
     if (!RECURSIVE_DELETE.test(seg)) continue;
     const outside = outsidePaths(seg, cwd);
     if (outside.length) {
@@ -383,6 +407,15 @@ export function classifyBashCommand(
       return {
         verdict: "ask",
         reason: `writes to a path outside the workspace (${outside[0]}) — approve only if you recognize it`,
+      };
+    }
+    // set-variable indirection: %VAR% is not expanded by this classifier, so
+    // the outside-write scan above can see nothing (final audit P1).
+    const viaVar = setVarIndirection(command);
+    if (viaVar) {
+      return {
+        verdict: "ask",
+        reason: `writes through a cmd.exe \`set ${viaVar}=\` variable the classifier cannot expand — approve only if you recognize it`,
       };
     }
   }
@@ -443,13 +476,102 @@ export function classifyPythonCode(code: string, cwd: string): BashVerdict {
   }
 
   // subprocess / os.system escape hatch: whatever the payload shells out to
-  // runs through the SAME three-tier shell classifier
-  for (const m of code.matchAll(/(?:os\.system|os\.popen|subprocess\.\w+)\s*\(\s*(['"])([\s\S]*?)\1/g)) {
-    if (m[2]) {
-      const inner = classifyBashCommand(m[2], cwd);
+  // runs through the SAME three-tier shell classifier. Final audit P1: the
+  // old regex matched a quoted-literal first argument ONLY — subprocess.run(
+  // ["rm", "-rf", "src"]) (list form) and subprocess.run(cmd) (variable /
+  // f-string) shelled out with NO classification at all. Now: literal →
+  // classified; argv list → every literal element classified (a single
+  // non-literal element escalates); anything else dynamic → "ask".
+  for (const m of code.matchAll(/(?:os\.system|os\.popen|subprocess\.\w+)\s*\(/g)) {
+    const firstArg = pyFirstArg(code.slice((m.index ?? 0) + m[0].length));
+    if (!firstArg) continue; // unparseable call site — the other tiers still apply
+    if (firstArg.kind === "literal") {
+      const inner = classifyBashCommand(firstArg.text, cwd);
       if (inner.verdict !== "allow") return inner;
+    } else if (firstArg.kind === "list" && !firstArg.nonLiteral) {
+      const inner = classifyBashCommand(firstArg.text, cwd);
+      if (inner.verdict !== "allow") return inner;
+    } else {
+      return {
+        verdict: "ask",
+        reason: "the python payload shells out through a dynamically built command (variable, f-string, or a non-literal argv element) the classifier cannot inspect — approve only if you recognize it",
+      };
     }
   }
 
   return { verdict: "allow", reason: "" };
+}
+
+type PyFirstArg =
+  | { kind: "literal"; text: string }
+  | { kind: "list"; text: string; nonLiteral: boolean }
+  | { kind: "dynamic" };
+
+/** Inspect the first argument of a Python call site (`rest` begins right
+ *  after the opening paren). Regex-grade — not a parser — but errs toward
+ *  "dynamic" (→ ask) whenever the argument is not a plain literal or an
+ *  argv list of plain literals. Pure + unit-testable. */
+function pyFirstArg(rest: string): PyFirstArg | null {
+  let i = 0;
+  while (i < rest.length && /\s/.test(rest[i])) i++;
+  // raw/bytes prefixes before a quote stay literal; an f-prefix interpolates
+  // (dynamic); anything else non-quote is a dynamic expression outright.
+  const prefix = /^(?:[a-zA-Z]{1,2})(?=['"])/.exec(rest.slice(i));
+  if (prefix) {
+    if (/f/i.test(prefix[0])) return { kind: "dynamic" };
+    i += prefix[0].length;
+  }
+  const c = rest[i];
+  if (!c) return null;
+  if (c === '"' || c === "'") {
+    const quote = c;
+    let text = "";
+    i++;
+    while (i < rest.length) {
+      const ch = rest[i];
+      if (ch === "\\" && i + 1 < rest.length) { text += ch + rest[i + 1]; i += 2; continue; }
+      if (ch === quote) { i++; break; }
+      text += ch; i++;
+    }
+    // anything but an argument separator right after the literal —
+    // concatenation, .format(), % — makes the shell text dynamic.
+    if (!/^\s*[,)]/.test(rest.slice(i))) return { kind: "dynamic" };
+    return { kind: "literal", text };
+  }
+  if (c === "[") {
+    let depth = 0, end = -1;
+    for (let j = i; j < rest.length; j++) {
+      const ch = rest[j];
+      if (ch === "[") depth++;
+      else if (ch === "]") { depth--; if (depth === 0) { end = j; break; } }
+    }
+    if (end === -1) return { kind: "dynamic" };
+    const body = rest.slice(i + 1, end);
+    let nonLiteral = false;
+    const parts: string[] = [];
+    let k = 0;
+    while (k < body.length) {
+      const ch = body[k];
+      if (ch === '"' || ch === "'") {
+        const q = ch; k++;
+        let lit = "";
+        while (k < body.length) {
+          const c2 = body[k];
+          if (c2 === "\\" && k + 1 < body.length) { lit += c2 + body[k + 1]; k += 2; continue; }
+          if (c2 === q) { k++; break; }
+          lit += c2; k++;
+        }
+        parts.push(lit);
+        continue;
+      }
+      if (/[a-z]/i.test(ch) && (body[k + 1] === '"' || body[k + 1] === "'")) { k++; continue; } // r/b prefix
+      if (/\s/.test(ch) || ch === ",") { k++; continue; }
+      nonLiteral = true; // variable, nested call, comprehension, **kwarg …
+      break;
+    }
+    // re-join as the shell line it will BECOME — elements glued together
+    // ("rm-rfsrc") would defeat every verb pattern in classifyBashCommand
+    return { kind: "list", text: parts.join(" "), nonLiteral };
+  }
+  return { kind: "dynamic" };
 }

@@ -25,7 +25,7 @@ import { ensureSnapshotRepo, listSnapshots, undoLastSnapshot } from "../snapshot
 /* sessionRowsToMsgs moved to sessionStore.ts (timeline-restore fix — pure
  * module, unit-testable without booting the server). */
 import { SessionStore, sessionRowsToMsgs } from "../sessionStore";
-import { createTurnRecorder, listTurns, readTurn, safeTurnName, type TurnRecorder } from "./telemetry";
+import { createTurnRecorder, listTurns, readTurn, redactSecrets, safeTurnName, type TurnRecorder } from "./telemetry";
 // F3: the local API token gate — pure helpers, unit-tested without booting.
 import { needsToken, presentedToken, tokenMatches } from "./auth";
 // F4: OS-handoff launch safety (fs/act "open" allowlist).
@@ -119,6 +119,7 @@ async function listSessions(): Promise<Array<{ name: string; created: string; me
  *  auto-save no longer destroys the previous state. */
 async function persistSession(): Promise<string | null> {
   void persistTaskState(); // ROADMAP 1.1: sidecar rides with every save checkpoint
+  void persistGoalAnchor(); // GOAL ANCHOR (final audit P1): the rotated anchor rides too
   const msgs = agent.visibleMessages();
   if (!msgs.length) return currentSessionFile;
   try {
@@ -163,6 +164,7 @@ async function restoreLastSession(): Promise<boolean> {
         agent.loadMessages(msgs, { unverified: verdict === "unsigned" });
         currentSessionFile = f;
         await restoreTaskState(f); // ROADMAP 1.1: the plan-tool state rides with its session
+        await restoreGoalAnchor(f); // final audit P1: the rotated goal anchor rides too
         if (verdict === "unsigned") process.stdout.write(`CANAGENT_SESSION_UNSIGNED ${f} — legacy record, loaded unverified\n`);
         process.stdout.write(`CANAGENT_SESSION_RESTORED ${f} ${msgs.length}\n`);
         return true;
@@ -192,6 +194,31 @@ async function restoreTaskState(name: string): Promise<void> {
     agent.setTaskState(raw);
   } catch {
     agent.clearTaskState(); // no sidecar → no state (fresh conversation)
+  }
+}
+
+/* ── GOAL ANCHOR SIDECAR (final audit P1, 2026-11-15): the rotated anchor
+ *  state (current task + completed/unfinished lists) persisted beside its
+ *  session file (`<name>.goal`) and restored with it — a resumed multi-task
+ *  session keeps its orientation instead of re-deriving the objective from
+ *  the FIRST message (the drift bug the V2 anchor exists to fix). ── */
+function goalAnchorSidecar(name: string): string {
+  return path.join(sessionsDir(), `${name}.goal`);
+}
+async function persistGoalAnchor(): Promise<void> {
+  if (!currentSessionFile) return;
+  try {
+    await fsp.mkdir(sessionsDir(), { recursive: true });
+    await fsp.writeFile(goalAnchorSidecar(currentSessionFile), JSON.stringify(agent.getGoalAnchorState()), "utf8");
+  } catch { /* telemetry-grade persistence — never break the turn */ }
+}
+async function restoreGoalAnchor(name: string): Promise<void> {
+  try {
+    const raw = JSON.parse(await fsp.readFile(goalAnchorSidecar(name), "utf8")) as { primary?: unknown; completed?: unknown; unfinished?: unknown };
+    agent.setGoalAnchorState(raw);
+  } catch {
+    // no sidecar → the agent's loadMessages seeding (V2: latest user message)
+    // stays in charge — same hygiene as clearTaskState
   }
 }
 // restore AFTER the workspace is known (sessions dir lives inside it)
@@ -228,15 +255,32 @@ async function readBody(req: http.IncomingMessage): Promise<Record<string, unkno
 function sendEvent(res: http.ServerResponse, ev: unknown): void {
   liveEmit = (ev) => {
     if (res.writableEnded) return;
-    res.write(`data: ${JSON.stringify(ev)}\n\n`);
+    res.write(`data: ${JSON.stringify(redactWire(ev))}\n\n`);
   };
-  res.write(`data: ${JSON.stringify(ev)}\n\n`);
+  res.write(`data: ${JSON.stringify(redactWire(ev))}\n\n`);
 }
 
 function sseEmit(res: http.ServerResponse): (ev: unknown) => void {
   return (ev) => {
-    if (!res.writableEnded) res.write(`data: ${JSON.stringify(ev)}\n\n`);
+    if (!res.writableEnded) res.write(`data: ${JSON.stringify(redactWire(ev))}\n\n`);
   };
+}
+
+/* WIRE REDACTION (final audit P2, 2026-11-15): the telemetry copy of every
+ * event passed redactSecrets — the SSE copy did not, so `cat .env` output
+ * rode the stream verbatim inside tool-done meta.outputPreview (up to 600
+ * chars of raw tool output) and tool-start carried full args. The SAME
+ * string-shaped-secret redaction now runs at the wire boundary, on every
+ * field at every depth. The UI only ever renders these values as text. */
+function redactWire(ev: unknown): unknown {
+  if (typeof ev === "string") return redactSecrets(ev);
+  if (Array.isArray(ev)) return ev.map(redactWire);
+  if (ev && typeof ev === "object") {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(ev as Record<string, unknown>)) out[k] = redactWire(v);
+    return out;
+  }
+  return ev;
 }
 
 /* ─── config patching ──────────────────────────────────────────── */
@@ -1252,7 +1296,12 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
       // transcript for the sessions list) but nothing buffers against a dead
       // socket and no event is emitted into the void.
       let clientGone = false;
-      req.on("close", () => {
+      // DISCONNECT SIGNAL FIX (final audit P1, live Node experiment): on a
+      // client abort mid-SSE the REQUEST emits no 'close' — only the RESPONSE
+      // does (req 'close' fired only after normal completion, so clientGone
+      // stayed false and events kept writing into the destroyed socket).
+      // Listen on res; writableEnded still distinguishes a normal end.
+      res.on("close", () => {
         if (res.writableEnded) return; // normal completion — not a force-close
         clientGone = true;
       });
@@ -1488,6 +1537,7 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
       agent.loadMessages(msgs, { unverified: loaded.verdict === "unsigned" });
       currentSessionFile = name; // continuing this conversation keeps auto-saving into the same file
       await restoreTaskState(name); // ROADMAP 1.1: the plan-tool state rides with its session
+      await restoreGoalAnchor(name); // final audit P1: the rotated goal anchor rides too
       return json(res, 200, { ok: true, messages: agent.visibleMessages(), unverified: loaded.verdict === "unsigned" });
     }
 
@@ -1502,6 +1552,11 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
         return json(res, 409, { ok: false, error: "agent busy — this session is being auto-saved by the running turn" });
       const ok = await sessionStore.delete(name);
       if (!ok) return json(res, 404, { ok: false, error: "session not found" });
+      // sidecars ride the session file — a trashed session must not leave its
+      // task/goal state behind to hijack a future session of the same name
+      for (const ext of [".task", ".goal"]) {
+        try { await fsp.rm(path.join(sessionsDir(), `${name}${ext}`), { force: true }); } catch { /* best effort */ }
+      }
       if (currentSessionFile === name) currentSessionFile = null; // next turn starts a new conversation file
       return json(res, 200, { ok: true, trashed: name, sessions: await listSessions() });
     }

@@ -73,6 +73,23 @@ export function redactSecrets(s: string): string {
 const BULK_FIELDS = new Set(["content", "oldString", "newString"]);
 const BULK_FIELD_MAX = 400;
 
+/** NESTED REDACTION (final audit P2, 2026-11-15): any value reaching the
+ *  durable log — strings redacted in place; objects/arrays redacted via
+ *  their stringified form (the `cat .env` output inside tool-done
+ *  meta.outputPreview used to pass through untouched). */
+export function redactValue(v: unknown): unknown {
+  if (typeof v === "string") return redactSecrets(v);
+  if (Array.isArray(v)) return v.map(redactValue);
+  if (v && typeof v === "object") {
+    try {
+      return JSON.parse(redactSecrets(JSON.stringify(v) ?? ""));
+    } catch {
+      return v;
+    }
+  }
+  return v;
+}
+
 export function sanitizeEvent(ev: Record<string, unknown>): Record<string, unknown> {
   if (ev.type !== "tool-start" || ev.args === undefined) return ev;
   if (ev.args && typeof ev.args === "object" && !Array.isArray(ev.args)) {
@@ -136,11 +153,15 @@ export function createTurnRecorder(cwd: string, task: string, now: Date = new Da
   // FULL-FIELD REDACTION (deep dive 2026-11-15): sanitizeEvent covered only
   // tool-start args — task text, warn/tool-error messages and assistant text
   // landed UNREDACTED. Every top-level string value passes redactSecrets
-  // now; nested payloads were already redacted per-field by sanitizeEvent.
+  // now. NESTED REDACTION (final audit P2, 2026-11-15): sanitizeEvent handles
+  // ONLY tool-start — a tool-done event's nested meta.outputPreview (the raw
+  // bash output tail, exactly where `cat .env` output lands) passed through
+  // `write` untouched, because only top-level strings were redacted. Nested
+  // objects are redacted via their stringified form, same as sanitizeEvent.
   const write = (obj: Record<string, unknown>) => {
     const clean: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(obj)) {
-      clean[k] = typeof v === "string" ? redactSecrets(v) : v;
+      clean[k] = redactValue(v);
     }
     fs.appendFileSync(path.join(dir, file), JSON.stringify(clean) + "\n", "utf8");
   };

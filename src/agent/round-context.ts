@@ -46,6 +46,22 @@ export function sanitizeToolPairs(msgs: ChatMessage[]): ChatMessage[] {
   return out;
 }
 
+/** SESSION-FILES RENDER CAP (final audit P2): the sessionFiles Map is
+ *  uncapped and was rendered IN FULL into every round's anchor and the
+ *  post-compaction note — a 500-file session inflated each prompt. Every
+ *  other ledger is capped (goal anchor ≤8, objective ledger ≤20, snapledger
+ *  ≤200); keep the NEWEST entries here (Map iteration = insertion order). */
+export const SESSION_FILES_RENDER_CAP = 12;
+export function renderSessionFiles(sessionFiles: Map<string, "created" | "edited">): string {
+  const entries = [...sessionFiles.entries()];
+  const kept = entries.slice(-SESSION_FILES_RENDER_CAP);
+  const hidden = entries.length - kept.length;
+  return (
+    kept.map(([f, st]) => `${f} (${st})`).join(", ") +
+    (hidden > 0 ? ` … (+${hidden} older session files — use walk/list for the full set)` : "")
+  );
+}
+
 export interface TaskStateLike {
   objective: string;
   files: string;
@@ -100,7 +116,7 @@ export async function buildRoundBase(opts: RoundBaseOpts): Promise<ChatMessage[]
       role: "user",
       content:
         "[SESSION FILES ON DISK — already created/edited in this session; do NOT recreate them from scratch]\n" +
-        [...sessionFiles.entries()].map(([f, st]) => `${f} (${st})`).join(", "),
+        renderSessionFiles(sessionFiles),
     });
   }
   // PLAN COMPLIANCE (live 31/10: gpt-oss charged into fixes and ignored

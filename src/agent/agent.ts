@@ -23,7 +23,7 @@ import { createSubagent } from "./subagent";
 import { workflowEngine } from "../workflow/engine";
 import type { WorkflowPermissionGate } from "../types";
 import { createRescuer, rescueEnabled, type RescuePayload, type Rescuer } from "./rescue";
-import { buildRoundBase, compressToolMsg, sanitizeToolPairs, estimateRoundTokens } from "./round-context";
+import { buildRoundBase, compressToolMsg, sanitizeToolPairs, estimateRoundTokens, renderSessionFiles } from "./round-context";
 import { RoundGuards } from "./round-guards";
 import { RoundScanner, batchHeldNote, type DeferredResult } from "./round-executor";
 import { reconcileRoundOutcome, reconcileVerificationSuccess, type VerificationState } from "./verification-ledger";
@@ -1047,7 +1047,7 @@ export class Agent {
     if (!s || (!s.objective && !s.nextStep)) return "";
     const sessionFilesList =
       this.sessionFiles.size > 0
-        ? `\nSESSION FILES ON DISK (do not recreate from scratch): ${[...this.sessionFiles.entries()].map(([f, st]) => `${f} (${st})`).join(", ")}`
+        ? `\nSESSION FILES ON DISK (do not recreate from scratch): ${renderSessionFiles(this.sessionFiles)}`
         : "";
     const primaryNote = this.goalAnchorV2
       ? this.primaryObjective
@@ -1070,6 +1070,24 @@ export class Agent {
 
   getTaskState() {
     return this.taskState;
+  }
+
+  /** GOAL ANCHOR PERSISTENCE (final audit P1): the rotated anchor state
+   *  (primary/completed/unfinished) lived only in RAM — a resumed session
+   *  lost its orientation and re-derived the objective from the FIRST user
+   *  message. The server sidecar persists it beside the session file. */
+  getGoalAnchorState(): GoalAnchorState {
+    return this.goalAnchorState;
+  }
+  setGoalAnchorState(s: { primary?: unknown; completed?: unknown; unfinished?: unknown }): void {
+    const strList = (v: unknown): string[] =>
+      Array.isArray(v) ? v.filter((t): t is string => typeof t === "string").slice(-8) : [];
+    this.goalAnchorState = {
+      primary: typeof s.primary === "string" && s.primary.trim() ? s.primary : null,
+      completed: strList(s.completed),
+      unfinished: strList(s.unfinished),
+    };
+    if (this.goalAnchorState.primary) this.primaryObjective = this.goalAnchorState.primary;
   }
 
   /* ── R4 (session RCA 10/11): auto-mark verified files as done ──────
@@ -1637,8 +1655,18 @@ export class Agent {
     const firstUser = nonSys.find(
       (m) => m.role === "user" && !m.content.startsWith("<mresult") && !m.content.startsWith("["),
     );
-    if (firstUser && firstUser.content.trim().length > 20) {
-      this.primaryObjective = firstUser.content.trim().replace(/\s+/g, " ").slice(0, 240);
+    // GOAL ANCHOR V2 RESUME FIX (final audit P1): the objective was seeded
+    // from the FIRST user message — under V2 the current task is the LATEST
+    // one, so a resumed multi-task session was steered back to task 1 after a
+    // crash+resume. Seed from the last qualifying user message under the flag;
+    // the legacy anchor keeps its first-message source.
+    const objectiveSource = this.goalAnchorV2
+      ? [...nonSys].reverse().find(
+          (m) => m.role === "user" && !m.content.startsWith("<mresult") && !m.content.startsWith("["),
+        )
+      : firstUser;
+    if (objectiveSource && objectiveSource.content.trim().length > 20) {
+      this.primaryObjective = objectiveSource.content.trim().replace(/\s+/g, " ").slice(0, 240);
     }
     for (const m of nonSys) {
       const re = /\b(Created|Overwrote|Edited)\s+([^\s(\n\r]+)\s+\(/g;
@@ -1971,6 +1999,18 @@ export class Agent {
       } catch (err) {
         if (signal?.aborted) {
           this.history = this.history.slice(0, -1); // drop interrupted user turn
+          // ABORT FLUSH (final deep dive 2026-11-15): the RoundScanner executes
+          // <mtool> blocks DURING streaming — if the provider call then throws
+          // on abort, those tools already mutated the disk but the round's
+          // transcript never landed in history. Settle in-flight execs first
+          // (drain may append more results), then record the partial round:
+          // a restored session must not show mutations with no tool transcript.
+          try { await scan.drain(); } catch { /* aborted mid-drain */ }
+          const partial = scan.acc.trim();
+          if (partial) {
+            this.history.push({ role: "assistant", content: partial });
+          }
+          for (const r of collect) this.pushToolResult(r.name, r.output, r.test, r.native);
           this.turnOutcome = "unverified"; // abort is NOT a completion (see abort-outcome fix at loop top)
           this.ui.warn("stopped");
           return;
@@ -2572,11 +2612,21 @@ export class Agent {
             this.ui.warn(
               `⚠ 6 consecutive failed edit rounds on ${verdict.redirectFile} — directed to read and preserve architecture`,
             );
-            continue;
+            // DEEP DIVE (final audit P2): the bare `continue` skipped the ENTIRE
+            // post-round bookkeeping (cmdLoop.observe / hangGuard.observe /
+            // reconcileVerificationSuccess) — a hung bash in a churn-redirect
+            // round never advanced its streak (same class as the P1-10 fix on
+            // the duplicate-round continue). When tools executed, fall through
+            // to the bookkeeping block below (it ends in its own `continue`);
+            // with no executed tools there is nothing to observe — continue now.
+            // The non-supervisor HARD STOP below must stay unreachable from
+            // this branch — falling into it branded every redirect "stopped".
+            if (!toolsExecuted) continue;
+          } else {
+            this.ui.warn("⚠ 6 consecutive failed rounds on the same file — stopped. Run a manual diagnostic or clarify the task.");
+            this.lockCollapsed();
+            return;
           }
-          this.ui.warn("⚠ 6 consecutive failed rounds on the same file — stopped. Run a manual diagnostic or clarify the task.");
-          this.lockCollapsed();
-          return;
         }
       }
 
@@ -3106,6 +3156,16 @@ export class Agent {
     // R7: the effective budget includes adaptive extensions (owned by
     // RoundGuards since 1c) — report the REAL number, never the bare base.
     this.ui.warn(`Reached max tool iterations (${guards.budget(this.cfg.maxIterations)}). Write "continue" to keep going.`);
+    } catch (err) {
+    // FATAL-OUTCOME FIX (final deep dive 2026-11-15): run() had try/finally
+    // but NO catch — an error escaping the loop (provider rethrow, buildRoundBase,
+    // a throwing tool executor) left the initializer's "completed" in place, so
+    // runTeardown branded a dead turn completed and rotateGoalAnchor promoted an
+    // unfinished task into COMPLETED. "fatal" is the honest label for any throw.
+    this.turnOutcome = "fatal";
+    const msg = err instanceof Error ? err.message : String(err);
+    try { this.ui.warn("turn failed: " + msg.slice(0, 300)); } catch { /* ui never breaks the catch */ }
+    throw err;
     } finally {
       // ABORT-DRAIN: settle any in-flight tool execution BEFORE teardown
       // flushes the snapshot ledger (a late write must land inside it).

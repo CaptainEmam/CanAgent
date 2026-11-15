@@ -260,6 +260,26 @@ if (raw.channel) {
 
 const MAX_JOURNAL = 4096;
 const MAX_REPORTS = 2048;
+
+/** RECURSION SHIELD (final audit P1): run-lifecycle tools are invisible to
+ *  workflow subagents — both from the schema list and at execution time.
+ *  A subagent is already INSIDE a run; starting/amending/resuming another
+ *  run from within one is unbounded fork-bomb recursion (create_workflow /
+ *  amend_workflow / resume_workflow_run) or run-lifecycle blocking
+ *  (wait_workflow can park a subagent for hours on a concurrency slot). */
+export const WORKFLOW_LIFECYCLE_TOOLS = new Set([
+  "create_workflow",
+  "amend_workflow",
+  "resume_workflow_run",
+  "wait_workflow",
+  "fill_workflow_hole",
+  "answer_workflow_question",
+  "get_workflow_run",
+  "list_workflow_runs",
+  "save_workflow",
+  "list_saved_workflows",
+  "eval_workflow_snippet",
+]);
 const MAX_LOGS = 600;
 const REPORT_ITEM_CAP = 1_000_000;      // serialized bytes per item
 const WORLD_OUTPUT_CAP = 16 * 1024 * 1024;
@@ -967,6 +987,16 @@ class WorkflowEngine {
      * can carry the offending call to the same gate instead of dying
      * silently in the no-channel path. */
     const execCall = async (name: string, args: Record<string, unknown>): Promise<string> => {
+      // RECURSION SHIELD (final audit P1): the engine runs with the FULL TOOLS
+      // array, which includes the workflow lifecycle tools. A subagent that
+      // calls create_workflow/amend_workflow/resume_workflow_run spawns a NEW
+      // run whose subagents can spawn more runs — unbounded fork-bomb
+      // recursion under permissions.workflow="allow". Subagents are INSIDE a
+      // run: they never get run-lifecycle tools, in the schema list below AND
+      // here at execution time (a hallucinated call cannot slip through).
+      if (WORKFLOW_LIFECYCLE_TOOLS.has(name)) {
+        return `ERROR: "${name}" is a run-lifecycle tool and is not available to workflow subagents (a subagent is already INSIDE a workflow run). Continue your assigned stage with the regular tools.`;
+      }
       const tool = this.tools.find((t) => t.spec.name === name);
       if (!tool) return `ERROR: unknown tool "${name}"`;
       const permKey = tool.spec.needsPermission;
@@ -1002,7 +1032,9 @@ class WorkflowEngine {
         return `ERROR: ${err instanceof Error ? err.message : String(err)}`.slice(0, ASK_SUMMARY_CAP);
       }
     };
-    const schemas = this.tools.map((t) => ({
+    const schemas = this.tools
+      .filter((t) => !WORKFLOW_LIFECYCLE_TOOLS.has(t.spec.name))
+      .map((t) => ({
       type: "function",
       function: {
         name: t.spec.name,
