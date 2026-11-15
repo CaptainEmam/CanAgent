@@ -13,7 +13,10 @@ export interface LedgerEntry {
   hash: string;
   subject: string;
   files: string[];
-  verdict: "green" | "red" | null;
+  /** "fatal" (final-audit 4): the turn crashed before any verification — the
+   *  newest batch holds PARTIAL, unverified work and must never be presented
+   *  as an unjudged (null) baseline for bisection. */
+  verdict: "green" | "red" | "fatal" | null;
   ts: number;
 }
 
@@ -29,7 +32,7 @@ export function mergeEntry(existing: LedgerEntry[] | null, entry: LedgerEntry): 
 
 /** Pure: set the verdict on the NEWEST entry (the work it describes is what
  *  the verification just judged). */
-export function markLastVerdict(entries: LedgerEntry[], verdict: "green" | "red"): LedgerEntry[] {
+export function markLastVerdict(entries: LedgerEntry[], verdict: "green" | "red" | "fatal"): LedgerEntry[] {
   if (entries.length === 0) return entries;
   const out = entries.slice();
   out[out.length - 1] = { ...out[out.length - 1], verdict };
@@ -77,6 +80,6 @@ export function recordSnapshot(cwd: string, hash: string, subject: string, files
   saveLedger(cwd, mergeEntry(entries, { n, hash, subject, files, verdict: null, ts: Date.now() }));
 }
 
-export function markVerdict(cwd: string, verdict: "green" | "red"): void {
+export function markVerdict(cwd: string, verdict: "green" | "red" | "fatal"): void {
   saveLedger(cwd, markLastVerdict(loadLedger(cwd), verdict));
 }

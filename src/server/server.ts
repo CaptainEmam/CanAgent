@@ -739,7 +739,9 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
       // render settings — it does NOT need the credentials. Strip them at
       // the source so no endpoint ever hands the apiKey back out; the
       // booleans let the form show a "stored" hint instead of the value.
-      const { apiKey: _k, fallback: _f, ...publicCfg } = cfg;
+      // final-audit 4 P1: roles redacted wholesale — RoleRef.apiKey
+      // (advisor/explorer) is a credential too, and neither endpoint used it.
+      const { apiKey: _k, fallback: _f, roles: _roles, ...publicCfg } = cfg;
       return json(res, 200, {
         cwd: getCwd(),
         cwdChosen: Boolean(cwdArg || cfg.workspace),
@@ -954,7 +956,13 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
       const hb = setInterval(() => {
         if (!closed) res.write(": hb\n\n");
       }, 15_000);
-      req.on("close", () => {
+      // DISCONNECT (final-audit 4 P2): on client abort only `res` emits
+      // "close" (the Node experiment documented at the /api/chat handler) —
+      // the old `req` listener left closed=false forever, the heartbeat
+      // running, and attachPanelStream pushing JPEG frames into a destroyed
+      // socket. Mirror the /api/chat pattern. The live path never calls
+      // res.end() itself, so any close here is a disconnect.
+      res.on("close", () => {
         closed = true;
         clearInterval(hb);
         stop?.();
@@ -1143,12 +1151,26 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
     if (p === "/api/term/stream" && req.method === "GET") {
       const url = new URL(req.url ?? "/", "http://127.0.0.1");
       const id = url.searchParams.get("id") ?? "";
-      const from = Number(url.searchParams.get("from") ?? "-1");
+      // RECONNECT (final-audit 4 P2): a native EventSource auto-reconnect
+      // re-requests the SAME fixed URL with the `from` captured at open time
+      // — the whole tail was replayed and xterm re-printed every chunk.
+      // `Last-Event-ID` (sent automatically on reconnect) now wins over the
+      // stale query param; every "out" event carries an `id:` line so the
+      // browser can report it back.
+      const from = (() => {
+        const lei = req.headers["last-event-id"];
+        if (typeof lei === "string" && lei !== "") {
+          const n = Number(lei);
+          if (Number.isFinite(n)) return n;
+        }
+        return Number(url.searchParams.get("from") ?? "-1");
+      })();
       const t = terms.get(id);
       res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-cache", Connection: "keep-alive" });
       let closed = false;
-      const send = (ev: unknown) => {
-        if (!closed && !res.writableEnded) res.write(`data: ${JSON.stringify(ev)}\n\n`);
+      const send = (ev: unknown, seq?: number) => {
+        if (closed || res.writableEnded) return;
+        res.write((seq !== undefined ? `id: ${seq}\n` : "") + `data: ${JSON.stringify(ev)}\n\n`);
       };
       if (!t) {
         send({ type: "gone" });
@@ -1157,12 +1179,15 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
       }
       // replay everything after the client's last-seen seq, then go live
       for (const c of t.chunks) {
-        if (c.seq > from) send({ type: "out", seq: c.seq, text: c.text });
+        if (c.seq > from) send({ type: "out", seq: c.seq, text: c.text }, c.seq);
       }
-      const waiter = (c: { seq: number; text: string }) => send({ type: "out", seq: c.seq, text: c.text });
+      const waiter = (c: { seq: number; text: string }) => send({ type: "out", seq: c.seq, text: c.text }, c.seq);
       t.waiters.add(waiter);
       const hb = setInterval(() => { if (!closed) res.write(": hb\n\n"); }, 15_000);
-      req.on("close", () => {
+      // DISCONNECT (final-audit 4 P2): res emits "close" on client abort —
+      // the old req listener never fired, leaking the heartbeat and the
+      // terminal waiter on every mid-stream tab close.
+      res.on("close", () => {
         closed = true;
         clearInterval(hb);
         t.waiters.delete(waiter);
@@ -1176,7 +1201,9 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
       if (busy) return json(res, 409, { ok: false, error: "agent busy — stop the current run before changing settings" });
       const body = await readBody(req);
       const result = patchConfig(body);
-      const { apiKey: _k, fallback: _f, ...publicCfg } = cfg;
+      // final-audit 4 P1: roles redacted wholesale — RoleRef.apiKey
+      // (advisor/explorer) is a credential too, and neither endpoint used it.
+      const { apiKey: _k, fallback: _f, roles: _roles, ...publicCfg } = cfg;
       return json(res, 200, {
         ok: result.ok, error: result.error, config: publicCfg,
         // redaction flags AFTER the merge (2026-11-05): the settings UI reads

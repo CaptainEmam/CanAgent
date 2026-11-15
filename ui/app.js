@@ -37,15 +37,20 @@ const xtermSessions = new Map();
 "use strict";
 
 /* ─── error trap (MUST be first — show every fatal error visibly) ── */
+/* MEMORY CAP (final-audit 4 P3): one REUSED banner element — a repeating
+ * error inside a fast interval used to stack a new fixed div per event. */
+let jsErrorBanner = null;
 window.addEventListener("error", (e) => {
   try {
-    const b = document.createElement("div");
-    b.style.cssText =
-      "position:fixed;bottom:8px;inset-inline-start:8px;z-index:999;max-width:60%;" +
-      "background:#5f1f1f;color:#ffd7d7;border:1px solid #f87171;border-radius:10px;" +
-      "padding:10px 14px;font-size:12px;font-family:monospace;direction:ltr";
-    b.textContent = "JS error: " + (e.message || e.error);
-    document.body.appendChild(b);
+    if (!jsErrorBanner || !jsErrorBanner.isConnected) {
+      jsErrorBanner = document.createElement("div");
+      jsErrorBanner.style.cssText =
+        "position:fixed;bottom:8px;inset-inline-start:8px;z-index:999;max-width:60%;" +
+        "background:#5f1f1f;color:#ffd7d7;border:1px solid #f87171;border-radius:10px;" +
+        "padding:10px 14px;font-size:12px;font-family:monospace;direction:ltr";
+      document.body.appendChild(jsErrorBanner);
+    }
+    jsErrorBanner.textContent = "JS error: " + (e.message || e.error);
   } catch { /* noop */ }
   console.error(e.error || e.message);
 });
@@ -1883,17 +1888,9 @@ function treeNodeEl(node) {
   };
   return wrap;
 }
-function bindTreePane() {
-  const search = $("tree-search");
-  if (!search || search.dataset.bound) return;
-  search.dataset.bound = "1";
-  let deb = null;
-  search.addEventListener("input", () => {
-    clearTimeout(deb);
-    deb = setTimeout(() => renderTree(search.value), 220);
-  });
-  $("btn-tree-refresh").onclick = () => void refreshTree();
-}
+/* bindTreePane lives BELOW (FILE TREE CONTEXT MENU section) — the mid-file
+ * duplicate here was dead code (the later declaration shadows it) and has
+ * been removed (final-audit 4 P3). */
 
 /* ── LIVE TERMINAL (multi-path sessions) ──────────────────────────────── */
 /* REAL PTY TERMINAL (2026-11-05 user request: "a full real terminal"):
@@ -2829,6 +2826,11 @@ function handleWorkflowEvent(ev) {
       }
       addActivity(ev.errored ? "err" : "info", `▦ workflow ${ev.wfName}: ${ev.errored ? "errored" : ev.stopped ? "stopped" : "completed"}`);
       scrollBottom();
+      // MEMORY CAP (final-audit 4 P3): the run reached a terminal state — the
+      // card DOM stays visible in the chat, but the bookkeeping entry (which
+      // pinned the detached-card references and log text) used to live in the
+      // map for the whole page. Drop it; a new run with the same id re-creates.
+      wfCards.delete(ev.wfId);
       break;
     }
   }
@@ -3324,6 +3326,16 @@ function handleEvent(ev) {
         try { appendEvidenceCard(evidenceTracker.snapshot()); } catch { /* card is best-effort */ }
         evidenceTracker = null;
       }
+      // MEMORY CAP (final-audit 4 P3): chip bookkeeping is per-turn — entries
+      // past the newest 300 can no longer receive updates, prune them so a
+      // long-lived conversation does not grow the maps unboundedly.
+      for (const m of [toolChips, toolMeta]) {
+        while (m.size > 300) {
+          const oldest = m.keys().next().value;
+          if (oldest === undefined) break;
+          m.delete(oldest);
+        }
+      }
       // any leftover pending notes whose turn never came (stop/fatal): free them
       document.querySelectorAll(".pending-card").forEach((el) => el.remove());
       prunePendingDock();
@@ -3584,7 +3596,17 @@ function renderRestored(messages, sessionName) {
   if (!messages.length) { showWelcome(); return; }
   let seq = 0;
   const pending = []; // tool cards still waiting for their tool result
-  const finishChip = (id, state) => {
+  // EVIDENCE CARD RESTORE (final-audit 4 P2): the live path renders the
+  // turn-end evidence card from tool events; a reload used to lose it. The
+  // tracker is rebuilt from the SAME source the restored chips come from —
+  // stored tool calls + their stored results (write/edit paths without diff
+  // counts; verification-class bash runs with their real output tail). The
+  // outcome rides the telemetry turn row fetched below. Card appended only
+  // when the session actually used tools (a pure-chat restore shows no card).
+  const restTracker = typeof EvidenceTracker === "function" ? new EvidenceTracker() : null;
+  let restToolSeen = 0;
+  const restInfo = new Map(); // chip id → {name, args}
+  const finishChip = (id, state, content) => {
     const row = toolChips.get(id);
     if (!row) return;
     const mark = row.querySelector(".t-mark");
@@ -3603,6 +3625,20 @@ function renderRestored(messages, sessionName) {
     }
     const tgt = row.querySelector(".t-inline-target");
     if (tgt && tgt.title) tgt.textContent = short(tgt.title, 105); // shell → short like live
+    // feed the restored evidence tracker — tool events only, same law as live
+    if (restTracker && state !== "held" && state !== true) {
+      const info = restInfo.get(id);
+      restInfo.delete(id);
+      if (info && (info.name === "write" || info.name === "edit")) {
+        restTracker.feed({ type: "tool-start", id, name: info.name, args: info.args });
+        restTracker.feed({ type: "tool-done", id, meta: {} }); // diff counts not persisted — ±0 rows stay hidden
+        restToolSeen++;
+      } else if (info && info.name === "bash") {
+        restTracker.feed({ type: "tool-start", id, name: "bash", args: info.args });
+        restTracker.feed({ type: "tool-done", id, meta: { outputPreview: String(content ?? "") } });
+        restToolSeen++;
+      }
+    }
   };
   // Honest result classification (live 29/10: 21 batching-law-held calls and
   // one interrupted write all rendered as ✓ in the restored view — the screen
@@ -3619,7 +3655,7 @@ function renderRestored(messages, sessionName) {
         const tool = (m.content.match(/tool="([^"]+)"/) || [])[1] || "";
         if (!pending.length || tool === "protocol") continue; // protocol feedback → no card
         const p = pending.shift();
-        finishChip(p.id, resultState(m.content));
+        finishChip(p.id, resultState(m.content), m.content);
         continue;
       }
       // system-injected nudges ([action required], [verification required]…)
@@ -3633,7 +3669,7 @@ function renderRestored(messages, sessionName) {
     if (m.role === "tool") {
       if (!pending.length) continue;
       const p = pending.shift();
-      finishChip(p.id, resultState(m.content));
+      finishChip(p.id, resultState(m.content), m.content);
       continue;
     }
     // assistant message → thinking card + narration + tool cards
@@ -3695,6 +3731,7 @@ function renderRestored(messages, sessionName) {
       if (!call) continue;
       const id = `re${++seq}`;
       addToolChip(id, call.name, call.args || {});
+      restInfo.set(id, { name: call.name, args: call.args || {} });
       pending.push({ id });
     }
     // NATIVE tool calls stored on the assistant message (harmony sessions)
@@ -3702,6 +3739,7 @@ function renderRestored(messages, sessionName) {
       if (!tc || !tc.name) continue;
       const id = `re${++seq}`;
       addToolChip(id, tc.name, tc.args || {});
+      restInfo.set(id, { name: tc.name, args: tc.args || {} });
       pending.push({ id });
     }
   }
@@ -3726,6 +3764,13 @@ function renderRestored(messages, sessionName) {
       if (t.stopped) addDim("⏹ stopped");
       else if (t.outcome && t.outcome !== "completed") addActivity("warn", "⚠ turn ended: " + t.outcome + " — task NOT complete");
       else addActivity("info", "✔ task completed");
+      // EVIDENCE CARD RESTORE: same card the live done path renders, rebuilt
+      // from the stored tool events + the telemetry outcome. Sessions with no
+      // tool activity (pure chat) stay cardless — nothing to evidence.
+      if (restTracker && restToolSeen > 0) {
+        restTracker.feed({ type: "done", outcome: t.stopped ? "unverified" : (t.outcome ?? "completed") });
+        try { appendEvidenceCard(restTracker.snapshot()); } catch { /* card is best-effort */ }
+      }
     } catch { /* telemetry optional */ }
   })();
 }
@@ -4906,6 +4951,11 @@ function openModelPicker(anchor, onPick, opts = {}) {
     else picker.classList.add("hidden");
     return;
   }
+  // final-audit 4 P3: RE-OPEN WITH A DIFFERENT ANCHOR — the toggle above only
+  // fires for the SAME anchor; opening under anchor B while open under anchor
+  // A rebuilt the picker and overwrote _close, leaving the old capture pair
+  // attached until the next outside click. Close any previous open first.
+  if (typeof picker._close === "function") picker._close();
   const closeOnPick = !!opts.closeOnPick;
   picker._anchor = anchor;
   picker.innerHTML = "";

@@ -57,12 +57,19 @@ export function shouldRecord(ev: { type?: unknown }): boolean {
 }
 
 // Pure: redact common API key / token patterns and truncate bulky payloads (tool-start args) for the log.
+// final-audit 4 P2: two gaps closed — (1) URL-embedded credentials
+// (postgres://user:pw@host/db — the DATABASE_URL family rode verbatim),
+// (2) unquoted env-style lines (SMTP_PASS=hunter2) for the SAME sensitive-key
+// family the read tool's .env redaction uses (plus credential/auth/token
+// spellings; the quoted key-value rule stays for JSON/bodies).
 export function redactSecrets(s: string): string {
   if (!s) return s;
   return s
     .replace(/\b(sk-[a-zA-Z0-9_-]{16,}|nvapi-[a-zA-Z0-9_-]{16,}|ghp_[a-zA-Z0-9]{20,}|AIza[0-9A-Za-z_-]{30,})\b/g, "[REDACTED]")
     .replace(/\b(Bearer\s+)[A-Za-z0-9._~+/=-]{16,}/gi, "$1[REDACTED]")
-    .replace(/(["']?(?:api[_-]?key|secret|password|access[_-]?token|auth[_-]?token)["']?\s*[:=]\s*["'])([^"'\r\n]{6,})(["'])/gi, "$1[REDACTED]$3");
+    .replace(/\b([a-z][a-z0-9+.-]*:\/\/)(?:[^\/\s:@'"]{1,128}:[^\/\s@'"]{1,128})@/g, "$1[REDACTED]@")
+    .replace(/(["']?(?:api[_-]?key|secret|password|passwd|pwd|passphrase|access[_-]?token|auth[_-]?token|token|authorization|credentials?|private[_-]?key)["']?\s*[:=]\s*["'])([^"'\r\n]{6,})(["'])/gi, "$1[REDACTED]$3")
+    .replace(/^(\s*(?:export\s+)?[A-Za-z_0-9]*(?:API_?KEY|SECRET|TOKEN|PASSWORD|PASSWD|PASS|PWD|CREDENTIAL|AUTH)[A-Za-z_0-9]*\s*=\s*)\S.*$/gim, "$1[REDACTED]");
 }
 
 // Pure: truncate bulky payloads (tool-start args) for the log — PER FIELD

@@ -564,7 +564,13 @@ const readTool: Tool = {
 };
 
 /** Per-path no-op write counter (see writeImpl): 1st identical rewrite is a
- *  friendly success, a repeat is phantom work → hard rejection. */
+ *  friendly success, a repeat is phantom work → hard rejection. Bounded
+ *  (final-audit 4 P3): entries live until the content changes — a session
+ *  touching thousands of files grew the map forever. Insertion-ordered Map =
+ *  cheap FIFO: evict the OLDEST entry past the cap (a re-seen path re-enters
+ *  at the tail and starts its count over — the friendly 1st-rewrite grace
+ *  resets, which is the safe direction). */
+const NO_OP_WRITES_MAX = 500;
 const noOpWrites = new Map<string, number>();
 
 /** PER-PATH FILE MUTEX (deep dive 2026-11-15): writeImpl/editImpl are
@@ -615,7 +621,13 @@ async function writeImplUnlocked(abs: string, p: string, content: string, cwd?: 
   // the failure-streak machinery engages.
   if (existed && oldText !== undefined && oldText === content) {
     const seen = (noOpWrites.get(abs) ?? 0) + 1;
-    noOpWrites.set(abs, seen);
+    noOpWrites.delete(abs);
+    noOpWrites.set(abs, seen); // re-insert at the tail — keeps FIFO eviction honest
+    while (noOpWrites.size > NO_OP_WRITES_MAX) {
+      const oldest = noOpWrites.keys().next().value;
+      if (oldest === undefined) break;
+      noOpWrites.delete(oldest);
+    }
     if (seen === 1) {
       const lines0 = countLines(content);
       return {
@@ -1985,7 +1997,7 @@ const grepTool: Tool = {
     for (const f of files) {
       const rel = path.relative(ctx.cwd, f).replace(/\\/g, "/");
       if (incRe && !incRe.test(rel) && !incRe.test(path.basename(f))) continue;
-      if (isProbablyBinary(f) || PROTECTED_CONFIG.test(f)) { skipped++; continue; }
+      if (isProbablyBinary(f) || PROTECTED_CONFIG.test(f) || PROTECTED_SECRETS.test(f)) { skipped++; continue; }
       let text: string;
       try {
         const st = await fsp.stat(f);

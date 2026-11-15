@@ -127,8 +127,31 @@ function isSafeCacheDeleteSegment(seg: string, cwd: string): boolean {
     return rel.split("/").some((part) => CACHE_SEGMENT_RE.test(part));
   });
 }
+/* ── VERB-TEXT NORMALIZATION (final-audit 4 P1) ─────────────────────────
+ *  The deny/ask verb tiers matched the RAW string, so cmd.exe's own
+ *  spellings defeated them: `reg.exe add HKLM\...` (`.exe` between verb and
+ *  subcommand), `"reg" add` (quotes break `\breg\s+`), `re^g add` (caret is
+ *  cmd.exe's escape character). One normalization applied to the VERB-TIER
+ *  scan ONLY: strip caret escapes and quote characters, unwrap `.exe`
+ *  suffixes. Path/download/temp scanners keep the RAW text — the `.exe`
+ *  token must stay visible to the download-and-run ask tier. ── */
+function normalizeVerbText(cmd: string): string {
+  return cmd
+    .replace(/\^/g, "")
+    .replace(/["']/g, "")
+    .replace(/\b([a-z][\w.-]*?)\.exe\b/gi, "$1");
+}
+
 const WRITE_VERBS =
   /(^|[\s&|;(])(?:>|>>|\bdel\b|\berase\b|\brd\b|\brmdir\b|\bmove\b|\bcopy\b|\bxcopy\b|\brobocopy\b|\bsetx\b|\breg\s+add\b|\bmklink\b|\bicacls\b|\btakeown\b|\battrib\b|\bout-file\b|\bset-content\b|\badd-content\b|\bnew-item\b|\bremove-item\b|\bcopy-item\b|\bmove-item\b|\bexpand-archive\b|\bmv\b|\bcp\b|\btouch\b|\btee\b)/i;
+/** Bare redirect scan (final-audit 4 P1): cmd.exe accepts `echo x>C:\outside`
+ *  with NO whitespace before `>` and ANY character can precede it — WRITE_VERBS'
+ *  prefix class (^|[\s&|;(0-9]) never matched `x>`, so neither the outside-write
+ *  scanner nor cdEscape ran and the file landed outside the workspace with
+ *  verdict "allow". Any bare `>`/`>>` counts as a write verb; FD duplication
+ *  (`2>&1`, writes nothing to disk) is excluded. Over-matching is safe here:
+ *  the redirect only ESCALATES when an outside path or a cd-escape also exists. */
+const REDIRECT_RE = /(?:>>?)(?!&)/;
 /** The agent's own persistent memory — writes go through an approval. */
 const AGENTS_MEMORY = /(^|[\s\\/"'])AGENTS\.md\b/i;
 /** The agent's own state (.canagent / .sessions) — never model-mutable via bash. */
@@ -297,6 +320,8 @@ export function classifyBashCommand(
 ): BashVerdict {
   if (!command || !command.trim()) return { verdict: "allow", reason: "" };
   command = normalizeNewlines(command); // newline = command separator (see normalizeNewlines)
+  // verb-tier scan text (see normalizeVerbText): quotes/carets/.exe unwrapped
+  const verbText = normalizeVerbText(command);
 
   // protect canagent.config.json (holds API keys & security permissions) from shell reads/writes
   if (PROTECTED_CONFIG_FILE.test(command)) {
@@ -325,7 +350,7 @@ export function classifyBashCommand(
   }
 
   for (const [re, why] of DENY_PATTERNS) {
-    if (re.test(command)) return { verdict: "deny", reason: `refused by safety policy — the command ${why}.` };
+    if (re.test(verbText)) return { verdict: "deny", reason: `refused by safety policy — the command ${why}.` };
   }
 
   // ENDPOINT-PORT SHIELD: a listener on the model endpoint's port would
@@ -364,7 +389,7 @@ export function classifyBashCommand(
   }
 
   // protect the agent's own undo/session state from bash writes/deletes
-  if (PROTECTED_AGENT_STATE.test(command) && (WRITE_VERBS.test(command) || RECURSIVE_DELETE.test(command))) {
+  if (PROTECTED_AGENT_STATE.test(verbText) && (WRITE_VERBS.test(verbText) || REDIRECT_RE.test(verbText) || RECURSIVE_DELETE.test(command))) {
     return {
       verdict: "deny",
       reason: "refused by safety policy — targets the agent's protected state (.canagent / .sessions).",
@@ -392,30 +417,34 @@ export function classifyBashCommand(
   }
 
   // writes to the agent's own persistent memory — always an explicit decision
-  if (AGENTS_MEMORY.test(command) && WRITE_VERBS.test(command)) {
+  if (AGENTS_MEMORY.test(verbText) && (WRITE_VERBS.test(verbText) || REDIRECT_RE.test(verbText))) {
     return { verdict: "ask", reason: "this command writes to AGENTS.md — the agent's persistent memory injected into every future session" };
   }
 
   for (const [re, why] of ASK_PATTERNS) {
-    if (re.test(command)) return { verdict: "ask", reason: `the command ${why}` };
+    if (re.test(verbText)) return { verdict: "ask", reason: `the command ${why}` };
+  }
+
+  // set-variable indirection (final-audit 4 P1): a `set X=…` assignment whose
+  // variable is REFERENCED later (%X%) can resolve to ANYTHING at runtime —
+  // including a deny-tier verb (`set a=shutdown& %a% /s`) or an outside path.
+  // The classifier cannot expand cmd.exe variables, so ANY assign+reference
+  // pair escalates to "ask" regardless of what the literal text contains.
+  const viaVar = setVarIndirection(verbText);
+  if (viaVar) {
+    return {
+      verdict: "ask",
+      reason: `writes or executes through a cmd.exe \`set ${viaVar}=\` variable the classifier cannot expand — approve only if you recognize it`,
+    };
   }
 
   // any write/delete/redirect aimed at an absolute path outside the workspace
-  if (WRITE_VERBS.test(command)) {
+  if (WRITE_VERBS.test(verbText) || REDIRECT_RE.test(verbText)) {
     const outside = outsidePaths(command, cwd);
     if (outside.length) {
       return {
         verdict: "ask",
         reason: `writes to a path outside the workspace (${outside[0]}) — approve only if you recognize it`,
-      };
-    }
-    // set-variable indirection: %VAR% is not expanded by this classifier, so
-    // the outside-write scan above can see nothing (final audit P1).
-    const viaVar = setVarIndirection(command);
-    if (viaVar) {
-      return {
-        verdict: "ask",
-        reason: `writes through a cmd.exe \`set ${viaVar}=\` variable the classifier cannot expand — approve only if you recognize it`,
       };
     }
   }
@@ -424,7 +453,7 @@ export function classifyBashCommand(
   // relative write/delete target lands outside it (cmd.exe keeps the new
   // directory for the rest of the line) — the case ABS_PATH_RE cannot see
   // (deep dive 2026-11-15).
-  if (WRITE_VERBS.test(command) || RECURSIVE_DELETE.test(command)) {
+  if (WRITE_VERBS.test(verbText) || REDIRECT_RE.test(verbText) || RECURSIVE_DELETE.test(command)) {
     const esc = cdEscape(command, cwd);
     if (esc) {
       return {

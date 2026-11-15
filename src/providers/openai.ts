@@ -189,6 +189,16 @@ export class OpenAIProvider {
     this.temperatureOnce = t;
   }
 
+  /** final-audit 4 P3 (cross-turn leak): a one-shot flag armed on the LAST
+   *  round of a turn is consumed only by the next body() build — but an
+   *  abort/fatal on the next turn's first request returns BEFORE the provider
+   *  call, so the stale lever rode into a turn it was never meant for. run()
+   *  clears both at turn start. */
+  resetOneShots(): void {
+    this.suppressThinkingOnce = false;
+    this.temperatureOnce = null;
+  }
+
   /** BODY-READ DEADLINE (deep audit P2-1): the per-attempt transport timer is
    *  cleared the moment headers land — a server that stalls mid-body (local
    *  MoE offload hiccup, swap pressure) used to hang the blocking paths

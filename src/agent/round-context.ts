@@ -35,10 +35,37 @@ export function sanitizeToolPairs(msgs: ChatMessage[]): ChatMessage[] {
     }
     if (m.role === "assistant" && m.toolCalls?.length) {
       let j = i + 1;
-      let tools = 0;
-      while (j < msgs.length && msgs[j].role === "tool") { j++; tools++; }
-      if (tools === 0) { out.push({ ...m, toolCalls: undefined }); continue; } // sever gracefully
+      const tools: ChatMessage[] = [];
+      while (j < msgs.length && msgs[j].role === "tool") { tools.push(msgs[j]); j++; }
+      if (tools.length === 0) { out.push({ ...m, toolCalls: undefined }); continue; } // sever gracefully
       out.push(m);
+      for (const t of tools) out.push(t);
+      // PARTIAL-LOSS REPAIR (final-audit 4 P1): N tool_calls must be answered
+      // by N results — the old total-loss-only sanitizer let a partially
+      // answered call set through (interrupted round, dup-skip) and the
+      // harmony Jinja template 500s on it. Every unanswered call gets an
+      // explicit placeholder result. Legacy tool messages without ids fall
+      // back to positional repair (only the missing tail is synthesized).
+      if (tools.every((t) => t.tool_call_id)) {
+        const answered = new Set(tools.map((t) => t.tool_call_id as string));
+        for (const call of m.toolCalls) {
+          if (answered.has(call.id)) continue;
+          out.push({
+            role: "tool",
+            tool_call_id: call.id,
+            content: "[no result recorded for this call — the round was interrupted]",
+          });
+        }
+      } else if (tools.length < m.toolCalls.length) {
+        for (const call of m.toolCalls.slice(tools.length)) {
+          out.push({
+            role: "tool",
+            tool_call_id: call.id,
+            content: "[no result recorded for this call — the round was interrupted]",
+          });
+        }
+      }
+      i = j - 1; // the tool messages were consumed here, in order
       continue;
     }
     out.push(m);

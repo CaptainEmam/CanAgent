@@ -1697,6 +1697,7 @@ export class Agent {
     this.turnOutcome = "completed"; // honest turn-end reporting (overridden below on stop paths)
     this.rescueUsed = false; // ROADMAP 2.4: max ONE cloud rescue per turn
     this.fullSuiteRuns = 0; // FULL-SUITE THROTTLE: per-turn counter (T4 economy)
+    this.provider.resetOneShots?.(); // final-audit 4 P3: stale one-shot levers never cross turns
     // OBJECTIVE GUARD: per-turn state — tokens from the RAW user text (before
     // the soft-off token is appended) and a fresh event list. Flag OFF → both
     // stay empty (a literal no-op: no extraction, no events, no warns).
@@ -1738,11 +1739,12 @@ export class Agent {
     // VISION: image attachments ride the message object; the wire builder
     // sends them only on the LAST imaged message and later rounds degrade
     // to the bracket note (no megabyte re-uploads per round).
-    this.history.push({
+    const turnUserMsg: ChatMessage = {
       role: "user",
       content: userText + (images?.length ? `\n[attached image(s): ${images.length}]` : ""),
       ...(images?.length ? { images } : {}),
-    });
+    };
+    this.history.push(turnUserMsg);
     // SKILL AUTO-INJECTION (deep audit 2026-11-04 §6 — the strategic fix):
     // the E2E proved a mid-size local model NEVER calls the `skill` tool on
     // its own (0 calls in 42 rounds with the tool fully available). Match the
@@ -1998,7 +2000,16 @@ export class Agent {
         }
       } catch (err) {
         if (signal?.aborted) {
-          this.history = this.history.slice(0, -1); // drop interrupted user turn
+          // drop the interrupted user turn BY IDENTITY, and only while it is
+          // still the LAST entry (final-audit 4 P1): slice(0,-1) was correct
+          // in round 1 alone — in any later round the tail is the previous
+          // round's tool result, and removing it severed an assistant
+          // tool_call from its result (harmony Jinja 500 on resume). From
+          // round 2 the history is already pair-consistent (the partial
+          // round below appends assistant text + results for what ran).
+          if (this.history[this.history.length - 1] === turnUserMsg) {
+            this.history.pop();
+          }
           // ABORT FLUSH (final deep dive 2026-11-15): the RoundScanner executes
           // <mtool> blocks DURING streaming — if the provider call then throws
           // on abort, those tools already mutated the disk but the round's
@@ -2371,7 +2382,18 @@ export class Agent {
         // Phase 1b: admission (dup gate + batching law + roundCalls bookkeeping)
         // lives in the shared scanner gate — identical semantics, one counter.
         const verdict = scan.admitFinal(call);
-        if (verdict === "skipped") continue; // final-pass duplicates are skipped too
+        if (verdict === "skipped") {
+          // final-audit 4 P1 (native orphan): the assistant message above was
+          // already pushed carrying ALL of nativeMeta's tool_calls — a skipped
+          // duplicate must STILL receive its role:"tool" result, or the next
+          // request sends an orphan tool_call and the harmony Jinja template
+          // 500s. Text-protocol calls need no acknowledgment (the dup nudge
+          // owns them), so only native ids are answered.
+          if (native?.id) {
+            this.pushToolResult(call.name, "[duplicate of a call already issued this round — not executed]", false, native);
+          }
+          continue;
+        }
         if (verdict === "held") {
           this.pushToolResult(call.name, batchHeldNote(call), false, native);
           continue;
@@ -3164,6 +3186,10 @@ export class Agent {
     // unfinished task into COMPLETED. "fatal" is the honest label for any throw.
     this.turnOutcome = "fatal";
     const msg = err instanceof Error ? err.message : String(err);
+    // EVIDENCE FOR THE FATAL PATH (final-audit 4 P2): the newest snapshot
+    // batch holds this turn's PARTIAL work — brand it "fatal" so the ledger
+    // never presents crashed, unverified work as an unjudged baseline.
+    try { markVerdict(getCwd(), "fatal"); } catch { /* ledger best-effort */ }
     try { this.ui.warn("turn failed: " + msg.slice(0, 300)); } catch { /* ui never breaks the catch */ }
     throw err;
     } finally {

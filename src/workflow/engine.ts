@@ -36,6 +36,7 @@ import { compileWorkflow, readScriptFile, type CompiledWorkflow, type WorkflowDi
 import { FACADE_DTS, SNIPPET_EXTRA_DTS, SNIPPET_FORBIDDEN } from "./facade";
 import { OpenAIProvider } from "../providers/openai";
 import { classifyBashCommand } from "../tools/bashguard";
+import { childEnv } from "../plugins/mcp";
 import { endpointPort } from "../config";
 import { hmacHex, verifyHmacHex } from "../util/installkey";
 import type { Config } from "../config";
@@ -1243,7 +1244,14 @@ class WorkflowEngine {
         const nodeBinDir = path.dirname(process.execPath);
         const curPath = process.env.PATH || process.env.Path || "";
         const spawnPath = curPath.includes(nodeBinDir) ? curPath : `${nodeBinDir}${path.delimiter}${curPath}`;
-        child = spawn(cmd, args, { cwd, windowsHide: true, env: { ...process.env, PATH: spawnPath, Path: spawnPath } });
+        // final-audit 4 P2: F10 parity — the MCP layer refuses wholesale env
+        // inheritance (AGENT_API_KEY / CANAGENT_SERVER_TOKEN / cloud creds of
+        // every dev tool used to flow into children); a workflow world.run
+        // child gets the same OS-runtime allowlist, with PATH patched for the
+        // vendored node. Workflow start is permission-gated, but gating is a
+        // decision, not a secret boundary.
+        const allowEnv = childEnv(undefined);
+        child = spawn(cmd, args, { cwd, windowsHide: true, env: { ...allowEnv, PATH: spawnPath, Path: spawnPath } });
       } catch (e) {
         reject(new Error(`world.run: failed to spawn "${cmd}" — ${(e as Error).message}`));
         return;

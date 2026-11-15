@@ -359,6 +359,16 @@ export function loadConfig(): Config {
     }
   }
 
+  // final-audit 4 P1: role refs may carry their own SEALED apiKey — open it
+  // the same way as the top-level key (unopenable → empty; that role then
+  // falls back to the main model instead of failing with a sealed string).
+  for (const role of ["advisor", "explorer"] as const) {
+    const ref = cfg.roles?.[role];
+    if (ref && typeof ref.apiKey === "string" && isSealedSecret(ref.apiKey)) {
+      ref.apiKey = openSecret(ref.apiKey) ?? "";
+    }
+  }
+
   // Environment overrides (handy when pointing at a cloud API without editing the file)
   if (process.env.AGENT_BASE_URL) cfg.baseURL = process.env.AGENT_BASE_URL;
   if (process.env.AGENT_API_KEY) cfg.apiKey = process.env.AGENT_API_KEY;
@@ -517,6 +527,22 @@ export function saveConfigPartial(patch: Partial<Config>): void {
   const sealedPatch: Record<string, unknown> = { ...patch };
   if (typeof sealedPatch.apiKey === "string" && sealedPatch.apiKey !== "" && !isSealedSecret(sealedPatch.apiKey)) {
     sealedPatch.apiKey = sealSecret(sealedPatch.apiKey);
+  }
+  // final-audit 4 P1: role refs (advisor/explorer) carry their own optional
+  // apiKey — seal it at the same single write door the top-level key uses.
+  if (sealedPatch.roles && typeof sealedPatch.roles === "object" && !Array.isArray(sealedPatch.roles)) {
+    sealedPatch.roles = Object.fromEntries(
+      Object.entries(sealedPatch.roles as Record<string, unknown>).map(([role, ref]) => {
+        const key = (ref as { apiKey?: unknown } | null)?.apiKey;
+        if (
+          !ref || typeof ref !== "object" || typeof key !== "string" ||
+          key === "" || isSealedSecret(key)
+        ) {
+          return [role, ref];
+        }
+        return [role, { ...(ref as Record<string, unknown>), apiKey: sealSecret(key) }];
+      }),
+    );
   }
   const body = JSON.stringify({ ...current, ...sealedPatch }, null, 2) + "\n";
   const tmp = `${file}.${process.pid}.${Date.now()}.tmp`;
