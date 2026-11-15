@@ -11,6 +11,7 @@
  * تعطي ERROR nodes جزئية — الرموز الصحيحة تبقى صحيحة). ── */
 import fs from "node:fs";
 import path from "node:path";
+import { createHash } from "node:crypto";
 
 export interface AstSymbol {
   name: string;
@@ -28,7 +29,8 @@ export interface AstIndex {
 }
 
 /* ── lazy wasm loader ─────────────────────────────────────────────────── */
-type WasmParser = { parse: (src: string) => { rootNode: WasmNode } };
+type WasmTree = { rootNode: WasmNode; delete?: () => void };
+type WasmParser = { parse: (src: string) => WasmTree };
 type WasmNode = {
   type: string;
   startIndex: number;
@@ -229,10 +231,26 @@ export async function syntaxBroken(absPath: string, source: string): Promise<boo
   const parsers = await wasmParsers();
   if (!parsers || !parsers[lang]) return null;
   try {
-    return parsers[lang].parse(source).rootNode.hasError;
+    const tree = parsers[lang].parse(source);
+    const broken = tree.rootNode.hasError;
+    tree.delete?.(); // deep audit P2: never pin the WASM heap with a discarded tree
+    return broken;
   } catch {
     return null;
   }
+}
+
+/* ── parse memoization (deep audit P2) ──
+ * The index is the expensive artifact (WASM parse + tree walk); reading and
+ * hashing the source is ~50× cheaper. Key each path by the hash of its
+ * CONTENT — not by mtime: same-tick writes can alias (same size, same mtime
+ * → stale line ranges). Content-hash keys make staleness impossible by
+ * construction. Entries are LRU-capped so huge sessions can't grow it. */
+const INDEX_CACHE_MAX = 96;
+const indexCache = new Map<string, { hash: string; index: AstIndex }>();
+
+function contentHash(src: string): string {
+  return createHash("sha256").update(src).digest("hex").slice(0, 24);
 }
 
 /** فهرس ملف واحد. null = امتداد غير مدعوم / ملف ثنائي. */
@@ -247,18 +265,35 @@ export async function indexFile(absPath: string, source?: string): Promise<AstIn
     return null;
   }
   if (!src.trim()) return { symbols: [], engine: "regex" };
+  const hash = contentHash(src);
+  const cached = indexCache.get(absPath);
+  if (cached && cached.hash === hash) {
+    indexCache.delete(absPath); // LRU refresh
+    indexCache.set(absPath, cached);
+    return cached.index;
+  }
   const lineOf = (idx: number) => src.slice(0, idx).split("\n").length;
+  let result: AstIndex | null = null;
   const parsers = await wasmParsers();
   if (parsers && parsers[lang]) {
     try {
       const tree = parsers[lang].parse(src);
-      const out: AstSymbol[] = [];
-      if (lang === "py") walkPython(src, tree.rootNode, out, null, lineOf);
-      else walkJs(src, tree.rootNode, out, null, lineOf);
-      if (out.length) return { symbols: out, engine: "ast" };
+      try {
+        const out: AstSymbol[] = [];
+        if (lang === "py") walkPython(src, tree.rootNode, out, null, lineOf);
+        else walkJs(src, tree.rootNode, out, null, lineOf);
+        if (out.length) result = { symbols: out, engine: "ast" };
+      } finally {
+        tree.delete?.(); // deep audit P2: the tree pins WASM heap until GC — free it now
+      }
     } catch {
       /* wasm parse failure → regex fallback below */
     }
   }
-  return { symbols: indexWithRegex(src, lang), engine: "regex" };
+  if (!result) result = { symbols: indexWithRegex(src, lang), engine: "regex" };
+  if (indexCache.size >= INDEX_CACHE_MAX) {
+    indexCache.delete(indexCache.keys().next().value as string); // evict oldest
+  }
+  indexCache.set(absPath, { hash, index: result });
+  return result;
 }
