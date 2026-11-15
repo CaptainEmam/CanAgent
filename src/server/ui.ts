@@ -150,7 +150,22 @@ export class ServerUi implements AgentUi {
       ...(kind === "write" || kind === "edit" ? { preview: this.previewDiff(kind, call) } : {}),
     });
     return new Promise((resolve) => {
-      this.pendingApproval = { id, resolve };
+      // TTL (deep dive 2026-11-15): a parked approval nobody answers must not
+      // hold the tool queue forever — settle denied after 120s and say so.
+      // /api/stop and turn end still cancel it earlier via the same resolve.
+      const ttl = setTimeout(() => {
+        if (this.pendingApproval?.id !== id) return;
+        this.pendingApproval = null;
+        this.warn("approval timed out after 120s — treated as denied (call the tool again if you still need it)");
+        resolve(false);
+      }, 120_000);
+      this.pendingApproval = {
+        id,
+        resolve: (ok) => {
+          clearTimeout(ttl);
+          resolve(ok);
+        },
+      };
     });
   }
 

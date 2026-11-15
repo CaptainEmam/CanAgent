@@ -205,7 +205,11 @@ function createWindow() {
 
   win.once("ready-to-show", () => win.show());
   mainWindow = win; // supervisor reloads this on respawn (fixed-port contract)
-  win.loadURL(`http://localhost:${port}/`); // localhost, never 127.0.0.1 (proxy-prone)
+  // F3 fix (deep dive 2026-11-15): the server no longer hands the ca_token
+  // cookie to unauthenticated callers — the credential rides the URL FRAGMENT
+  // (never sent to the server, never in history). The UI bootstraps its
+  // cookie from it, then strips the fragment from the address bar.
+  win.loadURL(`http://localhost:${port}/#token=${SERVER_TOKEN}`); // localhost, never 127.0.0.1 (proxy-prone)
 
   // UX 1.0 — window controls for the in-app titlebar
   ipcMain.on("win:minimize", () => win.minimize());

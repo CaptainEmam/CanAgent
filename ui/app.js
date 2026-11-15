@@ -340,6 +340,11 @@ function tlRegister(kind, id, el) {
 function tlReset() {
   TL.items.length = 0;
   TL.els.clear();
+  // MEMORY FIX (deep dive 2026-11-15): these Maps kept the dead chat's
+  // detached DOM rows alive for the life of the page — clear them with the rest.
+  toolChips.clear();
+  toolMeta.clear();
+  wfCards.clear();
   assistantBuf = null;
   assistantPending = "";
   lastNarrBubble = null;
@@ -373,8 +378,26 @@ let lastActEl = null, lastActCount = 0;
 /* ─── boot ─────────────────────────────────────────────────── */
 init();
 
+/** F3 FIX (deep dive 2026-11-15): the server no longer sets the ca_token
+ *  cookie on unauthenticated GET / — the credential reaches the UI through
+ *  the URL fragment Electron appends (#token=…, never sent on the wire).
+ *  We persist it, plant the cookie every fetch/SSE rides on, and strip the
+ *  fragment from the address bar. Reloads restore from localStorage. */
+function authBootstrap() {
+  const fromHash = (location.hash.match(/token=([A-Za-z0-9._-]+)/) || [])[1];
+  let stored = null;
+  try { stored = localStorage.getItem("ca_token"); } catch { /* sandboxed */ }
+  if (fromHash) {
+    try { localStorage.setItem("ca_token", fromHash); } catch { /* sandboxed */ }
+    history.replaceState(null, "", location.pathname + location.search);
+    stored = fromHash;
+  }
+  if (stored) document.cookie = "ca_token=" + stored + "; Path=/; SameSite=Strict";
+}
+
 async function init() {
   try {
+    authBootstrap(); // F3: ca_token cookie from the #token= fragment (before ANY fetch)
     applyLang(S.lang);
     applyTheme(S.theme);
     bindUI();
@@ -503,6 +526,7 @@ function bindUI() {
     if (S.busy) {
       addActivity("info", "Stopping the running turn before starting a new chat…");
       await baseFetch("/api/stop", { method: "POST" }).catch(() => {});
+      chatAbort?.abort(); // the old run must not render into the fresh timeline
       for (let i = 0; i < 40 && S.busy; i++) await new Promise((r) => setTimeout(r, 250));
     }
     await baseFetch("/api/new", { method: "POST" });
@@ -539,7 +563,7 @@ function bindUI() {
   $("btn-recheck").onclick = () => recheckConnection();
   // UNIFIED ACTION BUTTON: send (idle) ⇄ stop (running) — one button, no pill
   $("btn-send").onclick = async () => {
-    if (S.busy) { await baseFetch("/api/stop", { method: "POST" }); return; }
+    if (S.busy) { await baseFetch("/api/stop", { method: "POST" }); chatAbort?.abort(); return; }
     send();
   };
   // ATTACH MENU (user spec 12/11): one [+] button → file / image / folder;
@@ -934,6 +958,7 @@ async function sendPendingNow(id, text, card) {
   card.remove(); prunePendingDock();
   if (S.busy) {
     await baseFetch("/api/stop", { method: "POST" }).catch(() => {});
+    chatAbort?.abort();
     for (let i = 0; i < 50 && S.busy; i++) await new Promise((r) => setTimeout(r, 100));
   }
   $("input").value = text;
@@ -1072,12 +1097,17 @@ function bindDragDrop() {
   });
 }
 
+let chatAbort = null; // aborts the live /api/chat stream on stop / new chat
+
 async function runChat(message, attachments) {
   assistantBuf = null;
   assistantPending = "";
+  chatAbort = new AbortController();
+  const ctrl = chatAbort;
   try {
     const resp = await baseFetch("/api/chat", {
       method: "POST",
+      signal: ctrl.signal, // superseded runs must not keep rendering into a wiped timeline
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         message,
@@ -1119,14 +1149,31 @@ async function runChat(message, attachments) {
       }
     }
   } catch (e) {
+    if (e?.name === "AbortError") return; // superseded by stop/new-chat — no error UI
     toast(I18N[S.lang].sendFailed + (e?.message ? ` — ${e.message}` : ""), "error");
     showConnBanner(true, I18N[S.lang].connBanner);
   } finally {
+    if (chatAbort === ctrl) chatAbort = null;
     assistantBuf = null;
     assistantPending = "";
     $("approval").classList.add("hidden");
     S.pendingApprovalId = null;
     setBusy(false); // never leave the composer locked, whatever happens
+    tlKillStaleCursors(); // a dead turn must not keep a blinking cursor
+    // EVIDENCE CARD RESILIENCE (deep dive 2026-11-15): the card rendered only
+    // on the done event — a stream that broke mid-run (network drop, malformed
+    // done payload, stop) silently discarded the whole turn's evidence. If
+    // done never arrived, synthesize the card so a dead turn still shows
+    // WHAT it did instead of vanishing.
+    if (evidenceTracker) {
+      addActivity("warn", "⚠ stream interrupted — turn ended without a final report");
+      evidenceTracker.finalTextNote(lastAssistantText || "");
+      evidenceTracker.feed({ type: "done", outcome: "stream-error" });
+      try { appendEvidenceCard(evidenceTracker.snapshot()); } catch { /* card is best-effort */ }
+      evidenceTracker = null;
+      document.querySelectorAll(".pending-card").forEach((el) => el.remove());
+      prunePendingDock();
+    }
   }
 }
 

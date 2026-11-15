@@ -34,7 +34,10 @@ export function presentedToken(headers: IncomingHttpHeaders): string {
 
 /** True when this path+method must present the token: every /api/* route
  *  EXCEPT the data-free liveness probe. Non-API paths (the static UI) stay
- *  open — serving index.html is also HOW the browser gets its cookie. */
+ *  open — but the ca_token cookie is set ONLY when the request already
+ *  presents a valid token (F3 fix: an unauthenticated GET / must not hand
+ *  the credential to any local process; the UI bootstraps it from the
+ *  Electron-provided #token= fragment). */
 export function needsToken(pathname: string, method: string | undefined): boolean {
   void method; // every verb gated alike — GETs were the hole
   return pathname.startsWith("/api/") && pathname !== "/api/health";

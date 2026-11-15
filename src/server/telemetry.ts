@@ -133,11 +133,19 @@ export function createTurnRecorder(cwd: string, task: string, now: Date = new Da
   let stopped: boolean | null = null;
   let open = true;
 
+  // FULL-FIELD REDACTION (deep dive 2026-11-15): sanitizeEvent covered only
+  // tool-start args — task text, warn/tool-error messages and assistant text
+  // landed UNREDACTED. Every top-level string value passes redactSecrets
+  // now; nested payloads were already redacted per-field by sanitizeEvent.
   const write = (obj: Record<string, unknown>) => {
-    fs.appendFileSync(path.join(dir, file), JSON.stringify(obj) + "\n", "utf8");
+    const clean: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(obj)) {
+      clean[k] = typeof v === "string" ? redactSecrets(v) : v;
+    }
+    fs.appendFileSync(path.join(dir, file), JSON.stringify(clean) + "\n", "utf8");
   };
 
-  write({ type: "turn-meta", ts: 0, startedAt, workspace: cwd, task: String(task ?? "").slice(0, TASK_MAX) });
+  write({ type: "turn-meta", ts: 0, startedAt, workspace: cwd, task: redactSecrets(String(task ?? "")).slice(0, TASK_MAX) });
 
   return {
     file,

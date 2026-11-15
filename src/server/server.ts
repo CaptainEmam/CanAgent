@@ -388,7 +388,7 @@ const MIME: Record<string, string> = {
   ".woff2": "font/woff2",
 };
 
-function serveStatic(res: http.ServerResponse, rel: string): boolean {
+function serveStatic(res: http.ServerResponse, rel: string, authed: boolean): boolean {
   const safe = path.normalize(rel).replace(/^(\.\.[/\\])+/, "");
   const file = path.join(UI_DIR, safe);
   if (!file.startsWith(UI_DIR)) return false;
@@ -402,7 +402,13 @@ function serveStatic(res: http.ServerResponse, rel: string): boolean {
     "Content-Type": MIME[path.extname(file)] ?? "application/octet-stream",
     "Cache-Control": "no-cache",
   };
-  if (safe === "index.html") {
+  // F3 FIX (deep dive 2026-11-15): the ca_token cookie IS the API credential —
+  // it must never be handed to a caller that cannot already present a valid
+  // token (any local process could harvest it from an unauthenticated GET /).
+  // The bundled Electron shell loads index.html with #token=… and the UI
+  // bootstraps the cookie from that fragment; unauthenticated callers still
+  // receive the page (useless without the credential).
+  if (safe === "index.html" && authed) {
     headers["Set-Cookie"] = `ca_token=${SERVER_TOKEN}; Path=/; HttpOnly; SameSite=Strict`;
   }
   res.writeHead(200, headers);
@@ -507,6 +513,10 @@ interface TermSession {
   lineBuf?: string;
 }
 const TERM_MAX_CHUNKS = 400;
+/** SESSION CAP (deep dive 2026-11-15): /api/term/new spawns a real ConPTY per
+ *  call — without a cap, a looped client exhausts processes/memory. Dead tabs
+ *  are reaped first; only live sessions count against the limit. */
+const TERM_MAX_SESSIONS = 8;
 let fsClipboard = ""; // panel file-tree copy/paste (absolute path of the copied file)
 const terms = new Map<string, TermSession>();
 
@@ -674,8 +684,9 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
 
   // static
   if (req.method === "GET" && !p.startsWith("/api/")) {
-    if (p === "/" && serveStatic(res, "index.html")) return;
-    if (serveStatic(res, p.slice(1))) return;
+    const authed = tokenMatches(presentedToken(req.headers), SERVER_TOKEN);
+    if (p === "/" && serveStatic(res, "index.html", authed)) return;
+    if (serveStatic(res, p.slice(1), authed)) return;
   }
 
   try {
@@ -983,6 +994,16 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
 
     /* ── LIVE TERMINAL (panel Terminal section — multi-path sessions) ── */
     if (p === "/api/term/new" && req.method === "POST") {
+      // SESSION CAP: reap one dead session if the map is full, then refuse if
+      // the limit still binds (the UI tells the user to close a tab).
+      if (terms.size >= TERM_MAX_SESSIONS) {
+        for (const s of terms.values()) {
+          if (s.dead) { termKill(s); break; }
+        }
+      }
+      if (terms.size >= TERM_MAX_SESSIONS) {
+        return json(res, 429, { ok: false, error: `terminal session cap (${TERM_MAX_SESSIONS}) reached — close a terminal tab first` });
+      }
       // consistent with every other POST route: malformed JSON surfaces as a
       // 500 via the outer catch instead of silently becoming an empty body
       const body = await readBody(req);
@@ -1158,7 +1179,19 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
 
     if (p === "/api/chat" && req.method === "POST") {
       if (busy) return json(res, 409, { ok: false, error: "agent busy — stop the current run first" });
-      const body = await readBody(req);
+      // CONCURRENCY FIX (deep dive 2026-11-15): busy used to be set AFTER
+      // `await readBody` — two requests in that window both passed the guard,
+      // corrupted each other's stream and ran the agent twice. The flag now
+      // closes the gate BEFORE the first await; the empty-message early exit
+      // and a readBody throw both reopen it.
+      busy = true;
+      let body: Record<string, unknown>;
+      try {
+        body = await readBody(req);
+      } catch (err) {
+        busy = false; // early exit must not wedge the gate
+        throw err;
+      }
       let message = typeof body.message === "string" ? body.message : "";
       // attachments: [{name, text}] text files append as labeled context
       // blocks; [{name, dataUrl}] IMAGES ride the vision wire (agent.run 3rd
@@ -1175,7 +1208,10 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
           }
         }
       }
-      if (!message.trim()) return json(res, 400, { ok: false, error: "empty message" });
+      if (!message.trim()) {
+        busy = false; // early exit must not wedge the gate (set before the first await now)
+        return json(res, 400, { ok: false, error: "empty message" });
+      }
 
       // BACKGROUND WORKFLOW NOTIFICATION: runs that settled with nobody
       // watching (the turn stopped waiting, the agent was busy elsewhere)
@@ -1210,6 +1246,16 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
         Connection: "keep-alive",
       });
       sendEvent(res, { type: "start" });
+      // FORCE-CLOSE POLICY (deep dive 2026-11-15): a vanished reader (tab
+      // closed, network drop) is detected here and stops receiving writes —
+      // the run CONTINUES HEADLESS by design (mid-turn autosave preserves the
+      // transcript for the sessions list) but nothing buffers against a dead
+      // socket and no event is emitted into the void.
+      let clientGone = false;
+      req.on("close", () => {
+        if (res.writableEnded) return; // normal completion — not a force-close
+        clientGone = true;
+      });
       // ONE wrapper covers both emit paths: agent events arrive via
       // liveEmit→emit, and the handler's own warn/steer/fatal/done/usage calls
       // use the same local `emit`. Telemetry records before the wire write.
@@ -1227,7 +1273,7 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
         if (turnRecorder) {
           try { turnRecorder.record(stamped as Record<string, unknown>); } catch { /* never break the stream */ }
         }
-        rawEmit(stamped);
+        if (!clientGone) rawEmit(stamped);
       };
       liveEmit = emit;
       // SSE heartbeat — SSE comment lines keep every socket/proxy between the
@@ -1236,7 +1282,7 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
       // It doubles as a MID-TURN auto-save checkpoint (≤15s loss window when
       // the app is force-closed while the agent is still working).
       const heartbeat = setInterval(() => {
-        if (!res.writableEnded) res.write(": ping\n\n");
+        if (!res.writableEnded && !clientGone) res.write(": ping\n\n");
         if (busy) void persistSession();
       }, 15_000);
 

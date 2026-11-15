@@ -4,7 +4,7 @@ import { detectPython, venvPathDir, type PythonInfo } from "../pythonenv";
 import { detectTestFramework, pickRelatedTests } from "../testmate";
 import { loadLedger, findLastGreen } from "../snapledger";
 import { diffSnapshots } from "../snapshot";
-import { classifyBashCommand } from "./bashguard";
+import { classifyBashCommand, classifyPythonCode } from "./bashguard";
 import fs from "node:fs";
 import fsp from "node:fs/promises";
 import path from "node:path";
@@ -1456,19 +1456,24 @@ const bashTool: Tool = {
       let exitSignal: NodeJS.Signals | null = null;
       let graceTimer: NodeJS.Timeout | null = null;
       const startedAt = Date.now();
+      // TIMEOUT TREE-KILL (deep dive 2026-11-15): exec's own timeout kills
+      // only the direct cmd.exe child — pytest/uvicorn grandchildren survive
+      // holding ports/locks. Mirror the abort path's tree kill on timeout too.
+      const timeoutTimer = setTimeout(() => killTree(false), timeout);
       // ROADMAP 0.2 — USER-STOP KILLS THE PROCESS TREE: plain child.kill()
       // only terminates the direct cmd.exe child on Windows — pytest/uvicorn
       // grandchildren keep the pipes open and the run "hangs" until the full
       // timeout. taskkill /T /F tears down the whole tree immediately.
-      const onAbort = () => {
+      const killTree = (byStop: boolean) => {
         if (settled || !child.pid) return;
-        killedByStop = true;
+        killedByStop = byStop;
         if (process.platform === "win32") {
           execFile("taskkill", ["/pid", String(child.pid), "/T", "/F"], { windowsHide: true }, () => {});
         } else {
           try { process.kill(-child.pid, "SIGKILL"); } catch { child.kill("SIGKILL"); }
         }
       };
+      const onAbort = () => killTree(true);
       // linkAbort law (same as the provider): an ALREADY-aborted signal fires
       // NO abort event — check it upfront or the pre-aborted edge hangs a
       // doomed command for its full timeout (caught by integration test c).
@@ -1478,6 +1483,7 @@ const bashTool: Tool = {
         if (settled) return;
         settled = true;
         ctx.signal?.removeEventListener("abort", onAbort);
+        if (timeoutTimer) clearTimeout(timeoutTimer);
         if (graceTimer) clearTimeout(graceTimer);
         const out = decodeUtf8(outBuf);
         const err = decodeUtf8(errBuf);
@@ -1503,6 +1509,7 @@ const bashTool: Tool = {
       child.stderr?.on("data", (d) => errBuf.push(toBuf(d as string | Buffer)));
       child.on("error", (e) => {
         settled = true; // error path resolves directly
+        if (timeoutTimer) clearTimeout(timeoutTimer);
         if (graceTimer) clearTimeout(graceTimer);
         resolve({ output: `Failed to spawn: ${e.message}\nstderr:\n${decodeUtf8(errBuf)}` });
       });
@@ -1821,6 +1828,23 @@ const pyrunTool: Tool = {
   run: async (args, ctx) => {
     const code = str(args, "code");
     if (!code.trim()) throw new ToolError("pyrun: empty code payload.");
+    // PYTHON-AWARE SECURITY GATE (deep dive 2026-11-15): bashguard only ever
+    // saw the literal `python "temp.py"` — the payload itself was invisible,
+    // so shutil.rmtree(workspace) or open('.env') ran unattended. Classify
+    // the SOURCE before it is written and executed.
+    const verdict = classifyPythonCode(code, ctx.cwd);
+    if (verdict.verdict === "deny") throw new ToolError(verdict.reason);
+    if (verdict.verdict === "ask") {
+      const approved = ctx.requestApproval
+        ? await ctx.requestApproval(verdict.reason)
+        : false; // no approval channel wired (subagent) → treat as denied
+      if (!approved) {
+        throw new ToolError(
+          "BLOCKED by safety policy — the user did not approve this python payload. " +
+            `Reason: ${verdict.reason}. Offer a safer alternative or explain why it is needed.`,
+        );
+      }
+    }
     const tmp = `.__canagent_pyrun_${process.pid}_${++pyrunSeq}.py`;
     const abs = resolveInCwd(ctx, tmp);
     fs.writeFileSync(abs, code, "utf8");

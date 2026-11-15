@@ -156,6 +156,10 @@ const PROTECTED_CONFIG_FILE = /(?:^|[\s"'\\/])canagent\.config\.json(?:[\s"']|$)
  *  are not gated by the outside-write scanner, so the filename is denied
  *  outright (the key must never reach the model, or signatures are forgeable). */
 const PROTECTED_INSTALL_KEY = /(?:^|[\s"'\\/])install\.key(?:[\s"']|$)/i;
+/** Secrets live in dotfiles too — `type .env` is the classic exfiltration path
+ *  the read tool's redaction cannot cover (covers .env, .env.local, .env.prod,
+ *  @.env curl bodies…; .env.example/.sample/.template stay allowed — no secrets). */
+const PROTECTED_ENV_FILE = /(?:^|[\s"'\\/@])\.env(?!\.(?:example|sample|template)\b)(?:\.[\w.-]+)?(?:[\s"']|$)/i;
 const TEMP_SCRIPT_EXEC_RE =
   /(?:%(?:temp|tmp)%|\\AppData\\Local\\Temp|\\Temp|\/tmp)[\\/][^\s"'&|;]*\.(?:ps1|cmd|bat|vbs|hta|exe|com|scr|msi)\b/i;
 
@@ -239,6 +243,15 @@ export function classifyBashCommand(
     };
   }
 
+  // secret-exfiltration gate: the read tool redacts .env values, so the shell
+  // must not become the way around that (deep dive 2026-11-15)
+  if (PROTECTED_ENV_FILE.test(command)) {
+    return {
+      verdict: "deny",
+      reason: "refused by safety policy — .env files hold secrets and cannot be accessed via shell commands (use the read tool, which redacts their values).",
+    };
+  }
+
   for (const [re, why] of DENY_PATTERNS) {
     if (re.test(command)) return { verdict: "deny", reason: `refused by safety policy — the command ${why}.` };
   }
@@ -313,6 +326,56 @@ export function classifyBashCommand(
         verdict: "ask",
         reason: `writes to a path outside the workspace (${outside[0]}) — approve only if you recognize it`,
       };
+    }
+  }
+
+  return { verdict: "allow", reason: "" };
+}
+
+/* ── PYTHON-AWARE CLASSIFIER (deep dive 2026-11-15) ─────────────────────
+ *  The pyrun lift hands the model an interpreter that sees NONE of the
+ *  shell regexes above: bashguard only ever classifies the literal string
+ *  `python "temp.py"`, so a payload with shutil.rmtree(workspace) or
+ *  open('.env') ran unattended. This classifier inspects the SOURCE the
+ *  temp file will hold BEFORE it is written and executed. Same three-tier
+ *  shape, same heuristics-are-not-a-sandbox law. */
+export function classifyPythonCode(code: string, cwd: string): BashVerdict {
+  if (!code || !code.trim()) return { verdict: "allow", reason: "" };
+
+  // protected filenames — reading secrets via Python is a deny, same shape
+  // as the shell tier (covers open(), pathlib, configparser, dotenv…)
+  if (PROTECTED_CONFIG_FILE.test(code)) {
+    return { verdict: "deny", reason: "refused by safety policy — the python payload touches canagent.config.json, which holds credentials and permission settings." };
+  }
+  if (PROTECTED_INSTALL_KEY.test(code)) {
+    return { verdict: "deny", reason: "refused by safety policy — the python payload touches install.key, the workflow-integrity signing key." };
+  }
+  if (PROTECTED_ENV_FILE.test(code)) {
+    return { verdict: "deny", reason: "refused by safety policy — the python payload touches a .env file (secrets). Use the read tool, which redacts its values." };
+  }
+
+  // recursive deletes — the same fix-forward law as the shell tier, with the
+  // same cache/temp cleanup exemption
+  if (RECURSIVE_DELETE.test(code)) {
+    if (isSafeCacheDeleteSegment(code, cwd)) return { verdict: "allow", reason: "" };
+    const outside = outsidePaths(code, cwd);
+    if (outside.length) {
+      return { verdict: "ask", reason: `recursive delete targeting OUTSIDE the workspace (${outside[0]}) — approve only if you recognize it` };
+    }
+    return {
+      verdict: "deny",
+      reason:
+        "SAFETY POLICY: deleting project directories is blocked. Never remove your own work — " +
+        "fix forward with edit/write instead. If genuine cleanup is required, ask the user to delete the folder manually.",
+    };
+  }
+
+  // subprocess / os.system escape hatch: whatever the payload shells out to
+  // runs through the SAME three-tier shell classifier
+  for (const m of code.matchAll(/(?:os\.system|os\.popen|subprocess\.\w+)\s*\(\s*(['"])([\s\S]*?)\1/g)) {
+    if (m[2]) {
+      const inner = classifyBashCommand(m[2], cwd);
+      if (inner.verdict !== "allow") return inner;
     }
   }
 

@@ -661,6 +661,14 @@ function aliasNativeName(name: string): string {
 const SHELL_FIRST_WORD_RE =
   /^(python3?|py|pip3?|pytest|node|npm|npx|git|cmd|powershell|dir|cd|type|echo|where|tasklist|taskkill|mkdir|rmdir|del|move|copy|xcopy|robocopy|bash|sh)\b/;
 
+/** MANDATORY-VERIFY trigger (deep dive 2026-11-15): must read as an explicit
+ *  verification REQUEST — an imperative verb near a test word, an actual test
+ *  runner name, or an Arabic verification imperative. The old bare-word
+ *  substring ("test"|"verify") fired on "read verify.py and explain" and
+ *  forced test runs on pure read/chat turns. */
+const MANDATORY_VERIFY_RE =
+  /\b(?:run|execute|launch|fire)\b[^.!?;\n]{0,60}\b(?:tests?|suite|verification|pytest|verify)\b|\b(?:pytest|npm\s+(?:run\s+)?test|npx\s+(?:jest|vitest)|go\s+test|cargo\s+test|test_chaos|_verify\w*)\b|\b(?:make\s+sure|prove|confirm)\b[^.!?;\n]{0,60}\b(?:tests?|pass(?:es|ing)?|it\s+works)\b|\u0627\u062E\u062A\u0628\u0631|\u0627\u0644\u0627\u062E\u062A\u0628\u0627\u0631\u0627\u062A|\u062A\u062D\u0642\u0642/i;
+
 /** POSIX python heredoc (`python - <<'PY' … PY`) → the python BODY to execute
  *  via the internal pyrun tool; null when the command is not a python heredoc.
  *  cmd.exe can never run a heredoc, so these are lifted, not run as-is. Shared
@@ -1820,6 +1828,10 @@ export class Agent {
     this.forceWriteOnlyForFile = "";
     this.verifiedFiles.clear();
     this.roundGuards.reset(); // 1c: churn/dup/failure streaks + freeze sets + budget ledger
+    // ZOMBIE-STATE FIX (deep dive 2026-11-15): the controller was never reset
+    // between turns — a previous turn's failureSeen sticky-failed into the
+    // next turn's round 1 (thinking armed on the wrong task).
+    this.adaptiveCtrl.reset();
     this.filesWrittenTurn.clear();
     this.phantomPolishBlocks = 0;
     this.phantomStop = false;
@@ -1829,6 +1841,10 @@ export class Agent {
     this.reflectionPending = false;
     this.reflectionBlocks = 0;
     this.turnUserText = userText;
+    // ABORT-DRAIN (deep dive 2026-11-15): the abort returns below leave the
+    // round's tool-execution queue in flight — the finally must wait for it,
+    // or a late write/edit lands AFTER the snapshot flush and is never captured.
+    let activeScan: RoundScanner | null = null;
     try {
     // R3 (session RCA 10/11): an EMPTY model reply (nudge path below) is a
     // harness retry, not task progress — its round must not consume budget.
@@ -1901,6 +1917,7 @@ export class Agent {
         signal,
       });
       const { collect, failedBlocks, roundCalls, roundOutputs } = scan;
+      activeScan = scan;
 
       let choice: Awaited<ReturnType<typeof this.provider.chatAuto>> | undefined;
       try {
@@ -2962,15 +2979,21 @@ export class Agent {
       // Mandatory task verification barrier (both protocols):
       // If the task explicitly required running tests or a verification runner,
       // and tools were executed to write/modify code, the model cannot conclude without passing them.
-      if (this.supervisorGuards && turnToolCalls > 0 && !verifiedExecutionSuccess) {
+      if (this.supervisorGuards && turnToolCalls > 0 && this.filesWrittenTurn.size > 0 && !verifiedExecutionSuccess) {
         // FIX (live 07/11 session post-mortem): this used the FIRST user
         // message in the persisted history — in an auto-session that is a
         // message from a LONG-GONE task, so any old task mentioning "test"
         // flagged EVERY later turn as verification-mandatory and blocked
         // each conclusion with a re-test nudge ("something prevents the
         // stop"). Judge the CURRENT turn's own task text only.
+        // FIX (deep dive 2026-11-15): the bare words "test"/"verify" inside a
+        // chat/read request ("read verify.py and explain what it does") used
+        // to force a test run on a read-only turn. The trigger now reads as an
+        // explicit verification REQUEST (imperative verb near a test word, an
+        // actual runner name, or an Arabic imperative), and the turn must have
+        // actually MUTATED a file this turn (filesWrittenTurn above).
         const userPrompt = lastRealUserText(this.history).toLowerCase();
-        const requiresVerification = /(?:pytest|_verify|test_chaos|test|verify|اختبر|تحقق)/i.test(userPrompt);
+        const requiresVerification = MANDATORY_VERIFY_RE.test(userPrompt);
         if (requiresVerification && unverifiedConcludeNudges < 2) {
           unverifiedConcludeNudges++;
           this.history.push({
@@ -2989,11 +3012,11 @@ export class Agent {
 
       // Honest outcome: a plain reply that concludes WITHOUT the mandated
       // verification (nudges exhausted) is NOT a cleanly completed task.
-      if (this.supervisorGuards && turnToolCalls > 0 && !verifiedExecutionSuccess) {
+      if (this.supervisorGuards && turnToolCalls > 0 && this.filesWrittenTurn.size > 0 && !verifiedExecutionSuccess) {
         // Same current-turn scoping as the barrier above — a stale task from
         // session history must never downgrade THIS turn's honest outcome.
         const userPrompt = lastRealUserText(this.history).toLowerCase();
-        if (/(?:pytest|_verify|test_chaos|test|verify|اختبر|تحقق)/i.test(userPrompt)) this.turnOutcome = "unverified";
+        if (MANDATORY_VERIFY_RE.test(userPrompt)) this.turnOutcome = "unverified";
       }
       // NARRATION GUARD (live 07/11 hard-bench ×2): a SHORT text-only reply
       // on an active workspace task with ZERO tool calls the whole turn is
@@ -3054,6 +3077,9 @@ export class Agent {
     // RoundGuards since 1c) — report the REAL number, never the bare base.
     this.ui.warn(`Reached max tool iterations (${guards.budget(this.cfg.maxIterations)}). Write "continue" to keep going.`);
     } finally {
+      // ABORT-DRAIN: settle any in-flight tool execution BEFORE teardown
+      // flushes the snapshot ledger (a late write must land inside it).
+      try { await activeScan?.drain(); } catch { /* aborted mid-drain — teardown still proceeds */ }
       await this.runTeardown();
     }
   }

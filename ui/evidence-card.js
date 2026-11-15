@@ -110,6 +110,11 @@
     const stale = !!last && this.lastMutSeq > last.seq;
     let status, kind;
     if (this.outcome === "fatal" || this.lastFatal) { status = "Error: " + (this.lastFatal.slice(0, 160) || "runtime error"); kind = "error"; }
+    else if (this.outcome === "stream-error") { // synthesized card — the SSE stream broke before done arrived
+      const greenLive = !!(last && last.exitOk && !stale);
+      status = greenLive ? "Verified before the stream broke · exit 0" : "Interrupted: the stream broke before the turn ended";
+      kind = greenLive ? "verified" : "error";
+    }
     else if (last && last.exitOk && !stale) { status = "Verified: " + (last.summary || "green run") + " · exit 0"; kind = "verified"; }
     else if (last && last.exitOk && stale) { status = "Stale: edited after last green run"; kind = "stale"; }
     else if (last && !last.exitOk) { status = "Failed verification: " + (last.summary || "exit ≠ 0"); kind = "failed"; }
