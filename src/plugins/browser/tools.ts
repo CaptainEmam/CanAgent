@@ -132,7 +132,12 @@ export function makeBrowserTools(opts: BrowserToolOpts): Tool[] {
         "On search/results pages the answers are usually visible WITHOUT scrolling: click the [ref] result links directly.",
       parameters: {},
     },
-    run: async (): Promise<ToolResult> => {
+    run: async (_args, ctx): Promise<ToolResult> => {
+      // CONNECT-MODE GATE ORDERING FIX (deep dive 2026-11-15): a DOM snapshot
+      // reads the page the user is LOGGED INTO — gate BEFORE ensureSession,
+      // not after the content is already captured.
+      const denied = await connectGate(opts, ctx);
+      if (denied) return { output: denied };
       const { b, sessionId, targetId } = await ensureSession(opts);
       const snap = await b.captureDomSnapshot(sessionId);
       refs = snap.refs;
@@ -154,10 +159,13 @@ export function makeBrowserTools(opts: BrowserToolOpts): Tool[] {
     },
     run: async (args, ctx): Promise<ToolResult> => {
       const n = Number(args.ref);
-      if (!Number.isInteger(n) || !refs.has(n)) {
+      // CONNECT-MODE GATE ORDERING FIX (deep dive 2026-11-15): the gate used
+      // to live INSIDE the stale-ref error branch only, so a VALID ref clicked
+      // straight into the user's real Chrome with no approval ever requested.
+      // Gate first, validate the ref second.
       const denied = await connectGate(opts, ctx);
       if (denied) return { output: denied };
-
+      if (!Number.isInteger(n) || !refs.has(n)) {
         return {
           output: "ERROR: unknown or stale ref — take a FRESH browser_snapshot of this tab first, then click a [ref=N] from it.",
         };
@@ -271,11 +279,12 @@ export function makeBrowserTools(opts: BrowserToolOpts): Tool[] {
       parameters: { fullPage: "true to capture the whole scrollable page (optional)" },
     },
     run: async (args, ctx): Promise<ToolResult> => {
-      const { b, sessionId } = await ensureSession(opts);
-      const img = await b.screenshot(sessionId, args.fullPage === true);
+      // CONNECT-MODE GATE ORDERING FIX: capture AFTER approval, never before
+      // (in cdp mode the frame is the user's real session).
       const denied = await connectGate(opts, ctx);
       if (denied) return { output: denied };
-
+      const { b, sessionId } = await ensureSession(opts);
+      const img = await b.screenshot(sessionId, args.fullPage === true);
       const buf = Buffer.from(img.base64, "base64");
       const dir = path.join(opts.workspace(), ".canagent", "screenshots");
       fs.mkdirSync(dir, { recursive: true });
@@ -298,14 +307,12 @@ export function makeBrowserTools(opts: BrowserToolOpts): Tool[] {
       },
     },
     run: async (args, ctx): Promise<ToolResult> => {
-      const b = await ensureBrowser(opts);
+      // CONNECT-MODE GATE ORDERING FIX: even `list` connects to the user's
+      // real Chrome (their tab titles/URLs) — gate BEFORE ensureBrowser.
       const action = String(args.action ?? "list");
       const denied = await connectGate(opts, ctx);
       if (denied) return { output: denied };
-      if (action === "new" || action === "close") {
-        const denied = await connectGate(opts, ctx);
-        if (denied) return { output: denied };
-      }
+      const b = await ensureBrowser(opts);
       if (action === "list") {
         const pages = await b.targets();
         const body = pages

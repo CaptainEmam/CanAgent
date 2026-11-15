@@ -16,9 +16,13 @@ export interface GoalAnchorState {
   primary: string | null;
   /** مهام سابقة في نفس الجلسة (one-liners) — سياق تاريخي لا يعاد تنفيذه */
   completed: string[];
+  /** MISLABEL FIX (deep dive 2026-11-15): مهام انتهت aborted/unverified —
+   *  لا يجوز أن تُعلن COMPLETED ("do not redo")؛ تُعرض UNFINISHED حتى
+   *  يستأنفها المستخدم أو يكملها. تُنقل إلى completed عند الإثبات. */
+  unfinished: string[];
 }
 
-export const INITIAL_GOAL_STATE: GoalAnchorState = { primary: null, completed: [] };
+export const INITIAL_GOAL_STATE: GoalAnchorState = { primary: null, completed: [], unfinished: [] };
 
 const RESUME_RE = /^(?:continue|كمل|اكمل|أكمل|تابع)$/i;
 const MAX_COMPLETED = 8;
@@ -31,18 +35,36 @@ export function summarizePrompt(userText: string): string | null {
 }
 
 /** Reducer نقي: حالة المرساة + رسالة مستخدم جديدة → الحالة التالية.
- *  flagOn=false → الحالة كما هي حرفياً (no-op — السلوك القديم). */
+ *  flagOn=false → الحالة كما هي حرفياً (no-op — السلوك القديم).
+ *  MISLABEL FIX (deep dive 2026-11-15): lastTurnCompleted=false يعني أن
+ *  المهمة السابقة انتهت aborted/unverified/max-iterations — دفعها إلى
+ *  completed ("do not redo") كان يعلن شغلاً ناقصاً منجزاً. المهمة الناقصة
+ *  تذهب إلى unfinished (لا تُنسى ولا تُعلن منجزة)، وتُنقل إلى completed عند
+ *  إثبات الإنجاز. الافتراضي true يحفظ سلوك المتصلين القدامى (الاختبارات). */
 export function rotateGoalAnchor(
   prev: GoalAnchorState,
   userText: string,
   flagOn: boolean,
+  lastTurnCompleted = true,
 ): GoalAnchorState {
   if (!flagOn) return prev;
   const summary = summarizePrompt(userText);
   if (!summary) return prev;
-  if (!prev.primary) return { primary: summary, completed: [] };
+  const prevUnfinished = prev.unfinished ?? []; // legacy callers pass {primary, completed} only
+  if (!prev.primary) return { primary: summary, completed: prev.completed, unfinished: prevUnfinished };
   if (prev.primary === summary) return prev; // نفس المهمة (round لاحق لنفس الطلب)
-  return { primary: summary, completed: [...prev.completed, prev.primary].slice(-MAX_COMPLETED) };
+  if (lastTurnCompleted) {
+    return {
+      primary: summary,
+      completed: [...prev.completed, prev.primary].slice(-MAX_COMPLETED),
+      unfinished: prevUnfinished.filter((t) => t !== prev.primary), // resumed → proven → done
+    };
+  }
+  return {
+    primary: summary,
+    completed: prev.completed,
+    unfinished: [...prevUnfinished, prev.primary].slice(-MAX_COMPLETED),
+  };
 }
 
 /** سطر COMPLETED TASKS للحقن — null حين لا توجد مهام سابقة. */
@@ -51,6 +73,16 @@ export function completedTasksNote(completed: string[]): string | null {
   return (
     "COMPLETED TASKS (context history — do not redo): " +
     completed.map((t, i) => `${i + 1}. ${t.slice(0, 80)}`).join(" | ")
+  );
+}
+
+/** MISLABEL FIX: سطر UNFINISHED TASKS للحقن — المهام التي توقفت قبل
+ *  الإثبات (abort/unverified). الليبل الصادق: قد تحتاج استئنافاً. */
+export function unfinishedTasksNote(unfinished: string[]): string | null {
+  if (!unfinished?.length) return null;
+  return (
+    "UNFINISHED TASKS (stopped before verification — may need resuming; do not claim them done): " +
+    unfinished.map((t, i) => `${i + 1}. ${t.slice(0, 80)}`).join(" | ")
   );
 }
 

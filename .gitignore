@@ -23,6 +23,10 @@ node_modules-backup*.zip
 How_to_run.md.bak
 .test/.live-frame.jpg
 canagent.config.json
+# secrets live in dotfiles — never commit a user-created .env
+.env
+.env.*
+!.env.example
 # loop.test.cjs tool-simulation debris (unlink on failure paths can miss)
 .test/.t-*.txt
 og-*.txt

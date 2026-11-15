@@ -2351,6 +2351,35 @@ function scriptedAgent(script) {
     assert(note.startsWith("COMPLETED TASKS (context history — do not redo): 1. task one objective here | 2. create parser.py"),
       "goal f2) the note formats numbered entries");
 
+    // (f3) MISLABEL FIX (deep dive 2026-11-15): an INCOMPLETE previous turn is
+    // never promoted to "COMPLETED TASKS (do not redo)" — it moves to the
+    // UNFINISHED bucket (RESUME words keep it primary via the no-rotate path).
+    const incomplete = { primary: "unfinished task objective", completed: ["older finished task"], unfinished: [] };
+    const afterIncomplete = G.rotateGoalAnchor(incomplete, "task two objective here", true, false);
+    assert(afterIncomplete.primary === "task two objective here" &&
+      afterIncomplete.completed.length === 1 && afterIncomplete.completed[0] === "older finished task" &&
+      afterIncomplete.unfinished.length === 1 && afterIncomplete.unfinished[0] === "unfinished task objective",
+      "goal f3) an aborted/unverified task moves to UNFINISHED, never to COMPLETED");
+    assert(G.unfinishedTasksNote(afterIncomplete.unfinished).includes("UNFINISHED TASKS") &&
+      G.unfinishedTasksNote(afterIncomplete.unfinished).includes("may need resuming"),
+      "goal f3b) the UNFINISHED note renders an honest resume hint");
+    const afterComplete = G.rotateGoalAnchor(incomplete, "task two objective here", true, true);
+    assert(afterComplete.completed.length === 2 && afterComplete.completed[1] === "unfinished task objective" &&
+      afterComplete.unfinished.length === 0,
+      "goal f4) a genuinely completed task is still archived (default behavior unchanged)");
+    const resumedDone = G.rotateGoalAnchor(
+      { primary: "resumed task objective", completed: [], unfinished: ["resumed task objective"] },
+      "task three objective here", true, true,
+    );
+    assert(resumedDone.unfinished.length === 0 && resumedDone.completed.length === 1,
+      "goal f4b) a resumed-then-completed task leaves the UNFINISHED bucket (no duplicate)");
+    const resumed = G.rotateGoalAnchor({ primary: "unfinished task objective", completed: [], unfinished: [] }, "continue", true, false);
+    assert(resumed.primary === "unfinished task objective", "goal f5) 'continue' after an aborted turn keeps the task primary");
+    // legacy callers (no unfinished field) must not crash
+    const legacy = G.rotateGoalAnchor({ primary: "legacy task", completed: [] }, "new legacy task objective here", true, false);
+    assert(legacy.unfinished.length === 1 && legacy.unfinished[0] === "legacy task",
+      "goal f6) legacy {primary, completed} state still rotates safely");
+
     // (g) Tier2 ledger objective correction
     const BASE = "You compact a coding-agent transcript. OBJECTIVE: what the user originally asked for.";
     assert(G.compactSystemPrompt(BASE, false, []) === BASE, "goal g1) flag OFF → ledger system VERBATIM");

@@ -592,9 +592,12 @@ export class RefusalChallengeGuard {
    *  whenever a stale failure state made activeFailure true — the model had
    *  nothing left to do, so it re-reported, was re-challenged, explained,
    *  was advisory-redirected… a 5-report ping-pong the user had to stop.
-   *  A completion claim backed by a PASSING verification is believed and the
-   *  turn ends honestly; the GIVE-UP branch below is NOT exempted — a real
-   *  refusal is always challengeable). */
+ *  A completion claim backed by a PASSING verification is believed and the
+ *  turn ends honestly; the GIVE-UP branch IS also exempted when the user's
+ *  last message was a QUESTION (deep dive 2026-11-15: GIVE_UP_RE matches
+ *  benign advisory phrasing — "can help you outline…", "let me know how
+ *  you'd like to proceed" — and challenge-looping a legitimate answer to a
+ *  user question into a fake refusal was a false-refusal, not a catch). */
   shouldChallenge(input: {
     matchText: string;
     text: string;
@@ -625,7 +628,7 @@ export class RefusalChallengeGuard {
       );
     if (verifiedExecutionSuccess && !GIVE_UP_RE.test(matchText)) return false; // green-verified: believe the claim
     return (
-      (GIVE_UP_RE.test(matchText) && workspaceTask && !chatOnly) ||
+      (GIVE_UP_RE.test(matchText) && workspaceTask && !chatOnly && !askedQuestion) ||
       ((turnToolCalls === 0 || activeFailure || uncompletedTaskState) && claimLikeText && !askedQuestion && !chatOnly) ||
       (workspaceTask && zeroToolCodeDump && !askedQuestion && !chatOnly)
     );

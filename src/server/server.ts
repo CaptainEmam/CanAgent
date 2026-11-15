@@ -1614,6 +1614,15 @@ process.on("unhandledRejection", (reason) => {
 // on Windows TerminateProcess gives no chance, the 15s heartbeat covers it)
 for (const sig of ["SIGTERM", "SIGINT"] as const) {
   process.on(sig, () => {
+    // SHUTDOWN ABORT FIX (deep dive 2026-11-15): an in-flight run used to be
+    // killed by process.exit() with no abort — the run loop kept mutating the
+    // workspace during the save window and no final done event ever reached
+    // the client. Abort FIRST so the run unwinds into its honest teardown
+    // (snapshot flush + port cleanup), then persist, then exit.
+    if (busy && abortController) {
+      try { abortController.abort(); } catch { /* best effort */ }
+      agent.turnOutcome = agent.turnOutcome === "completed" ? "unverified" : agent.turnOutcome;
+    }
     for (const t of terms.values()) termKill(t); // panel terminals: no orphans
     void persistSession().catch((e) => {
       process.stderr.write(`shutdown auto-save failed: ${e instanceof Error ? e.message : String(e)}\n`);

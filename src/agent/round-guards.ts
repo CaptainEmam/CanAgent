@@ -24,8 +24,10 @@ export class RoundGuards {
   /** files that ate one 6-fail churn redirect and are one redirect away
    *  from a hard freeze (R5) */
   readonly freezePending = new Set<string>();
-  /** files frozen after a SECOND 6-fail churn redirect — write/edit is
-   *  hard-blocked until a green verification lifts the freeze (R5) */
+  /** files frozen after a SECOND 6-fail churn redirect — incremental edit is
+   *  hard-blocked until a green verification lifts the freeze (R5); a FULL
+   *  rewrite via write stays open as the prescribed escape (deep dive
+   *  2026-11-15: the old write-block made the escape itself unreachable) */
   readonly frozenFiles = new Set<string>();
   /** R7: adaptive budget — armed by any failing verification-class command,
    *  spent once by the next green run, clamped at +50% of the base budget */

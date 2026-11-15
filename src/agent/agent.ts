@@ -43,7 +43,7 @@ import {
   INSTALL_CMD_RE,
 } from "./evidence";
 import { AdaptiveThinkingController } from "./adaptive-thinking";
-import { rotateGoalAnchor, completedTasksNote, compactSystemPrompt, INITIAL_GOAL_STATE, type GoalAnchorState } from "./goal-anchor";
+import { rotateGoalAnchor, completedTasksNote, unfinishedTasksNote, compactSystemPrompt, INITIAL_GOAL_STATE, type GoalAnchorState } from "./goal-anchor";
 import {
   extractTaskTokens,
   evaluateTurnCompletion,
@@ -926,6 +926,10 @@ export class Agent {
    *  empty response mid-edit — file written, verification never ran — and the
    *  screen still said ✔ completed). Set on every early-return path in run(). */
   turnOutcome: "completed" | "empty-response" | "protocol-collapsed" | "unverified" | "max-iterations" | "fatal" | "environment-stalled" = "completed";
+  /** MISLABEL FIX (deep dive 2026-11-15): how the PREVIOUS turn really ended —
+   *  consumed by rotateGoalAnchor so an aborted/unverified task is never
+   *  promoted to the anchor's "COMPLETED TASKS (do not redo)" list. */
+  private lastTurnCompleted = false;
 
   /* ── REALITY-ANCHORED COLLAPSE (E2E 02/11 lesson) ─────────────────────
    * R2 locked protocol-collapsed (the model kept claiming "done" and the
@@ -1048,7 +1052,8 @@ export class Agent {
     const primaryNote = this.goalAnchorV2
       ? this.primaryObjective
         ? `\nCURRENT TASK OBJECTIVE (the latest user message — the active goal): ${this.primaryObjective}` +
-          ((n) => (n ? `\n${n}` : ""))(completedTasksNote(this.goalAnchorState.completed))
+          ((n) => (n ? `\n${n}` : ""))(completedTasksNote(this.goalAnchorState.completed)) +
+          ((n) => (n ? `\n${n}` : ""))(unfinishedTasksNote(this.goalAnchorState.unfinished ?? []))
         : ""
       : this.primaryObjective &&
           s.objective &&
@@ -1594,6 +1599,11 @@ export class Agent {
     this.primaryObjective = "";
     this.goalAnchorState = { ...INITIAL_GOAL_STATE };
     this.objectiveLedger = new ObjectiveGuardLedger();
+    // CROSS-SESSION LEDGER FIX: the Tier-2 compaction ledger belongs to the
+    // conversation that built it — carrying it into a fresh/restored session
+    // would inject the PREVIOUS task's summary as this session's own history.
+    this.compactSummary = null;
+    this.ledgerPending = null;
     this.history = [{ role: "system", content: this.buildSystemPrompt() }];
   }
 
@@ -1608,6 +1618,12 @@ export class Agent {
     this.sessionFiles.clear();
     this.primaryObjective = "";
     this.objectiveLedger = new ObjectiveGuardLedger();
+    // Same cross-session hygiene as resetHistory: drop the old conversation's
+    // compaction ledger and anchor state so a restored session starts clean
+    // (asymmetric with resetHistory before the 2026-11-15 fix).
+    this.compactSummary = null;
+    this.ledgerPending = null;
+    this.goalAnchorState = { ...INITIAL_GOAL_STATE };
     // NB: only PLAIN user rows are marked — prefixing <mresult rows would
     // break the restored-timeline parsers; the marker on the surrounding
     // user turn flags the whole transcript's provenance.
@@ -1682,7 +1698,7 @@ export class Agent {
       // GOAL ANCHOR V2: every real user message ROTATES the current objective;
       // the previous one joins COMPLETED TASKS (multi-task sessions stop
       // steering back to task 1 under compaction).
-      this.goalAnchorState = rotateGoalAnchor(this.goalAnchorState, userText, true);
+      this.goalAnchorState = rotateGoalAnchor(this.goalAnchorState, userText, true, this.lastTurnCompleted);
       if (this.goalAnchorState.primary) this.primaryObjective = this.goalAnchorState.primary;
     } else if (
       !this.primaryObjective &&
@@ -1856,6 +1872,12 @@ export class Agent {
       // observe the signal — without this check a user Stop could keep the
       // turn spinning for many more rounds (live 01/11: 29 rounds past stop).
       if (signal?.aborted) {
+        // ABORT OUTCOME FIX (deep dive 2026-11-15): an aborted turn used to
+        // keep the initializer's "completed" — runTeardown then treated it as
+        // finished (B3 learnings, objective-guard completion check) and the
+        // goal anchor promoted an unfinished task to COMPLETED. "unverified"
+        // is the honest default (the UI shows its own ⏹ stopped dim first).
+        this.turnOutcome = "unverified";
         this.ui.warn("stopped");
         return;
       }
@@ -1949,6 +1971,7 @@ export class Agent {
       } catch (err) {
         if (signal?.aborted) {
           this.history = this.history.slice(0, -1); // drop interrupted user turn
+          this.turnOutcome = "unverified"; // abort is NOT a completion (see abort-outcome fix at loop top)
           this.ui.warn("stopped");
           return;
         }
@@ -2920,11 +2943,6 @@ export class Agent {
       // turns into advisory mode by explaining the problem in plain text without
       // calling tools to fix it, do NOT exit the turn. Redirect it to apply
       // the fix with edit/write and verify.
-      // Advisory mode interceptor (both protocols):
-      // When a previous tool run produced errors or test failures, and the model
-      // turns into advisory mode by explaining the problem in plain text without
-      // calling tools to fix it, do NOT exit the turn. Redirect it to apply
-      // the fix with edit/write and verify.
       if (this.supervisorGuards && (lastRoundHadError || (hadPriorFailure && !pendingVerification))) {
         // ECHO BREAKER: this same diagnosis was already redirected once and
         // came back VERBATIM — a second identical redirect round is dead weight.
@@ -2934,6 +2952,12 @@ export class Agent {
           return;
         }
         echoBreaker.note(text);
+        // PRE-EXISTING FAILURE CARVE-OUT (deep dive 2026-11-15): with NO file
+        // mutation this turn, the failing round cannot be caused by the turn's
+        // own change — the rule-17 carve-out applies. The redirect then permits
+        // the honest report instead of criminalizing exactly what the prompt's
+        // CHURN_PAUSE / CROSS_FILE texts prescribe.
+        const preExistingFailure = this.filesWrittenTurn.size === 0;
         const av = advisoryGuard.observe();
         if (av.stop) {
           this.ui.warn("⚠ advisory mode after 2 redirects — turn ended.");
@@ -2944,8 +2968,14 @@ export class Agent {
           role: "user",
           content:
             "[system harness notice: automated guard, NOT user text] [action required] You diagnosed the problem in plain text, but did NOT issue an edit or write tool call to fix it. " +
-            "Explaining the fix to the user without executing it is FORBIDDEN right now. " +
-            "Apply the fix immediately with a real edit or write tool call on the file you identified, then run the tests via bash to verify." + langTail(this.history),
+            (preExistingFailure
+              ? // carve-out: nothing was mutated this turn, so this failure predates your change — reporting it honestly is CORRECT.
+                "However, NO file was modified this turn, so this failure may be PRE-EXISTING (it existed before your involvement). " +
+                "If your diagnosis shows the failure existed BEFORE your change, REPORT it in your final summary as a PRE-EXISTING failure — do NOT fix it and do NOT alter code outside the requested scope. " +
+                "Only if the failure IS caused by your current task's code, apply the fix immediately with a real edit or write tool call, then run the tests via bash to verify."
+              : "Explaining the fix to the user without executing it is FORBIDDEN right now. " +
+                "Apply the fix immediately with a real edit or write tool call on the file you identified, then run the tests via bash to verify.") +
+            langTail(this.history),
         });
         this.ui.warn(
           `⚠ advisory mode (explains instead of fixing) — redirected to apply the fix (${av.redirectN}/2)`,
@@ -3088,6 +3118,9 @@ export class Agent {
    *  listening (zombie-server prevention — no WinError 10048 next run).
    *  Runs on EVERY exit path of the turn, including aborts and throws. */
   private async runTeardown(): Promise<void> {
+    // MISLABEL FIX: record how THIS turn really ended before the next turn's
+    // rotateGoalAnchor consults it (abort paths set "unverified" honestly).
+    this.lastTurnCompleted = this.turnOutcome === "completed";
     await this.flushPendingSnapshot(); // ROADMAP 0.1: the last batch is snapshotted even at turn end
     void this.buildLedgerNow(); // ROADMAP 0.5: rebuild the state ledger OFF the turn (slot free)
     // OBJECTIVE GUARD (phase 2): a turn that ENDED "completed" with extracted
@@ -3397,18 +3430,22 @@ export class Agent {
       }
 
       // R5 — HARD FREEZE: this file burned TWO 6-fail churn redirects this turn
-      // without a single passing verification. More blind edits on it are
-      // forbidden — only a diagnostic-first path (then a full correct rewrite)
-      // can proceed, and the freeze lifts on a green verification.
+      // without a single passing verification. Blind edits on it are forbidden
+      // — only a diagnostic-first path (then a full correct rewrite) can
+      // proceed, and the freeze lifts on a green verification.
+      // FREEZE ESCAPE FIX (deep dive 2026-11-15): the gate used to block
+      // `write` too — the escape the message itself prescribes ("rewrite the
+      // file with write in ONE correct complete pass"). `write` IS the
+      // escape; only incremental `edit` stays frozen.
       if (
-        (call.name === "write" || call.name === "edit") &&
+        call.name === "edit" &&
         typeof call.args.path === "string" &&
         this.frozenFiles.has(normPath(call.args.path))
       ) {
         putResult(
           `EDIT FROZEN: ${call.args.path} failed 12+ edit rounds across two strategy redirects with NO passing verification. ` +
-            "Do NOT touch it again. Instead: (1) run ONE diagnostic that prints the FULL error (pytest -x --tb=long, or a direct import), " +
-            "(2) state the exact failing file:line:symbol, (3) rewrite the file with write in ONE correct complete pass. " +
+            "Do NOT patch it again. Instead: (1) run ONE diagnostic that prints the FULL error (pytest -x --tb=long, or a direct import), " +
+            "(2) state the exact failing file:line:symbol, (3) rewrite the WHOLE file with write in ONE correct complete pass — write is NOT blocked on frozen files. " +
             "The freeze lifts automatically the moment a verification command passes.",
         );
         this.ui.toolError(call.name, "file frozen: 2× churn redirect without verification");
@@ -3816,8 +3853,10 @@ export class Agent {
           ? realUserIdx[realUserIdx.length - 1]
           : realUserIdx[0];
     const completedNote = this.goalAnchorV2 ? completedTasksNote(this.goalAnchorState.completed) : null;
+    const unfinishedNote = this.goalAnchorV2 ? unfinishedTasksNote(this.goalAnchorState.unfinished ?? []) : null;
     let pinned = pinAt >= 0 ? rest[pinAt] : null;
-    if (pinned && completedNote) pinned = { ...pinned, content: pinned.content + "\n\n" + completedNote };
+    if (pinned && (completedNote || unfinishedNote))
+      pinned = { ...pinned, content: pinned.content + "\n\n" + [completedNote, unfinishedNote].filter(Boolean).join("\n") };
     const pinLen = pinned ? estimateTokens(pinned.content) + 4 : 0;
 
     // verbatim window: newest-first, keep while it fits. ATOMIC GROUPS
