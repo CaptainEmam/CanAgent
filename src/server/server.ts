@@ -1552,7 +1552,8 @@ server.listen(requestedPort, "127.0.0.1", () => {
 });
 
 process.on("uncaughtException", (err) => {
-  try { sendEvent(process.stdout as unknown as http.ServerResponse, { type: "fatal", error: String(err) }); } catch {}
+  // best-effort notify: stdout may already be closed (parent died) — the stderr line below is the guaranteed record
+  try { sendEvent(process.stdout as unknown as http.ServerResponse, { type: "fatal", error: String(err) }); } catch { /* fall through to stderr */ }
   process.stderr.write(`uncaught: ${err.stack ?? err}\n`);
 });
 

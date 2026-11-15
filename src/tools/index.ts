@@ -1214,6 +1214,25 @@ const editTool: Tool = {
   },
 };
 
+/** Same ceiling ast_read enforces: web-tree-sitter's parse is synchronous —
+ *  past this size the gate would freeze the event loop, and the anchor walk
+ *  adds nothing over plain string edit anyway. */
+const AST_GATE_MAX_BYTES = 4 * 1024 * 1024;
+
+/** Anchor matcher shared by semantic edit + ast_read: exact name, dotted
+ *  suffix (Class.method) or last segment. Returns ALL matches — callers turn
+ *  >1 into an explicit ambiguity error (first-match-wins could silently edit
+ *  the identically-named method of a sibling class). */
+function matchAnchorSymbols(symbols: AstSymbol[], anchor: string): AstSymbol[] {
+  const want = anchor.toLowerCase();
+  return symbols.filter(
+    (s) =>
+      s.name.toLowerCase() === want ||
+      s.name.toLowerCase().endsWith(`.${want}`) ||
+      s.name.toLowerCase().split(".").pop() === want,
+  );
+}
+
 /** Anchor-scoped edit: the oldString must live INSIDE the named symbol's
  *  body — a match elsewhere in the file cannot be touched. After the splice
  *  a tree-sitter parse bounces syntax-breaking replacements (only when the
@@ -1236,21 +1255,29 @@ async function semanticEditImpl(
       "EDIT NO-OP: oldString and newString are IDENTICAL — verify with a quick read/grep, then move to your NEXT concrete step. Your file was NOT modified.",
     );
   }
+  const stat = await fsp.stat(abs).catch(() => null);
+  if (stat && stat.size > AST_GATE_MAX_BYTES) {
+    throw new ToolError(
+      `File too large for semantic edit (${stat.size} bytes) — the AST gate would block the event loop; use plain edit (string matching) instead.`,
+    );
+  }
   const idx = await indexFile(abs);
   if (!idx || !idx.symbols.length) {
     throw new ToolError(`ANCHOR EDIT: no symbols indexed in ${p} — use plain edit (string matching) instead.`);
   }
-  const want = anchor.toLowerCase();
-  const sym = idx.symbols.find(
-    (s) =>
-      s.name.toLowerCase() === want ||
-      s.name.toLowerCase().endsWith(`.${want}`) ||
-      s.name.toLowerCase().split(".").pop() === want,
-  );
-  if (!sym) {
+  const matches = matchAnchorSymbols(idx.symbols, anchor);
+  if (!matches.length) {
     const known = idx.symbols.map((s) => `${s.startLine}-${s.endLine} ${s.name}`).join("\n  ");
     throw new ToolError(`ANCHOR NOT FOUND: "${anchor}" is not a symbol of ${p}.\nAvailable symbols:\n  ${known}`);
   }
+  if (matches.length > 1) {
+    const cands = matches.map((s) => `${s.startLine}-${s.endLine} ${s.name}`).join("\n  ");
+    throw new ToolError(
+      `ANCHOR AMBIGUOUS: "${anchor}" matches ${matches.length} symbols in ${p}. ` +
+        `Nothing was modified — re-run with the fully-qualified name:\n  ${cands}`,
+    );
+  }
+  const sym = matches[0];
   let content: string;
   try {
     content = await fsp.readFile(abs, "utf8");
@@ -1939,7 +1966,8 @@ const listTool: Tool = {
       if (e.isDirectory()) rows.push(`  [dir ] ${e.name}`);
       else {
         let size = 0;
-        try { size = (await fsp.stat(path.join(abs, e.name))).size; } catch {}
+        // size is display decoration — an entry that vanished or is unreadable just shows as 0 B
+        try { size = (await fsp.stat(path.join(abs, e.name))).size; } catch { /* keep size 0 */ }
         rows.push(`  [file] ${e.name} (${formatBytes(size)})`);
       }
     }
@@ -2064,7 +2092,7 @@ async function collectFiles(dir: string): Promise<string[]> {
   return out;
 }
 
-import { indexFile, syntaxBroken } from "./ast-indexer";
+import { indexFile, syntaxBroken, type AstSymbol } from "./ast-indexer";
 
 const BINARY_EXT = /\.(png|jpe?g|gif|bmp|ico|webp|pdf|zip|gz|tar|rar|7z|exe|dll|so|dylib|class|jar|wasm|bin|dat|db|sqlite|mp3|mp4|avi|mov|ttf|otf|woff2?|eot|psd|ai|sketch)$/i;
 function isProbablyBinary(file: string): boolean {
@@ -2099,21 +2127,23 @@ const astReadTool: Tool = {
       throw new ToolError(`File not found: ${p}`);
     }
     if (stat.isDirectory()) throw new ToolError(`ast_read needs a FILE path (got a directory): ${p}`);
-    if (stat.size > 4 * 1024 * 1024) throw new ToolError(`File too large for ast_read (${stat.size} bytes) — use read/grep instead.`);
+    if (stat.size > AST_GATE_MAX_BYTES) throw new ToolError(`File too large for ast_read (${stat.size} bytes) — use read/grep instead.`);
     const idx = await indexFile(abs);
     if (!idx) throw new ToolError(`ast_read does not support this file type: ${p} (use read/grep)`);
     const want = str(args, "symbol", false).toLowerCase();
     if (want) {
-      const sym = idx.symbols.find(
-        (s) =>
-          s.name.toLowerCase() === want ||
-          s.name.toLowerCase().endsWith(`.${want}`) ||
-          s.name.toLowerCase().split(".").pop() === want,
-      );
-      if (!sym) {
+      const matches = matchAnchorSymbols(idx.symbols, want);
+      if (!matches.length) {
         const known = idx.symbols.map((s) => `${s.startLine}-${s.endLine} ${s.name}`).join("\n  ");
         throw new ToolError(`Symbol "${args.symbol}" not found in ${p}.\nAvailable symbols:\n  ${known || "(none)"}`);
       }
+      if (matches.length > 1) {
+        const cands = matches.map((s) => `${s.startLine}-${s.endLine} ${s.name}`).join("\n  ");
+        throw new ToolError(
+          `Symbol "${args.symbol}" is AMBIGUOUS in ${p} (${matches.length} matches) — use the fully-qualified name:\n  ${cands}`,
+        );
+      }
+      const sym = matches[0];
       const lines = fs.readFileSync(abs, "utf8").split("\n");
       const body = lines
         .slice(sym.startLine - 1, sym.endLine)

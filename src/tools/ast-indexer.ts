@@ -195,12 +195,20 @@ export function indexWithRegex(src: string, lang: "py" | "js"): AstSymbol[] {
       });
     }
   }
+  // line → smallest indent of a mark starting there (O(1) lookup): the old
+  // marks.some() per scanned line cost O(lines × symbols) in this loop.
+  const markIndentAt = new Map<number, number>();
+  for (const mk of marks) {
+    const prev = markIndentAt.get(mk.line);
+    if (prev === undefined || mk.indent < prev) markIndentAt.set(mk.line, mk.indent);
+  }
   for (let k = 0; k < marks.length; k++) {
     const start = marks[k].line;
     let end = start;
     for (let j = start + 1; j < lines.length; j++) {
       const t = lines[j].trim();
-      if (t && marks.some((mk) => mk.line === j && mk.indent <= marks[k].indent)) break;
+      const otherIndent = markIndentAt.get(j);
+      if (t && otherIndent !== undefined && otherIndent <= marks[k].indent) break;
       if (lang === "py" && t && lines[j].search(/\S/) <= marks[k].indent && !/^\s*[)\]}]/.test(lines[j])) break;
       if (!t) continue;
       end = j;
@@ -222,7 +230,8 @@ const JS_RE = /\.(js|mjs|cjs|jsx|ts|tsx)$/i;
 
 /** هل المصير يحتوي ERROR nodes؟ null = لا محرك/امتداد غير مدعوم (البوابة
  *  تتخطى الفحص) — يقارن قبل/بعد التعديل حتى لا يعاقب ملفاً كان معطوباً
- *  أصلاً. */
+ *  أصلاً. يتشارك cache الفهرس: لو نفس المحتوى اتparse للتو في indexFile
+ *  بيرجع النتيجة المخزّنة بدل parse ثانٍ (semantic-edit كان بيعمل 3). */
 export async function syntaxBroken(absPath: string, source: string): Promise<boolean | null> {
   const ext = path.extname(absPath);
   const lang: "py" | "js" | null = PY_RE.test(ext) ? "py" : JS_RE.test(ext) ? "js" : null;
@@ -230,10 +239,16 @@ export async function syntaxBroken(absPath: string, source: string): Promise<boo
   if (!source.trim()) return false;
   const parsers = await wasmParsers();
   if (!parsers || !parsers[lang]) return null;
+  const hash = contentHash(source);
+  const cached = indexCache.get(absPath);
+  if (cached && cached.hash === hash) {
+    if (cached.hadError !== undefined) return cached.hadError;
+  }
   try {
     const tree = parsers[lang].parse(source);
     const broken = tree.rootNode.hasError;
     tree.delete?.(); // deep audit P2: never pin the WASM heap with a discarded tree
+    if (cached && cached.hash === hash) cached.hadError = broken; // fill in for regex-indexed entries
     return broken;
   } catch {
     return null;
@@ -247,7 +262,7 @@ export async function syntaxBroken(absPath: string, source: string): Promise<boo
  * → stale line ranges). Content-hash keys make staleness impossible by
  * construction. Entries are LRU-capped so huge sessions can't grow it. */
 const INDEX_CACHE_MAX = 96;
-const indexCache = new Map<string, { hash: string; index: AstIndex }>();
+const indexCache = new Map<string, { hash: string; index: AstIndex; hadError?: boolean }>();
 
 function contentHash(src: string): string {
   return createHash("sha256").update(src).digest("hex").slice(0, 24);
@@ -272,13 +287,28 @@ export async function indexFile(absPath: string, source?: string): Promise<AstIn
     indexCache.set(absPath, cached);
     return cached.index;
   }
-  const lineOf = (idx: number) => src.slice(0, idx).split("\n").length;
+  // line lookup: one O(n) pass builds the offset table, each query is a
+  // binary search — the old per-call slice+split cost O(symbols × filesize).
+  const lineStarts = [0];
+  for (let i = 0; i < src.length; i++) if (src.charCodeAt(i) === 10) lineStarts.push(i + 1);
+  const lineOf = (idx: number) => {
+    let lo = 0;
+    let hi = lineStarts.length - 1;
+    while (lo < hi) {
+      const mid = (lo + hi + 1) >>> 1;
+      if (lineStarts[mid] <= idx) lo = mid;
+      else hi = mid - 1;
+    }
+    return lo + 1;
+  };
   let result: AstIndex | null = null;
+  let hadError: boolean | undefined; // recorded for the syntax gate — a successful wasm parse answers syntaxBroken without a second parse
   const parsers = await wasmParsers();
   if (parsers && parsers[lang]) {
     try {
       const tree = parsers[lang].parse(src);
       try {
+        hadError = tree.rootNode.hasError;
         const out: AstSymbol[] = [];
         if (lang === "py") walkPython(src, tree.rootNode, out, null, lineOf);
         else walkJs(src, tree.rootNode, out, null, lineOf);
@@ -294,6 +324,6 @@ export async function indexFile(absPath: string, source?: string): Promise<AstIn
   if (indexCache.size >= INDEX_CACHE_MAX) {
     indexCache.delete(indexCache.keys().next().value as string); // evict oldest
   }
-  indexCache.set(absPath, { hash, index: result });
+  indexCache.set(absPath, { hash, index: result, hadError });
   return result;
 }

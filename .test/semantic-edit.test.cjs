@@ -103,6 +103,20 @@ const readAll = () => fs.readFileSync(pyPath, "utf8");
   );
   assert(js.output.includes("semantic edit") && fs.readFileSync(jsPath, "utf8").includes("return 42;"), "sem g) JS anchor edit lands");
 
+  /* ── (h) bare anchor matching 2 sibling methods → AMBIGUOUS, nothing edited
+   *     (deep-dive P2: first-match-wins could silently edit Aux.compute) ── */
+  reset();
+  const amb = await edit.run(
+    { path: "calc.py", oldString: "return x + 1", newString: "return x + 10", anchor: "compute" },
+    ctx(true),
+  ).then(() => null, (e) => e);
+  assert(
+    amb && String(amb.message).includes("ANCHOR AMBIGUOUS") &&
+      String(amb.message).includes("Calculator.compute") && String(amb.message).includes("Aux.compute"),
+    "sem h) bare duplicate anchor → ambiguity error listing BOTH candidates",
+  );
+  assert(readAll() === SAMPLE, "sem h2) nothing was modified on anchor ambiguity");
+
   console.log(fail === 0 ? `\nSEMANTIC EDIT: ${pass} PASS / 0 FAIL` : `\nSEMANTIC EDIT: ${pass} PASS / ${fail} FAIL`);
   try { fs.rmSync(WS, { recursive: true, force: true }); } catch { /* best-effort */ }
   process.exit(fail ? 1 : 0);
