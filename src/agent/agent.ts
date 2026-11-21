@@ -1518,7 +1518,7 @@ export class Agent {
 
   private toolSchemas(): object[] {
     const argType = (k: string) =>
-      /depth|offset|limit|timeout/i.test(k) ? "integer" : /replaceAll/i.test(k) ? "boolean" : "string";
+      /depth|offset|limit|timeout/i.test(k) ? "integer" : /replaceAll|append/i.test(k) ? "boolean" : "string";
     return [...this.tools.values()]
       .filter((t) => !t.spec.internal)
       .map((t) => ({
@@ -1826,6 +1826,9 @@ export class Agent {
     // consecutive generation-cut rounds (finish_reason "length" + nothing
     // produced) — reset the moment the model produces anything at all
     let lengthStreak = 0;
+    // consecutive truncated tool-call rounds (cut mid-<mtool> by maxTokens) —
+    // bounded separately from MalformedGuard so honest split feedback runs first
+    let truncatedCallStreak = 0;
     // context-exceed auto-shrinks this turn (bounded: 2 self-heals max)
     let ctxShrinks = 0;
     let emergencyWindow = false;
@@ -2355,13 +2358,34 @@ export class Agent {
       }
 
       const pushedText = collapseRepeatedBlocks(textClean);
-      // Recovered calls get REAL <mtool> blocks synthesized into the stored
-      // turn — on replay the model must see its own executed calls.
-      const historyContent = recoveredNoBlock.length
-        ? pushedText.trim() +
-          recoveredNoBlock.map((c) => `\n<mtool>\n${JSON.stringify({ name: c.name, args: c.args })}\n</mtool>`).join("")
-        : pushedText.trim();
-      if (!this.harmonyFamily || pushedText.trim() || nativeMeta.length || collect.length || recoveredNoBlock.length) {
+      // HISTORY HYGIENE (Deep RCA 22/11 webpage-canagent): when maxTokens cuts
+      // off an unclosed <mtool> block (e.g. an 18 KB half-written HTML/CSS call),
+      // storing the giant broken corpse in this.history bloats every future
+      // prompt by ~6k tokens and teaches the model to imitate the broken shape.
+      // Store ONLY the short narration prefix + a compact 1-line stub instead.
+      const hasTruncatedCall = calls.some((c) => c.args.__truncated === true);
+      const cutMidMtool =
+        choice?.finishReason === "length" &&
+        /<mtool\b/i.test(text) &&
+        !/<\/mtool>\s*$/i.test(text.trim()) &&
+        roundCalls.length === 0 &&
+        nativeMeta.length === 0;
+      let historyContent: string;
+      if (hasTruncatedCall || (cutMidMtool && calls.length === 0)) {
+        const beforeTag = pushedText.split(/<mtool\b/i)[0].trim().slice(0, 240);
+        const firstTrunc = calls.find((c) => c.args.__truncated === true);
+        const targetHint = firstTrunc && typeof firstTrunc.args.path === "string" ? ` to ${firstTrunc.args.path}` : "";
+        const stub = `[truncated <mtool> call${targetHint} — cut off by max_tokens at ${text.length} chars]`;
+        historyContent = beforeTag ? `${beforeTag}\n${stub}` : stub;
+      } else {
+        // Recovered calls get REAL <mtool> blocks synthesized into the stored
+        // turn — on replay the model must see its own executed calls.
+        historyContent = recoveredNoBlock.length
+          ? pushedText.trim() +
+            recoveredNoBlock.map((c) => `\n<mtool>\n${JSON.stringify({ name: c.name, args: c.args })}\n</mtool>`).join("")
+          : pushedText.trim();
+      }
+      if (!this.harmonyFamily || historyContent || nativeMeta.length || collect.length || recoveredNoBlock.length) {
         this.history.push({
           role: "assistant",
           content: this.gemmaFamily && this.nativeTools && nativeMeta.length ? "" : historyContent,
@@ -2373,6 +2397,7 @@ export class Agent {
       }
       for (const r of collect) this.pushToolResult(r.name, r.output, r.test, r.native);
       let executedFinal = 0;
+      let executedRealTools = collect.length;
       const nativeNorm = nativeMeta.flatMap((tc) => this.normalizeNativeCall(tc));
       const nativeCalls: ParsedToolCall[] = nativeNorm.map((n) => n.call);
       const merged = [...calls, ...nativeCalls];
@@ -2400,7 +2425,20 @@ export class Agent {
         }
         turnToolCalls++;
         executedFinal++;
+        if (call.args.__truncated !== true) executedRealTools++;
         await this.execToolCall(call, undefined, roundOutputs, native, signal);
+      }
+      if (executedRealTools > 0) {
+        truncatedCallStreak = 0;
+      } else if (hasTruncatedCall) {
+        truncatedCallStreak++;
+        if (truncatedCallStreak >= 4) {
+          this.ui.warn(
+            `⚠ ${truncatedCallStreak} consecutive tool calls truncated by maxTokens${this.cfg.maxTokens ? ` (${this.cfg.maxTokens})` : ""} — stopped. Split the task or raise Max generation in Settings.`,
+          );
+          this.lockCollapsed();
+          return;
+        }
       }
       if (scan.mutatingHeld > 0)
         this.ui.warn("⚠ batching law: 2 file writes/edits max per round — first 2 executed, rest deferred with explicit notices");
@@ -2882,8 +2920,32 @@ export class Agent {
         return;
       }
       // The model tried to call a tool but botched the syntax (NO valid block
-      // executed this round) — corrective feedback, then retry the SAME action.
+      // executed this round) — first check if the server actually cut off the
+      // tool call at finish_reason="length" (Deep RCA 22/11: do NOT blame
+      // "malformed protocol" when the real cause is maxTokens truncation!).
       if (looksLikeMalformedToolCall(text) || failedBlocks.length > 0) {
+        if (choice?.finishReason === "length" && /<mtool\b/i.test(text) && !/<\/mtool>\s*$/i.test(text.trim())) {
+          truncatedCallStreak++;
+          const capNote = this.cfg.maxTokens ? ` (maxTokens=${this.cfg.maxTokens})` : "";
+          const sizeKb = Math.round(text.length / 100) / 10;
+          if (truncatedCallStreak >= 4) {
+            this.ui.warn(
+              `⚠ ${truncatedCallStreak} consecutive tool calls truncated by maxTokens${capNote} — stopped. Split the task or raise Max generation in Settings.`,
+            );
+            this.lockCollapsed();
+            return;
+          }
+          this.pushToolResult(
+            "protocol",
+            `ERROR: your tool call (${sizeKb}k chars) was CUT OFF mid-output by the generation token limit${capNote} (finish_reason=length) before </mtool> was reached — your syntax was NOT the problem, the payload was simply too large.\n` +
+              "SPLIT the work immediately:\n" +
+              "1. For web/multi-part projects, create SEPARATE focused files (e.g. styles.css, app.js, index.html) instead of one huge file.\n" +
+              '2. For any single file > ~100 lines, write ONLY the first ~80-100 lines with write, then append remaining chunks using write with "append": true.\n' +
+              "3. Keep EVERY tool call under ~3,500 characters (~100 lines). Never wrap a giant file inside a generator script.",
+          );
+          this.ui.warn(`⚠ tool call (${sizeKb}k chars) truncated by maxTokens${capNote} — asked model to split`);
+          continue;
+        }
         // A1-5 — MalformedGuard (broken-block site): total cap, identical-body
         // structural feedback, junk store, and the shared streak live there.
         const mv = malformedGuard.observeBroken(failedBlocks, text, this.harmonyFamily);
@@ -3352,15 +3414,18 @@ export class Agent {
     }
     try {
       if (call.args.__truncated === true) {
+        const rawChars = typeof call.args.__rawChars === "number" ? call.args.__rawChars : 0;
+        const sizeNote = rawChars > 0 ? ` (~${Math.round(rawChars / 100) / 10}k chars)` : "";
+        const capNote = this.cfg.maxTokens ? ` (maxTokens=${this.cfg.maxTokens})` : "";
+        const target = typeof call.args.path === "string" && call.args.path ? call.args.path : "the target file";
         putResult(
-          "ERROR: your tool-call JSON was CUT OFF mid-string (I received only a partial call).\n" +
-            "Do NOT repeat the same giant call. Instead:\n" +
-            "1. SPLIT it: write the FIRST ~1500 characters now, then APPEND the rest in consecutive edit calls " +
-            "(each oldString = the exact last line you just wrote).\n" +
-            "2. Keep every tool-call JSON SMALL: the whole call should stay under ~2000 characters.\n" +
-            "3. Inside JSON strings escape every `\"` as `\\\"` and every newline as `\\n` — one missed escape breaks the whole call.",
+          `ERROR: your ${call.name} call for "${target}"${sizeNote} was CUT OFF mid-string by the output token ceiling${capNote} before </mtool> closed — the file was NOT written.\n` +
+            "Do NOT repeat one giant call and do NOT put a giant HTML/CSS/JS string inside a Python generator script. Instead:\n" +
+            "1. For multi-part projects (like web pages), split into SEPARATE focused files (e.g., styles.css, app.js, index.html) so every file stays small and clean.\n" +
+            `2. For any single file > ~100 lines, write ONLY the first ~80-100 lines now with write, then add the remaining sections with write(..., "append": true) — no oldString matching needed!\n` +
+            "3. Keep EVERY tool-call JSON under ~3,500 characters (~100 lines) so it always finishes well before the token limit.",
         );
-        this.ui.toolError(call.name, "call JSON truncated — asked model to split the work");
+        this.ui.toolError(call.name, `call truncated by maxTokens${capNote}${sizeNote} — asked model to split`);
         return;
       }
       if (!tool) {

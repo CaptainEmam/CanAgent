@@ -598,28 +598,30 @@ function withFileLock<T>(abs: string, fn: () => Promise<T>): Promise<T> {
 const pollutionReposts = new Map<string, true>();
 
 /** Shared write core: save + diff + python-syntax note (used by writeTool and
- *  the write→edit lift). */
-function writeImpl(abs: string, p: string, content: string, cwd?: string): Promise<ToolResult> {
-  return withFileLock(abs, () => writeImplUnlocked(abs, p, content, cwd));
+ *  the write→edit lift). When `append` is true, atomically appends to an
+ *  existing file under the same per-path file lock (or creates it if absent). */
+function writeImpl(abs: string, p: string, content: string, cwd?: string, append = false): Promise<ToolResult> {
+  return withFileLock(abs, () => writeImplUnlocked(abs, p, content, cwd, append));
 }
-async function writeImplUnlocked(abs: string, p: string, content: string, cwd?: string): Promise<ToolResult> {
+async function writeImplUnlocked(abs: string, p: string, content: string, cwd?: string, append = false): Promise<ToolResult> {
   const shadow = dependencyShadowError(p);
   if (shadow) throw new ToolError(shadow);
   const hook = globalHookError(p);
   if (hook) throw new ToolError(hook);
   await fsp.mkdir(path.dirname(abs), { recursive: true });
   const existed = fs.existsSync(abs);
-  // old content for a real OpenCode-style diff (overwrites only)
+  // old content for a real OpenCode-style diff (overwrites & appends)
   let oldText: string | undefined;
   if (existed) {
     try { oldText = await fsp.readFile(abs, "utf8"); } catch { oldText = undefined; }
   }
+  const finalContent = append && existed && oldText !== undefined ? oldText + content : content;
   // PHANTOM-WORK REJECTION, recalibrated (session RCA 06/11: the 9-line
   // lecture burned context and still cost a round). FIRST identical rewrite
   // is an honest, friendly no-op success — the model just moves on. A REPEAT
   // (same path, still zero-change) is the phantom-work loop → hard ERROR so
   // the failure-streak machinery engages.
-  if (existed && oldText !== undefined && oldText === content) {
+  if (existed && oldText !== undefined && oldText === finalContent) {
     const seen = (noOpWrites.get(abs) ?? 0) + 1;
     noOpWrites.delete(abs);
     noOpWrites.set(abs, seen); // re-insert at the tail — keeps FIFO eviction honest
@@ -629,7 +631,7 @@ async function writeImplUnlocked(abs: string, p: string, content: string, cwd?: 
       noOpWrites.delete(oldest);
     }
     if (seen === 1) {
-      const lines0 = countLines(content);
+      const lines0 = countLines(finalContent);
       return {
         output: `OK — no change: ${p} already contains exactly this content (now ${lines0} lines). Do not rewrite this file; proceed to the NEXT concrete step.`,
       };
@@ -641,13 +643,14 @@ async function writeImplUnlocked(abs: string, p: string, content: string, cwd?: 
     );
   }
   noOpWrites.delete(abs);
-  await atomicWrite(abs, content);
-  const lines = countLines(content);
+  await atomicWrite(abs, finalContent);
+  const lines = countLines(finalContent);
   let meta;
-  try { meta = diffForWrite(content, oldText); } catch { meta = undefined; }
+  try { meta = diffForWrite(finalContent, oldText); } catch { meta = undefined; }
   // "(now N lines)" — the computed fact after the save (2026-11-13): the
   // model ends a line-count task from THIS number, no read/visual recount.
-  let output = `${existed ? "Overwrote" : "Created"} ${p} (now ${lines} lines)`;
+  const verb = append && existed ? "Appended to" : existed ? "Overwrote" : "Created";
+  let output = `${verb} ${p} (now ${lines} lines)`;
   // REMOVED-LINES REPORT (bench-0 verifier finding, 2026-11-13): two live
   // runs "completed" the 20-line task while DROPPING one of the original 10
   // lines — the old result never said what vanished. Overwrites now report
@@ -655,7 +658,7 @@ async function writeImplUnlocked(abs: string, p: string, content: string, cwd?: 
   // (when something was removed) the literal lost lines, computed IN CODE —
   // never from the model's own claim.
   if (existed && oldText !== undefined) {
-    const d = lineDiffReport(oldText, content);
+    const d = lineDiffReport(oldText, finalContent);
     output += `, was ${d.wasLines} — vs previous: +${d.added} −${d.removed}`;
     meta = { ...(meta ?? {}), addedLines: d.added, removedLines: d.removed, wasLines: d.wasLines };
     if (d.removed > 0) {
@@ -670,7 +673,7 @@ async function writeImplUnlocked(abs: string, p: string, content: string, cwd?: 
   // IMMEDIATELY (same round) instead of letting pytest discover them later.
   // Never blocks the save — the note tells the model when to ignore it.
   if (p.toLowerCase().endsWith(".py")) {
-    const synErr = await pySyntaxCheck(content, cwd);
+    const synErr = await pySyntaxCheck(finalContent, cwd);
     if (synErr)
       output +=
         `\nNOTE: saved, but a Python syntax check FAILED (${synErr}). ` +
@@ -1110,10 +1113,15 @@ const writeTool: Tool = {
   spec: {
     name: "write",
     description:
-      "Create a new file or completely replace an existing one. Parent directories are created automatically. " +
-      "Replaces the whole file — to modify an existing file prefer edit; if you rewrite, every unchanged original line must stay identical " +
+      "Create a new file or replace an existing one (or append to it when append=true). Parent directories are created automatically. " +
+      "For large files (>100 lines), write the first chunk with append=false and add remaining chunks with append=true so each call stays small. " +
+      "To modify part of an existing file prefer edit; if you rewrite, every unchanged original line must stay identical " +
       "(the result reports any REMOVED original lines).",
-    parameters: { path: "File path", content: "Full file content to write" },
+    parameters: {
+      path: "File path",
+      content: "File content to write (or chunk to append when append=true)",
+      append: "Optional boolean: set true to append content to the end of an existing file (default false replaces the file)",
+    },
     needsPermission: "write",
   },
   run: async (args, ctx) => {
@@ -1197,7 +1205,7 @@ const writeTool: Tool = {
     }
     const p = str(args, "path");
     const abs = await resolveMutableInCwd(ctx, p);
-    const res = await writeImpl(abs, p, args.content, ctx.cwd);
+    const res = await writeImpl(abs, p, args.content, ctx.cwd, args.append === true);
     if (pollutionWarning) res.output += pollutionWarning;
     return res;
   },

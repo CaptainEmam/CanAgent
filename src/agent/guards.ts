@@ -497,19 +497,19 @@ export class MalformedGuard {
       : text.replace(/\s+/g, "")).slice(0, 400);
     this.brokenSigStreak = brokenSig && brokenSig === this.lastBrokenSig ? this.brokenSigStreak + 1 : 0;
     this.lastBrokenSig = brokenSig;
-    const junkSample = (failedBlocks.length ? failedBlocks.join("\n") : text)
-      .replace(/\s+/g, " ").trim().slice(0, 300);
-    // LIVE 11/11 (mario session RCA): a LARGE write in ONE <mtool> call breaks
-    // its own JSON escaping — 4 consecutive malformed calls ended the turn
-    // (protocol-collapsed) with the file never written. When the broken body
-    // is clearly a big write/edit, the feedback must TEACH THE SPLIT instead
-    // of quoting bytes: write ~40 lines → append via edit → verify.
+    const rawBroken = (failedBlocks.length ? failedBlocks.join("\n") : text).trim();
+    const junkSample = rawBroken.replace(/\s+/g, " ").slice(0, 300);
+    // LIVE 11/11 (mario session RCA) + Deep RCA 22/11 (webpage-canagent):
+    // a LARGE write/edit in ONE <mtool> call either hits maxTokens or breaks
+    // its own JSON escaping. Check rawBroken.length (NOT the 300-char clipped
+    // junkSample, which made `length > 900` dead code!) and teach clean
+    // multi-file / chunked-append splitting immediately.
     const bigWriteIntent =
-      /"name"\s*:\s*"(write|edit)"/.test(junkSample) && junkSample.length > 900;
+      /"name"\s*:\s*"(write|edit)"/.test(rawBroken) && rawBroken.length > 900;
     if (bigWriteIntent) {
-      const pathMatch = /"path"\s*:\s*"((?:[^"\\]|\\.)*)"/.exec(junkSample);
+      const pathMatch = /"path"\s*:\s*"((?:[^"\\]|\\.)*)"/.exec(rawBroken);
       const target = pathMatch ? pathMatch[1] : "the target file";
-      const sizeKb = Math.round(junkSample.length / 100) / 10;
+      const sizeKb = Math.round(rawBroken.length / 100) / 10;
       let storeJunkBig: string | null = null;
       if (harmonyFamily && junkSample.slice(0, 80) !== this.lastJunkStored) {
         this.lastJunkStored = junkSample.slice(0, 80);
@@ -519,12 +519,12 @@ export class MalformedGuard {
       return {
         ...NO_MALFORMED,
         inject:
-          `ERROR: your ${sizeKb}k-char write for "${target}" BROKE its own JSON — one call cannot carry it.\n` +
-          `SPLIT IT (proven live): 1) write ONLY the first ~40 lines (small JSON). ` +
-          `2) extend with edit: oldString = the EXACT current last line, newString = that line + the next ~40 lines. Repeat. ` +
-          `3) after every 2-3 chunks: bash python -m compileall -q "<target>" to catch syntax slips early. ` +
-          `Your broken attempt referenced: ${target.slice(0, 120)}`,
-        warn: "⚠ large write broke its own JSON — split-into-chunks feedback sent",
+          `ERROR: your ${sizeKb}k-char write/edit for "${target}" was TOO LARGE for a single tool call (it broke or hit the output token limit).\n` +
+          `DO NOT retry one giant file or wrap a giant file inside a generator script. SPLIT IT NOW:\n` +
+          `1) For web/multi-part projects, create SEPARATE focused files (e.g. styles.css, app.js, index.html) instead of one monolithic file.\n` +
+          `2) For any single file > ~100 lines, write ONLY the first ~80-100 lines with write, then append the next ~80-100 lines using write with "append": true: {"name":"write","args":{"path":"${target.slice(0, 120)}","content":"...next chunk...","append":true}}.\n` +
+          `3) Keep EVERY single tool call under ~3,500 characters (~100 lines) so it ALWAYS completes cleanly.`,
+        warn: `⚠ large write (${sizeKb}k chars) broke/truncated — split-into-chunks feedback sent`,
         storeJunk: storeJunkBig,
       };
     }

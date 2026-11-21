@@ -86,6 +86,31 @@ function balanceBraces(s: string): string {
   return out;
 }
 
+/** String-aware truncation check: returns true when a JSON tool-call body was
+ *  genuinely cut off mid-stream (still inside a string literal OR with open
+ *  structural braces/brackets remaining outside strings). Braces `{}` inside
+ *  code strings (CSS, HTML, JS/TS, JSON, Python f-strings) are ignored so
+ *  truncated large writes are always detected accurately. */
+export function isTruncatedJson(s: string): boolean {
+  let inStr = false;
+  let esc = false;
+  let depth = 0;
+  let sawOpen = false;
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i];
+    if (esc) { esc = false; continue; }
+    if (inStr) {
+      if (ch === "\\") esc = true;
+      else if (ch === '"') inStr = false;
+      continue;
+    }
+    if (ch === '"') { inStr = true; continue; }
+    if (ch === "{" || ch === "[") { sawOpen = true; depth++; }
+    else if (ch === "}" || ch === "]") { depth--; }
+  }
+  return inStr || (sawOpen && depth > 0);
+}
+
 /** Parse one tool-call JSON body, tolerating trailing commas / single quotes /
  *  misplaced extra braces. Fields the model wrote at the top level (instead of
  *  inside args) are merged into args — a very common gemma slip. */
@@ -103,21 +128,22 @@ function parseToolJson(body: string, out: ParsedToolCall[]): void {
   const rescued = salvaged ?? rescueDoubleEscapedWrite(body) ?? rescueFullyEscaped(body); // complete-but-escaped writer blocks
   if (rescued) { out.push(rescued); return; }
   // tolerate truncated JSON whose args string got cut by the token limit —
-  // ONLY when the body genuinely lacks a closing structure, never for a
-  // complete-but-broken body (that gets repair/protocol feedback instead)
+  // ONLY when the body genuinely lacks a closing structure (string-aware so
+  // `{}` inside CSS/JS/HTML/Python code never hides a real mid-string cutoff).
   const nameMatch = /"name"\s*:\s*"([a-z_-]+)"/.exec(body);
-  const pathMatch = /"path"\s*:\s*"([^"]+)"/.exec(body);
-  const looksCutOff = !/\}[\s\S]*\}/.test(body.replace(/\\./g, "")); // no two structural closers
-  if (nameMatch && pathMatch && looksCutOff) {
+  const pathMatch = /"path"\s*:\s*"((?:[^"\\]|\\.)+)"/.exec(body);
+  const looksCutOff = isTruncatedJson(body);
+  if (nameMatch && looksCutOff) {
     const name = nameMatch[1];
     if (name === "write" || name === "edit") {
       out.push({
         name,
         args: {
-          path: pathMatch[1],
+          path: pathMatch ? jsonUnescape(pathMatch[1]) : "(file path cut off)",
           // content cut mid-string → refuse to guess; the agent will re-ask
           ...(name === "edit" ? { oldString: "", newString: "" } : {}),
           __truncated: true,
+          __rawChars: body.length,
         },
       });
     }
@@ -358,7 +384,7 @@ export function callSignature(call: ParsedToolCall): string {
     case "edit":
       return `edit\u0000${String(a.path ?? "")}\u0000${String(a.oldString ?? "")}`;
     case "write":
-      return `write\u0000${String(a.path ?? "")}\u0000${String(a.content ?? "")}`;
+      return `write\u0000${String(a.path ?? "")}\u0000${a.append === true ? "append\u0000" : ""}${String(a.content ?? "")}`;
     case "bash":
       return `bash\u0000${String(a.command ?? "")}`;
     default:
