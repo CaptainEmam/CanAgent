@@ -1052,6 +1052,86 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
       return json(res, 200, { ok: true, root, tree: buildTree(root) });
     }
 
+    /* ── FILE VIEWER (safe read-only preview for the sidebar Files panel) ── */
+    if (p === "/api/fs/read" && req.method === "GET") {
+      const rel = String(url.searchParams.get("rel") ?? "").replace(/\\/g, "/").replace(/^\/+/, "");
+      const root = path.resolve(getCwd());
+      const abs = path.resolve(root, rel);
+      const inside = path.relative(root, abs);
+      if (!rel || inside.startsWith("..") || path.isAbsolute(inside)) {
+        return json(res, 200, { ok: false, error: "path outside workspace" });
+      }
+      try {
+        if (!fs.existsSync(abs)) {
+          return json(res, 200, { ok: false, error: "file not found" });
+        }
+        const realRoot = fs.realpathSync(root);
+        const realAbs = fs.realpathSync(abs);
+        const realInside = path.relative(realRoot, realAbs);
+        if (realInside.startsWith("..") || path.isAbsolute(realInside)) {
+          return json(res, 200, { ok: false, error: "path outside workspace" });
+        }
+        const st = fs.statSync(realAbs);
+        if (st.isDirectory()) {
+          return json(res, 200, { ok: false, error: "directory" });
+        }
+        const name = path.basename(realAbs);
+        const ext = path.extname(name).replace(/^\./, "").toLowerCase();
+        const imgMimes: Record<string, string> = {
+          png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg",
+          gif: "image/gif", webp: "image/webp", bmp: "image/bmp", ico: "image/x-icon",
+        };
+        if (imgMimes[ext]) {
+          const MAX_IMG = 4 * 1024 * 1024;
+          if (st.size > MAX_IMG) {
+            return json(res, 200, { ok: true, kind: "binary", rel, name, ext, size: st.size, mtimeMs: st.mtimeMs });
+          }
+          const buf = fs.readFileSync(realAbs);
+          return json(res, 200, {
+            ok: true,
+            kind: "image",
+            rel,
+            name,
+            ext,
+            mime: imgMimes[ext],
+            dataUrl: `data:${imgMimes[ext]};base64,${buf.toString("base64")}`,
+            size: st.size,
+            mtimeMs: st.mtimeMs,
+          });
+        }
+        const MAX_TEXT = 512 * 1024;
+        const readLen = Math.min(st.size, MAX_TEXT);
+        const buf = Buffer.alloc(readLen);
+        if (readLen > 0) {
+          const fd = fs.openSync(realAbs, "r");
+          try { fs.readSync(fd, buf, 0, readLen, 0); } finally { fs.closeSync(fd); }
+        }
+        // Detect binary files by scanning the leading 8 KB for NUL bytes
+        const probeLen = Math.min(buf.length, 8192);
+        let isBinary = false;
+        for (let i = 0; i < probeLen; i++) {
+          if (buf[i] === 0) { isBinary = true; break; }
+        }
+        if (isBinary) {
+          return json(res, 200, { ok: true, kind: "binary", rel, name, ext, size: st.size, mtimeMs: st.mtimeMs });
+        }
+        const content = buf.toString("utf8");
+        return json(res, 200, {
+          ok: true,
+          kind: "text",
+          rel,
+          name,
+          ext,
+          size: st.size,
+          mtimeMs: st.mtimeMs,
+          truncated: st.size > MAX_TEXT,
+          content,
+        });
+      } catch (e) {
+        return json(res, 200, { ok: false, error: e instanceof Error ? e.message : String(e) });
+      }
+    }
+
     /* ── LIVE TERMINAL (panel Terminal section — multi-path sessions) ── */
     if (p === "/api/term/new" && req.method === "POST") {
       // SESSION CAP: reap one dead session if the map is full, then refuse if

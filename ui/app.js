@@ -11,9 +11,105 @@ const PTAB_ICONS = {
   browser: `<svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" style="display:block;flex:none"><circle cx="8" cy="8" r="6.2"/><path d="M1.8 8h12.4M8 1.8c1.9 1.7 2.8 3.7 2.8 6.2s-.9 4.5-2.8 6.2c-1.9-1.7-2.8-3.7-2.8-6.2s.9-4.5 2.8-6.2z"/></svg>`,
   terminal: `<svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" style="display:block;flex:none"><rect x="2.2" y="3" width="11.6" height="10" rx="1.5"/><path d="M4.6 6l2.4 2-2.4 2M8.6 10.4h3"/></svg>`,
 };
-/* file-tree row icons — same family at 12px (folder / document) */
-const TREE_ICON_DIR = `<svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" style="display:block"><path d="M1.8 4.1c0-.7.6-1.3 1.3-1.3h2.9l1.4 1.5h5.5c.7 0 1.3.6 1.3 1.3v6.2c0 .7-.6 1.3-1.3 1.3H3.1c-.7 0-1.3-.6-1.3-1.3V4.1z"/></svg>`;
-const TREE_ICON_FILE = `<svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" style="display:block"><path d="M3.5 1.8h5.2L12.2 5.3v8.9c0 .7-.6 1.3-1.3 1.3H3.5c-.7 0-1.3-.6-1.3-1.3V3.1c0-.7.6-1.3 1.3-1.3z"/><path d="M8.7 1.8v3.5h3.5"/></svg>`;
+/* colored file-tree vector icons — zero emojis, crisp 14px SVGs */
+const TREE_CHEVRON_SVG = `<svg viewBox="0 0 16 16" width="11" height="11" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3.5L10.5 8 6 12.5"/></svg>`;
+function treeFolderColor(name) {
+  const n = String(name || "").toLowerCase();
+  if (n === "src" || n === "lib" || n === "core" || n === "app") return "#38bdf8";
+  if (n === "ui" || n === "web" || n === "public" || n === "styles" || n === "components") return "#a78bfa";
+  if (n === "test" || n === "tests" || n === ".test" || n === "__tests__" || n === "spec") return "#34d399";
+  if (n === "docs" || n === "doc") return "#2dd4bf";
+  if (n === "assets" || n === "images" || n === "img" || n === "media" || n === "icons") return "#f472b6";
+  if (n === "config" || n === "scripts" || n === ".tools" || n === "tools") return "#fb923c";
+  if (n === "dist" || n === "build" || n === "out") return "#94a3b8";
+  return "#eab308";
+}
+function treeFileMeta(name) {
+  const lower = String(name || "").toLowerCase();
+  const ext = lower.includes(".") ? lower.split(".").pop() : "";
+  if (lower === "dockerfile" || lower.startsWith("dockerfile.")) return { color: "#38bdf8", kind: "box", lang: "Docker" };
+  if (lower === "package.json" || lower === "tsconfig.json") return { color: "#f59e0b", kind: "braces", lang: "JSON" };
+  if (lower === "makefile" || lower === "cmakelists.txt") return { color: "#fb923c", kind: "term", lang: "Make" };
+  if (lower.startsWith(".env")) return { color: "#c084fc", kind: "gear", lang: "ENV" };
+  switch (ext) {
+    case "py": case "pyw": case "pyi": return { color: "#3b82f6", accent: "#facc15", kind: "code", lang: "Python" };
+    case "js": case "mjs": case "cjs": return { color: "#facc15", kind: "code", lang: "JavaScript" };
+    case "ts": case "mts": case "cts": return { color: "#3b82f6", kind: "code", lang: "TypeScript" };
+    case "tsx": case "jsx": return { color: "#38bdf8", kind: "atom", lang: ext.toUpperCase() };
+    case "html": case "htm": return { color: "#f97316", kind: "tag", lang: "HTML" };
+    case "css": return { color: "#38bdf8", kind: "hash", lang: "CSS" };
+    case "scss": case "sass": case "less": return { color: "#f472b6", kind: "hash", lang: ext.toUpperCase() };
+    case "json": case "jsonc": return { color: "#fbbf24", kind: "braces", lang: "JSON" };
+    case "md": case "mdx": return { color: "#60a5fa", kind: "doc", lang: "Markdown" };
+    case "txt": case "log": return { color: "#94a3b8", kind: "doc", lang: "Text" };
+    case "sh": case "bash": case "zsh": case "ps1": case "bat": case "cmd": return { color: "#22c55e", kind: "term", lang: ext.toUpperCase() };
+    case "yml": case "yaml": case "toml": case "ini": case "cfg": case "conf": return { color: "#c084fc", kind: "gear", lang: ext.toUpperCase() };
+    case "sql": case "db": case "sqlite": return { color: "#14b8a6", kind: "db", lang: "SQL" };
+    case "png": case "jpg": case "jpeg": case "gif": case "webp": case "bmp": case "ico": return { color: "#f472b6", kind: "img", lang: ext.toUpperCase() };
+    case "svg": return { color: "#fb923c", kind: "img", lang: "SVG" };
+    case "xml": return { color: "#f97316", kind: "tag", lang: "XML" };
+    case "rs": return { color: "#fb923c", kind: "code", lang: "Rust" };
+    case "go": return { color: "#22d3ee", kind: "code", lang: "Go" };
+    case "java": case "kt": return { color: "#ef4444", kind: "code", lang: ext === "kt" ? "Kotlin" : "Java" };
+    case "c": case "h": return { color: "#60a5fa", kind: "code", lang: "C" };
+    case "cpp": case "hpp": case "cc": case "cxx": return { color: "#38bdf8", kind: "code", lang: "C++" };
+    case "cs": return { color: "#a855f7", kind: "code", lang: "C#" };
+    case "php": return { color: "#818cf8", kind: "code", lang: "PHP" };
+    case "rb": return { color: "#f43f5e", kind: "code", lang: "Ruby" };
+    case "swift": return { color: "#fb923c", kind: "code", lang: "Swift" };
+    case "dart": return { color: "#38bdf8", kind: "code", lang: "Dart" };
+    case "csv": case "tsv": return { color: "#34d399", kind: "doc", lang: ext.toUpperCase() };
+    case "lock": return { color: "#64748b", kind: "lock", lang: "Lock" };
+    default: return { color: "#94a3b8", kind: "file", lang: ext ? ext.toUpperCase() : "File" };
+  }
+}
+function treeFileIcon(name, isDir, isOpen) {
+  if (isDir) {
+    const c = treeFolderColor(name);
+    if (isOpen) {
+      return `<svg viewBox="0 0 16 16" width="14" height="14" fill="none" style="display:block"><path d="M1.8 4.2c0-.7.55-1.2 1.25-1.2h2.9l1.35 1.4h5.45c.7 0 1.25.55 1.25 1.25v1H2.6l-.8 5.2V4.2z" fill="${c}" fill-opacity="0.22" stroke="${c}" stroke-width="1.25" stroke-linejoin="round"/><path d="M2.6 6.6h11.6l-1.15 5.65c-.12.55-.6.95-1.18.95H3.05c-.68 0-1.2-.58-1.08-1.25L2.6 6.6z" fill="${c}" fill-opacity="0.34" stroke="${c}" stroke-width="1.25" stroke-linejoin="round"/></svg>`;
+    }
+    return `<svg viewBox="0 0 16 16" width="14" height="14" fill="none" style="display:block"><path d="M1.8 4.1c0-.7.6-1.3 1.3-1.3h2.9l1.4 1.5h5.5c.7 0 1.3.6 1.3 1.3v6.2c0 .7-.6 1.3-1.3 1.3H3.1c-.7 0-1.3-.6-1.3-1.3V4.1z" fill="${c}" fill-opacity="0.24" stroke="${c}" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+  }
+  const m = treeFileMeta(name);
+  const c = m.color;
+  switch (m.kind) {
+    case "code":
+      return `<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="${c}" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" style="display:block"><path d="M5.4 4.5 2 8l3.4 3.5"/><path d="M10.6 4.5 14 8l-3.4 3.5"/><path d="M9.1 3.3 6.9 12.7" stroke="${m.accent || c}"/></svg>`;
+    case "tag":
+      return `<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="${c}" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" style="display:block"><path d="M5.2 4.3 1.8 8l3.4 3.7M10.8 4.3 14.2 8l-3.4 3.7"/></svg>`;
+    case "braces":
+      return `<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="${c}" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" style="display:block"><path d="M6 2.8c-1.1 0-1.5.5-1.5 1.5v2.2c0 .9-.6 1.5-1.5 1.5.9 0 1.5.6 1.5 1.5v2.2c0 1 .4 1.5 1.5 1.5"/><path d="M10 2.8c1.1 0 1.5.5 1.5 1.5v2.2c0 .9.6 1.5 1.5 1.5-.9 0-1.5.6-1.5 1.5v2.2c0 1-.4 1.5-1.5 1.5"/></svg>`;
+    case "hash":
+      return `<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="${c}" stroke-width="1.45" stroke-linecap="round" style="display:block"><path d="M6 2.5 4.6 13.5M11.4 2.5 10 13.5M2.6 6h11.2M2.2 10h11.2"/></svg>`;
+    case "term":
+      return `<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="${c}" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" style="display:block"><rect x="2" y="2.8" width="12" height="10.4" rx="1.6" fill="${c}" fill-opacity="0.14"/><path d="M4.6 6.2 7 8l-2.4 1.8M8.3 10h3"/></svg>`;
+    case "gear":
+      return `<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="${c}" stroke-width="1.35" stroke-linecap="round" style="display:block"><circle cx="8" cy="8" r="2.2" fill="${c}" fill-opacity="0.2"/><path d="M8 2.2v1.6M8 12.2v1.6M2.2 8h1.6M12.2 8h1.6M3.9 3.9l1.1 1.1M11 11l1.1 1.1M12.1 3.9 11 5M5 11l-1.1 1.1"/></svg>`;
+    case "img":
+      return `<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="${c}" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" style="display:block"><rect x="2" y="2.5" width="12" height="11" rx="1.6" fill="${c}" fill-opacity="0.14"/><circle cx="5.8" cy="6" r="1.1" fill="${c}"/><path d="M2.6 11.8 6 8.4l2.4 2.3 2.1-2.1 2.9 3.2"/></svg>`;
+    case "db":
+      return `<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="${c}" stroke-width="1.35" style="display:block"><ellipse cx="8" cy="4" rx="5" ry="1.9" fill="${c}" fill-opacity="0.2"/><path d="M3 4v8c0 1.05 2.24 1.9 5 1.9s5-.85 5-1.9V4"/><path d="M3 8c0 1.05 2.24 1.9 5 1.9s5-.85 5-1.9"/></svg>`;
+    case "atom":
+      return `<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="${c}" stroke-width="1.25" style="display:block"><circle cx="8" cy="8" r="1.4" fill="${c}"/><ellipse cx="8" cy="8" rx="6" ry="2.4" transform="rotate(30 8 8)"/><ellipse cx="8" cy="8" rx="6" ry="2.4" transform="rotate(-30 8 8)"/></svg>`;
+    case "doc":
+      return `<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="${c}" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" style="display:block"><path d="M3.5 1.8h5.5L12.5 5.3v8.9c0 .6-.5 1.1-1.1 1.1H3.6c-.6 0-1.1-.5-1.1-1.1V2.9c0-.6.5-1.1 1-1.1z" fill="${c}" fill-opacity="0.13"/><path d="M5 7.6h5.8M5 10.2h5.8M5 12.6h3.6"/></svg>`;
+    case "lock":
+      return `<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="${c}" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" style="display:block"><rect x="3.5" y="7.2" width="9" height="6.6" rx="1.4" fill="${c}" fill-opacity="0.14"/><path d="M5.5 7.2V5.3a2.5 2.5 0 015 0v1.9"/></svg>`;
+    case "box":
+      return `<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="${c}" stroke-width="1.35" stroke-linejoin="round" style="display:block"><path d="M8 2 13.5 5v6L8 14 2.5 11V5L8 2z" fill="${c}" fill-opacity="0.15"/><path d="M2.5 5 8 8l5.5-3M8 8v6"/></svg>`;
+    default:
+      return `<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="${c}" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" style="display:block"><path d="M3.6 1.8h5.1L12.4 5.5v8.7c0 .6-.5 1.1-1.1 1.1H3.6c-.6 0-1.1-.5-1.1-1.1V2.9c0-.6.5-1.1 1.1-1.1z" fill="${c}" fill-opacity="0.12"/><path d="M8.7 1.8v3.7h3.7"/></svg>`;
+  }
+}
+const TREE_CTX_ICONS = {
+  preview: `<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M1.5 8s2.4-4.2 6.5-4.2S14.5 8 14.5 8s-2.4 4.2-6.5 4.2S1.5 8 1.5 8z"/><circle cx="8" cy="8" r="2"/></svg>`,
+  open: `<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M9.5 2.5h4v4M13.5 2.5 7.5 8.5M12 9v3.2a1.3 1.3 0 01-1.3 1.3H3.8a1.3 1.3 0 01-1.3-1.3V5.3A1.3 1.3 0 013.8 4H7"/></svg>`,
+  edit: `<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M11.5 2.5l2 2L5 13H3v-2l8.5-8.5z"/></svg>`,
+  copy: `<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="5" width="8.5" height="8.5" rx="1.4"/><path d="M3.5 11H3a1.2 1.2 0 01-1.2-1.2V3A1.2 1.2 0 013 1.8h6.8A1.2 1.2 0 0111 3v.5"/></svg>`,
+  paste: `<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M5.5 2.5h5v2h-5z"/><path d="M5.5 3.5H4a1.2 1.2 0 00-1.2 1.2v8.6c0 .7.5 1.2 1.2 1.2h8c.7 0 1.2-.5 1.2-1.2V4.7c0-.7-.5-1.2-1.2-1.2h-1.5"/></svg>`,
+  trash: `<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><path d="M3 4.5h10M6 4.5V3h4v1.5M5 4.5l.6 8.5h4.8l.6-8.5"/></svg>`,
+};
 // i18n-aware (2026-11-05): tab titles follow the interface language
 function ptabTitle(t) {
   const I = I18N[S.lang] || I18N.ar;
@@ -21,6 +117,14 @@ function ptabTitle(t) {
   return (PTAB_ICONS[t] || "") + " " + label;
 }
 let treeData = null;
+let lastTreeSig = "";
+let treePollTimer = null;
+let treeRefreshDebounce = null;
+let activeFileView = null; // { rel, mtimeMs, size, content, kind }
+let browserViewMode = "fit"; // "fit" | "fill" | "zoom2x"
+let browserFullscreen = false;
+let preBrowserPanelW = null;
+let autoWidenedForBrowser = false;
 const treeExpanded = new Set([""]);
 const termSessions = []; // {id, cwd, dead, engine}
 let termActiveId = null;
@@ -137,11 +241,20 @@ const I18N = {
     browserEngineCdp: "Chrome الحقيقي عبر CDP (:9222) — لجلسات الدخول",
     browserCdpLabel: "عنوان CDP (لوضع cdp)", browserCdpPh: "http://localhost:9222",
     browserHeadless: "تشغيل بلا نافذة (Headless)",
-    ctxOpen: "فتح", ctxEdit: "تعديل", ctxCopy: "نسخ", ctxPaste: "لصق", ctxDelete: "حذف", ctxSelectAll: "تحديد الكل",
+    ctxPreview: "عرض الكود / معاينة", ctxOpen: "فتح بالنظام", ctxEdit: "تعديل خارجي", ctxCopy: "نسخ", ctxPaste: "لصق", ctxDelete: "حذف", ctxSelectAll: "تحديد الكل",
+    treeAutoSync: "تحديث تلقائي كل 3 ثوانٍ", treeCollapseAll: "طي كل المجلدات",
+    fvBack: "العودة للملفات", fvWrap: "التفاف الأسطر", fvCopy: "نسخ الكود", fvCopied: "تم النسخ",
+    fvRefresh: "تحديث الملف", fvEdit: "فتح في المحرر الخارجي",
+    fvBinary: "ملف ثنائي لا يمكن عرضه كنص", fvEmpty: "ملف فارغ", fvTruncated: "عرض أول 512 KB فقط",
+    fvLines: "سطر",
     termPlaceholder: "اكتب أمرًا واضغط Enter…",
     browserStarting: "… جارٍ تشغيل المتصفح",
     termNewPath: "＋ مسار جديد", termNewPathTitle: "افتَح تيرمنال جديد (مسار مساحة العمل)",
     browserZoom2x: "تكبير ×2 (مرّر بالماوس)", browserZoomFit: "ملاءمة الصفحة",
+    browserModeFit: "وضع الملاءمة (كامل الصفحة) — اضغط للتبديل",
+    browserModeFill: "وضع ملء الارتفاع (بدون حواف سوداء) — Shift+عجلة للتمرير الأفقي",
+    browserMode2x: "وضع التكبير ×2 — اضغط للعودة للملاءمة",
+    browserFullscreen: "ملء الشاشة بالكامل", browserExitFullscreen: "الخروج من ملء الشاشة (Esc)",
     pickerFilter: "فلترة النماذج…",
     serverRow: "السيرفر",
     taglineA: "أنت تحلم و", taglineB: "يبنى. معاً",
@@ -281,11 +394,20 @@ const I18N = {
     browserEngineCdp: "Your real Chrome via CDP (:9222) — login sessions",
     browserCdpLabel: "CDP endpoint (cdp mode)", browserCdpPh: "http://localhost:9222",
     browserHeadless: "Run headless (no window)",
-    ctxOpen: "Open", ctxEdit: "Edit", ctxCopy: "Copy", ctxPaste: "Paste", ctxDelete: "Delete", ctxSelectAll: "Select All",
+    ctxPreview: "Preview code / file", ctxOpen: "Open externally", ctxEdit: "Edit in Notepad", ctxCopy: "Copy", ctxPaste: "Paste", ctxDelete: "Delete", ctxSelectAll: "Select All",
+    treeAutoSync: "Auto-refresh every 3s", treeCollapseAll: "Collapse all folders",
+    fvBack: "Back to files", fvWrap: "Toggle word wrap", fvCopy: "Copy code", fvCopied: "Copied",
+    fvRefresh: "Reload file", fvEdit: "Open in external editor",
+    fvBinary: "Binary file cannot be previewed as text", fvEmpty: "Empty file", fvTruncated: "Showing first 512 KB",
+    fvLines: "lines",
     termPlaceholder: "Type a command and press Enter…",
     browserStarting: "… starting the browser",
     termNewPath: "＋ New path", termNewPathTitle: "Open a new terminal (workspace path)",
     browserZoom2x: "Zoom ×2 (pan with the mouse)", browserZoomFit: "Fit page",
+    browserModeFit: "Fit full page — click to switch view mode",
+    browserModeFill: "Fill full height (no letterbox) — Shift+Wheel to pan horizontally",
+    browserMode2x: "Zoom ×2 — click to return to Fit",
+    browserFullscreen: "Fullscreen browser", browserExitFullscreen: "Exit fullscreen (Esc)",
     pickerFilter: "filter models…",
     serverRow: "Server",
     taglineA: "You dream it.", taglineB: "builds it. Together",
@@ -653,6 +775,7 @@ function bindUI() {
       if (j.ok) {
         addActivity("info", "↩ undone: " + (j.undone || "last batch"));
         void refreshFiles();
+        void refreshTree({ force: true });
       } else {
         addActivity("warn", "↩ undo: " + (j.error || "nothing to undo"));
       }
@@ -684,7 +807,12 @@ function bindUI() {
   $("btn-recheck").onclick = () => recheckConnection();
   // UNIFIED ACTION BUTTON: send (idle) ⇄ stop (running) — one button, no pill
   $("btn-send").onclick = async () => {
-    if (S.busy) { await baseFetch("/api/stop", { method: "POST" }); chatAbort?.abort(); return; }
+    if (S.busy) {
+      await baseFetch("/api/stop", { method: "POST" });
+      chatAbort?.abort();
+      setTimeout(() => void refreshTree({ force: true }), 450);
+      return;
+    }
     send();
   };
   // ATTACH MENU (user spec 12/11): one [+] button → file / image / folder;
@@ -1880,6 +2008,36 @@ function panelInput(payload) {
     body: JSON.stringify(payload),
   });
 }
+function setBrowserViewMode(mode) {
+  const wrap = document.querySelector("#pane-browser .browser-frame-wrap");
+  const btn = $("btn-browser-zoom");
+  const lbl = $("browser-zoom-lbl");
+  const valid = mode === "fill" || mode === "zoom2x" ? mode : "fit";
+  browserViewMode = valid;
+  if (wrap) {
+    wrap.classList.toggle("fill-h", valid === "fill");
+    wrap.classList.toggle("zoom2x", valid === "zoom2x");
+    wrap.scrollLeft = 0;
+    wrap.scrollTop = 0;
+  }
+  if (lbl) lbl.textContent = valid === "fill" ? "Fill" : valid === "zoom2x" ? "×2" : "Fit";
+  if (btn) {
+    btn.classList.toggle("on", valid !== "fit");
+    const I = I18N[S.lang] || I18N.ar;
+    btn.title = valid === "fill" ? I.browserModeFill : valid === "zoom2x" ? I.browserMode2x : I.browserModeFit;
+  }
+}
+function setBrowserFullscreen(on) {
+  const app = document.querySelector(".app");
+  const btn = $("btn-browser-full");
+  browserFullscreen = !!on;
+  if (app) app.classList.toggle("browser-fullscreen", browserFullscreen);
+  if (btn) {
+    btn.classList.toggle("on", browserFullscreen);
+    const I = I18N[S.lang] || I18N.ar;
+    btn.title = browserFullscreen ? I.browserExitFullscreen : I.browserFullscreen;
+  }
+}
 function bindBrowserPanel() {
   const wrap = document.querySelector("#pane-browser .browser-frame-wrap");
   const img = $("browser-frame");
@@ -1888,10 +2046,12 @@ function bindBrowserPanel() {
   wrap.dataset.bound = "1";
   wrap.addEventListener("click", (e) => {
     if (!img.naturalWidth || !img.clientWidth) return;
+    if (e.target !== img && e.target !== wrap) return;
     const r = img.getBoundingClientRect();
-    // CONTAIN-EXACT MAPPING (2026-11-05): object-fit:contain letterboxes the
-    // frame inside the container — mapping must use the VISIBLE image rect
-    // (the old container-fraction mapping broke completely when expanded).
+    // PIXEL-EXACT MAPPING across ALL display modes (Fit / Fill Height / ×2 / Fullscreen):
+    // For Fit (object-fit:contain), scale+offX+offY isolate the visible bitmap.
+    // For Fill Height & ×2 (aspect-ratio-locked DOM box), dispW===r.width,
+    // dispH===r.height, offX===0, offY===0, and r.left/r.top include scroll offset.
     const scale = Math.min(r.width / img.naturalWidth, r.height / img.naturalHeight);
     const dispW = img.naturalWidth * scale;
     const dispH = img.naturalHeight * scale;
@@ -1900,11 +2060,28 @@ function bindBrowserPanel() {
     const px = e.clientX - r.left - offX;
     const py = e.clientY - r.top - offY;
     if (px < 0 || py < 0 || px > dispW || py > dispH) return; // clicked the letterbox
-    void panelInput({ action: "click", args: { fx: px / dispW, fy: py / dispH } });
+    const fx = Math.min(1, Math.max(0, px / dispW));
+    const fy = Math.min(1, Math.max(0, py / dispH));
+    // Subtle visual click confirmation ripple (pointer-events: none)
+    const rip = document.createElement("span");
+    rip.className = "bf-ripple";
+    rip.style.left = e.clientX + "px";
+    rip.style.top = e.clientY + "px";
+    document.body.appendChild(rip);
+    setTimeout(() => rip.remove(), 400);
+    void panelInput({ action: "click", args: { fx, fy } });
     wrap.focus();
   });
   wrap.addEventListener("wheel", (e) => {
     if (!img.naturalWidth) return;
+    // Horizontal pan (Shift+Wheel or horizontal trackpad swipe) when Fill/×2 overflows X
+    const canScrollX = wrap.scrollWidth > wrap.clientWidth + 2;
+    if (canScrollX && (e.shiftKey || (Math.abs(e.deltaX) > Math.abs(e.deltaY) && Math.abs(e.deltaX) > 0))) {
+      e.preventDefault();
+      wrap.scrollLeft += e.shiftKey && Math.abs(e.deltaX) < Math.abs(e.deltaY) ? e.deltaY : e.deltaX;
+      return;
+    }
+    // Vertical wheel ALWAYS forwards to the live CDP browser page
     e.preventDefault();
     void panelInput({
       action: "scroll",
@@ -1913,13 +2090,18 @@ function bindBrowserPanel() {
   }, { passive: false });
   wrap.addEventListener("keydown", (e) => {
     if (!img.naturalWidth) return;
-    if (e.key.length === 1 && !e.ctrl && !e.alt && !e.meta) {
+    if (e.key === "Escape" && browserFullscreen) {
+      e.preventDefault();
+      setBrowserFullscreen(false);
+      return;
+    }
+    if (e.key.length === 1 && !e.ctrlKey && !e.altKey && !e.metaKey) {
       e.preventDefault();
       void panelInput({ action: "type", args: { text: e.key } });
-    } else if (["Enter", "Backspace", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Escape", "Tab"].includes(e.key)) {
+    } else if (["Enter", "Backspace", "Delete", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Escape", "Tab", "Home", "End", "PageUp", "PageDown"].includes(e.key)) {
       e.preventDefault();
       void panelInput({ action: "key", args: { key: e.key } });
-    } else if (e.ctrl && !e.alt && !e.shift && /^[a-z]$/i.test(e.key)) {
+    } else if (e.ctrlKey && !e.altKey && !e.shiftKey && /^[a-z]$/i.test(e.key)) {
       e.preventDefault();
       void panelInput({ action: "key", args: { key: "ctrl+" + e.key.toLowerCase() } });
     }
@@ -1972,6 +2154,15 @@ function syncPanelI18n() {
   });
   const ts = $("tree-search");
   if (ts) ts.placeholder = I.treeSearch;
+  if ($("tree-sync-dot")) $("tree-sync-dot").title = I.treeAutoSync;
+  if ($("btn-tree-collapse-all")) $("btn-tree-collapse-all").title = I.treeCollapseAll;
+  if ($("btn-fv-back")) $("btn-fv-back").title = I.fvBack;
+  if ($("btn-fv-wrap")) $("btn-fv-wrap").title = I.fvWrap;
+  if ($("btn-fv-copy")) $("btn-fv-copy").title = I.fvCopy;
+  if ($("btn-fv-refresh")) $("btn-fv-refresh").title = I.fvRefresh;
+  if ($("btn-fv-edit")) $("btn-fv-edit").title = I.fvEdit;
+  if (typeof setBrowserViewMode === "function") setBrowserViewMode(browserViewMode);
+  if (typeof setBrowserFullscreen === "function") setBrowserFullscreen(browserFullscreen);
   const ti = $("term-hidden");
   if (ti) ti.placeholder = I.termPlaceholder;
   if (typeof renderPtabs === "function") renderPtabs();
@@ -1992,17 +2183,40 @@ function renderPtabs() {
   }
 }
 function activatePtab(tab) {
+  const prevTab = S.panelTab;
   S.panelTab = tab;
   store.set("ca-panel-tab", tab);
   for (const pane of document.querySelectorAll(".panel-body")) pane.classList.add("hidden");
   const pane = $("pane-" + tab);
   if (pane) pane.classList.remove("hidden");
   syncPanelI18n();
-  // the Browser tab is a LIVE mirror — stream only while visible
-  if (tab === "browser") startBrowserStream();
-  else stopBrowserStream();
+  const panel = $("activity-panel");
+  if (tab === "browser") {
+    // Auto-widen cramped panel so the embedded browser fills a comfortable desktop view
+    if (panel && !panel.classList.contains("expanded") && !browserFullscreen) {
+      const curW = panel.getBoundingClientRect().width || parseFloat(panel.style.width) || 296;
+      const targetW = Math.min(820, Math.max(560, Math.round(window.innerWidth * 0.52)));
+      if (curW < targetW - 20) {
+        if (!autoWidenedForBrowser) preBrowserPanelW = panel.style.width || "";
+        panel.style.width = targetW + "px";
+        autoWidenedForBrowser = true;
+      }
+    }
+    setBrowserViewMode(browserViewMode);
+    startBrowserStream();
+  } else {
+    if (browserFullscreen) setBrowserFullscreen(false);
+    if (prevTab === "browser" && autoWidenedForBrowser && panel && !panel.classList.contains("expanded")) {
+      panel.style.width = preBrowserPanelW || "";
+      autoWidenedForBrowser = false;
+    }
+    stopBrowserStream();
+  }
   if (tab === "terminal") void initTerminal();
-  if (tab === "tree") void refreshTree();
+  if (tab === "tree") {
+    syncTreeSplitMode();
+    void refreshTree({ force: false });
+  }
   renderPtabs();
 }
 function openPtab(tab) {
@@ -2017,17 +2231,62 @@ function closePtab(tab) {
   else renderPtabs();
 }
 
-/* ── FILE TREE (workspace with its real hierarchy) ────────────────────── */
-async function refreshTree() {
+/* ── FILE TREE + LIVE 3s AUTO-SYNC + SYNTAX-HIGHLIGHTED CODE VIEWER ───── */
+function syncTreeSplitMode() {
+  const panel = $("activity-panel");
+  const ws = $("tree-workspace");
+  if (!panel || !ws) return;
+  const w = panel.getBoundingClientRect().width || parseFloat(panel.style.width) || 296;
+  ws.classList.toggle("split-capable", panel.classList.contains("expanded") || w >= 620);
+}
+function pulseTreeSyncDot() {
+  const dot = $("tree-sync-dot");
+  if (!dot) return;
+  dot.classList.add("pulse");
+  setTimeout(() => dot.classList.remove("pulse"), 350);
+}
+function scheduleTreeRefresh(delay = 420) {
+  clearTimeout(treeRefreshDebounce);
+  treeRefreshDebounce = setTimeout(() => void refreshTree({ force: false }), delay);
+}
+async function refreshTree(opts = {}) {
+  const force = opts === true || (opts && opts.force === true);
   try {
     const r = await baseFetch("/api/fs/tree");
     const j = await r.json();
-    if (j.ok) { treeData = j.tree; renderTree(); }
+    if (!j.ok || !j.tree) return;
+    const sig = JSON.stringify(j.tree);
+    const changed = sig !== lastTreeSig;
+    if (force || changed) {
+      lastTreeSig = sig;
+      treeData = j.tree;
+      const el = $("file-tree");
+      const prevScroll = el ? el.scrollTop : 0;
+      renderTree($("tree-search") ? $("tree-search").value : "");
+      if (el) el.scrollTop = prevScroll;
+      if (changed) pulseTreeSyncDot();
+    }
+    // If the Code Viewer has a file open, keep it silently synced when its mtime/size changes
+    if (activeFileView && activeFileView.rel) {
+      void openFileViewer(activeFileView.rel, { silent: true });
+    }
   } catch { /* offline — keep the current tree */ }
 }
+function startTreeAutoRefresh() {
+  if (treePollTimer) return;
+  treePollTimer = setInterval(() => {
+    if (document.visibilityState !== "visible") return;
+    const panel = $("activity-panel");
+    const pane = $("pane-tree");
+    const ctx = $("tree-ctx");
+    if (!panel || panel.classList.contains("collapsed")) return;
+    if (!pane || pane.classList.contains("hidden")) return;
+    if (ctx && !ctx.classList.contains("hidden")) return;
+    void refreshTree({ force: false });
+  }, 3000);
+}
 function treeFilter(node, q) {
-  // keep dirs with matching descendants; keep matching files (rel or name)
-  if (!node.dir) return !q || node.rel.toLowerCase().includes(q);
+  if (!node.dir) return !q || node.rel.toLowerCase().includes(q) || node.name.toLowerCase().includes(q);
   const kids = (node.children || []).map((c) => treeFilter(c, q)).filter(Boolean);
   if (!kids.length) return null;
   return Object.assign({}, node, { children: kids });
@@ -2038,33 +2297,339 @@ function renderTree(q) {
   const query = (q || "").trim().toLowerCase();
   const src = query ? treeFilter(treeData, query) : treeData;
   el.innerHTML = "";
-  if (!src) { el.innerHTML = '<div class="hint" style="padding:10px">' + esc((I18N[S.lang] || I18N.ar).treeNoResults) + '</div>'; return; }
-  el.appendChild(treeNodeEl(src));
+  if (!src) {
+    el.innerHTML = '<div class="hint" style="padding:12px;text-align:center">' + esc((I18N[S.lang] || I18N.ar).treeNoResults) + "</div>";
+    return;
+  }
+  el.appendChild(treeNodeEl(src, !!query));
 }
-function treeNodeEl(node) {
+function treeNodeEl(node, forceOpen = false) {
   const wrap = document.createElement("div");
-  const hasKids = node.dir && node.children && node.children.length;
-  const open = node.dir && (treeExpanded.has(node.rel) || node.rel === "");
+  const hasKids = node.dir && node.children && node.children.length > 0;
+  const isRoot = node.rel === "";
+  const open = node.dir && (forceOpen || isRoot || treeExpanded.has(node.rel));
+  const isActive = !node.dir && activeFileView && activeFileView.rel === node.rel;
   const row = document.createElement("div");
-  row.className = "tree-row" + (node.dir ? " folder" : "");
+  row.className = "tree-row" +
+    (node.dir ? " folder" : "") +
+    (isRoot ? " root-folder" : "") +
+    (open ? " open" : "") +
+    (isActive ? " active" : "");
   row.dataset.rel = node.rel || node.name;
+  row.title = node.rel || node.name;
+  const chevHtml = node.dir
+    ? (hasKids ? `<span class="tw has-kids">${TREE_CHEVRON_SVG}</span>` : `<span class="tw"></span>`)
+    : `<span class="tw"></span>`;
+  const countHtml = node.dir && hasKids ? `<span class="t-count">${node.children.length}</span>` : "";
   row.innerHTML =
-    '<span class="tw">' + (node.dir ? (node.truncated ? "…" : hasKids ? (open ? "▾" : "▸") : "·") : "") + "</span>" +
-    '<span class="t-ico">' + (node.dir ? TREE_ICON_DIR : TREE_ICON_FILE) + "</span>" +
-    '<span class="t-name">' + esc(node.name) + "</span>";
+    chevHtml +
+    `<span class="t-ico">${treeFileIcon(node.name, node.dir, open)}</span>` +
+    `<span class="t-name">${esc(node.name)}</span>` +
+    countHtml;
   wrap.appendChild(row);
-  const kids = document.createElement("div");
-  kids.className = "tree-children";
-  kids.style.display = open ? "" : "none";
-  if (open && node.children) for (const c of node.children) kids.appendChild(treeNodeEl(c));
-  wrap.appendChild(kids);
+  if (node.dir) {
+    const kids = document.createElement("div");
+    kids.className = "tree-children";
+    kids.style.display = open ? "" : "none";
+    if (open && node.children) {
+      for (const c of node.children) kids.appendChild(treeNodeEl(c, forceOpen));
+    }
+    wrap.appendChild(kids);
+  }
   row.onclick = () => {
-    if (!node.dir) return;
-    if (treeExpanded.has(node.rel)) treeExpanded.delete(node.rel);
-    else treeExpanded.add(node.rel);
-    renderTree($("tree-search") ? $("tree-search").value : "");
+    if (node.dir) {
+      if (isRoot) return;
+      if (treeExpanded.has(node.rel)) treeExpanded.delete(node.rel);
+      else treeExpanded.add(node.rel);
+      const el = $("file-tree");
+      const prevScroll = el ? el.scrollTop : 0;
+      renderTree($("tree-search") ? $("tree-search").value : "");
+      if (el) el.scrollTop = prevScroll;
+      return;
+    }
+    void openFileViewer(node.rel);
   };
   return wrap;
+}
+
+/* ── Syntax Highlighter & File Viewer (Zero Dependencies, Clean-Room) ─── */
+function fmtBytes(n) {
+  if (!Number.isFinite(n) || n < 0) return "";
+  if (n < 1024) return n + " B";
+  if (n < 1024 * 1024) return (n / 1024).toFixed(1) + " KB";
+  return (n / (1024 * 1024)).toFixed(2) + " MB";
+}
+function detectCodeLang(ext, name) {
+  const e = String(ext || "").toLowerCase();
+  const n = String(name || "").toLowerCase();
+  if (n.startsWith(".env")) return "env";
+  if (e === "py" || e === "pyw" || e === "pyi") return "py";
+  if (["js", "mjs", "cjs", "ts", "mts", "cts", "jsx", "tsx"].includes(e)) return "js";
+  if (e === "json" || e === "jsonc") return "json";
+  if (["html", "htm", "xml", "svg"].includes(e)) return "html";
+  if (["css", "scss", "sass", "less"].includes(e)) return "css";
+  if (["md", "mdx"].includes(e)) return "md";
+  if (["sh", "bash", "zsh", "ps1", "bat", "cmd"].includes(e)) return "sh";
+  if (["yml", "yaml", "toml", "ini", "cfg", "conf"].includes(e)) return "yaml";
+  if (e === "sql") return "sql";
+  if (["c", "h", "cpp", "hpp", "cc", "cxx", "cs", "java", "kt", "go", "rs", "swift", "dart", "php", "rb"].includes(e)) return "cstyle";
+  return "plain";
+}
+const FV_KW_SETS = {
+  py: new Set(["and","as","assert","async","await","break","case","class","continue","def","del","elif","else","except","finally","for","from","global","if","import","in","is","lambda","match","nonlocal","not","or","pass","raise","return","try","while","with","yield"]),
+  pyBuiltins: new Set(["True","False","None","self","cls","print","len","range","dict","list","set","tuple","str","int","float","bool","open","type","isinstance","enumerate","zip","map","filter","sum","min","max","abs","round","sorted","any","all","super","Exception","ValueError","TypeError","KeyError","RuntimeError","OSError"]),
+  js: new Set(["async","await","break","case","catch","class","const","continue","debugger","default","delete","do","else","enum","export","extends","finally","for","from","function","get","if","implements","import","in","instanceof","interface","let","new","of","package","private","protected","public","readonly","return","set","static","super","switch","this","throw","try","type","typeof","var","void","while","with","yield"]),
+  jsBuiltins: new Set(["true","false","null","undefined","NaN","Infinity","console","window","document","Math","JSON","Array","Object","String","Number","Boolean","Map","Set","Promise","Date","RegExp","Error","Buffer","process","module","exports","require","fetch","setTimeout","setInterval","clearTimeout","clearInterval"]),
+  cstyle: new Set(["abstract","as","async","await","bool","break","byte","case","catch","char","class","const","continue","default","defer","do","double","elif","else","enum","extern","final","finally","float","fn","for","func","function","go","goto","if","impl","import","in","include","int","interface","let","long","loop","match","mod","mut","namespace","new","override","package","private","protected","pub","public","return","select","short","signed","sizeof","static","struct","super","switch","template","this","throw","trait","try","type","typedef","typename","unsigned","use","using","val","var","virtual","void","volatile","where","while"]),
+  cstyleBuiltins: new Set(["true","false","null","nullptr","nil","None","Self","String","Vec","Option","Result","Some","Ok","Err","std","fmt","println","printf"]),
+  sql: new Set(["SELECT","FROM","WHERE","INSERT","INTO","VALUES","UPDATE","SET","DELETE","CREATE","ALTER","DROP","TABLE","INDEX","VIEW","JOIN","INNER","LEFT","RIGHT","OUTER","FULL","ON","AS","AND","OR","NOT","IN","IS","NULL","LIKE","ORDER","BY","GROUP","HAVING","LIMIT","OFFSET","UNION","DISTINCT","COUNT","SUM","AVG","MIN","MAX","CASE","WHEN","THEN","ELSE","END","PRIMARY","KEY","FOREIGN","REFERENCES","DEFAULT","UNIQUE","BEGIN","COMMIT","ROLLBACK","PRAGMA"]),
+  sh: new Set(["if","then","else","elif","fi","for","in","do","done","while","until","case","esac","function","return","exit","export","local","readonly","set","unset","echo","cd","pwd","ls","mkdir","rm","cp","mv","cat","grep","sed","awk","find","curl","git","npm","node","python","pip","foreach","param","try","catch","finally","Write-Host","Get-ChildItem","Set-Location","if","else","goto","call","rem","REM"]),
+};
+function highlightSingleLine(line, lang) {
+  if (!line) return "";
+  if (lang === "plain") return esc(line);
+
+  // Markdown line-level highlighting
+  if (lang === "md") {
+    const trimmed = line.trimStart();
+    if (/^#{1,6}\s/.test(trimmed)) return `<span class="fv-fn">${esc(line)}</span>`;
+    if (/^>\s?/.test(trimmed)) return `<span class="fv-com">${esc(line)}</span>`;
+    if (/^(`{3,}|~{3,})/.test(trimmed)) return `<span class="fv-dec">${esc(line)}</span>`;
+    let out = esc(line);
+    out = out.replace(/(`[^`]+`)/g, '<span class="fv-str">$1</span>');
+    out = out.replace(/(\*\*[^*]+\*\*)/g, '<span class="fv-type">$1</span>');
+    out = out.replace(/^(\s*[-*+]|\s*\d+\.)(\s)/, '<span class="fv-kw">$1</span>$2');
+    return out;
+  }
+
+  // YAML / INI / ENV / TOML
+  if (lang === "yaml" || lang === "env") {
+    const commentIdx = line.indexOf("#");
+    const codePart = commentIdx >= 0 ? line.slice(0, commentIdx) : line;
+    const comPart = commentIdx >= 0 ? `<span class="fv-com">${esc(line.slice(commentIdx))}</span>` : "";
+    if (/^\s*\[[^\]]+\]\s*$/.test(codePart)) return `<span class="fv-type">${esc(codePart)}</span>${comPart}`;
+    const kv = /^(\s*-?\s*)([A-Za-z0-9_.-]+)(\s*[:=])(.*)$/.exec(codePart);
+    if (kv) {
+      const val = kv[4];
+      const valRe = /("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\b(?:true|false|null|yes|no|on|off)\b|\b-?\d+(?:\.\d+)?\b)/gi;
+      let valHtml = "", vl = 0, vm;
+      while ((vm = valRe.exec(val)) !== null) {
+        if (vm.index > vl) valHtml += esc(val.slice(vl, vm.index));
+        const vt = vm[0];
+        if (vt.startsWith('"') || vt.startsWith("'")) valHtml += `<span class="fv-str">${esc(vt)}</span>`;
+        else if (/^-?\d/.test(vt)) valHtml += `<span class="fv-num">${esc(vt)}</span>`;
+        else valHtml += `<span class="fv-type">${esc(vt)}</span>`;
+        vl = vm.index + vt.length;
+      }
+      valHtml += esc(val.slice(vl));
+      return `${esc(kv[1])}<span class="fv-prop">${esc(kv[2])}</span><span class="fv-op">${esc(kv[3])}</span>${valHtml}${comPart}`;
+    }
+    return esc(codePart) + comPart;
+  }
+
+  // HTML / XML / SVG (loop-based so every unmatched char is strictly HTML-escaped)
+  if (lang === "html") {
+    const tokenRe = /(<!--[\s\S]*?-->|<\/?[A-Za-z][A-Za-z0-9:-]*|\s+[A-Za-z_:][A-Za-z0-9_.:-]*(?=\s*=)|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\/?>|&[a-zA-Z0-9#]+;)/g;
+    let out = "", last = 0, m;
+    while ((m = tokenRe.exec(line)) !== null) {
+      if (m.index > last) out += esc(line.slice(last, m.index));
+      const t = m[0];
+      if (t.startsWith("<!--")) out += `<span class="fv-com">${esc(t)}</span>`;
+      else if (t.startsWith("<") || t === ">" || t === "/>") out += `<span class="fv-tag">${esc(t)}</span>`;
+      else if (t.startsWith('"') || t.startsWith("'")) out += `<span class="fv-str">${esc(t)}</span>`;
+      else if (t.startsWith("&")) out += `<span class="fv-num">${esc(t)}</span>`;
+      else out += `<span class="fv-attr">${esc(t)}</span>`;
+      last = m.index + t.length;
+    }
+    return out + esc(line.slice(last));
+  }
+
+  // CSS / SCSS
+  if (lang === "css") {
+    const tokenRe = /(\/\*[\s\S]*?\*\/|\/\/.*$|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|@[a-zA-Z-]+|#[0-9a-fA-F]{3,8}\b|[a-zA-Z-]+(?=\s*:)|--[a-zA-Z0-9_-]+|\b\d+(?:\.\d+)?(?:px|rem|em|vh|vw|%|ms|s|deg|fr)?\b|[.#][a-zA-Z_-][a-zA-Z0-9_-]*)/g;
+    let out = "", last = 0, m;
+    while ((m = tokenRe.exec(line)) !== null) {
+      if (m.index > last) out += esc(line.slice(last, m.index));
+      const t = m[0];
+      if (t.startsWith("/*") || t.startsWith("//")) out += `<span class="fv-com">${esc(t)}</span>`;
+      else if (t.startsWith('"') || t.startsWith("'")) out += `<span class="fv-str">${esc(t)}</span>`;
+      else if (t.startsWith("@")) out += `<span class="fv-kw">${esc(t)}</span>`;
+      else if (/^#[0-9a-fA-F]{3,8}$/.test(t)) out += `<span class="fv-swatch" style="background:${escAttr(t)}"></span><span class="fv-num">${esc(t)}</span>`;
+      else if (t.startsWith("--")) out += `<span class="fv-var">${esc(t)}</span>`;
+      else if (t.startsWith(".") || t.startsWith("#")) out += `<span class="fv-fn">${esc(t)}</span>`;
+      else if (/^\d/.test(t)) out += `<span class="fv-num">${esc(t)}</span>`;
+      else out += `<span class="fv-prop">${esc(t)}</span>`;
+      last = m.index + t.length;
+    }
+    return out + esc(line.slice(last));
+  }
+
+  // JSON
+  if (lang === "json") {
+    const tokenRe = /("(?:\\.|[^"\\])*"\s*:|"(?:\\.|[^"\\])*"|\b(?:true|false|null)\b|-?\b\d+(?:\.\d+)?(?:[eE][+-]?\d+)?\b|\/\/.*$)/g;
+    let out = "", last = 0, m;
+    while ((m = tokenRe.exec(line)) !== null) {
+      if (m.index > last) out += esc(line.slice(last, m.index));
+      const t = m[0];
+      if (t.startsWith("//")) out += `<span class="fv-com">${esc(t)}</span>`;
+      else if (t.startsWith('"') && t.endsWith(":")) {
+        const keyStr = t.slice(0, -1).trimEnd();
+        out += `<span class="fv-prop">${esc(keyStr)}</span><span class="fv-op">:</span>`;
+      } else if (t.startsWith('"')) out += `<span class="fv-str">${esc(t)}</span>`;
+      else if (/^(true|false|null)$/.test(t)) out += `<span class="fv-type">${esc(t)}</span>`;
+      else out += `<span class="fv-num">${esc(t)}</span>`;
+      last = m.index + t.length;
+    }
+    return out + esc(line.slice(last));
+  }
+
+  // General code highlighter (Python, JS/TS, C-style, SQL, Shell)
+  const tokenRe = lang === "py"
+    ? /(#.*$|"""[\s\S]*?"""|'''[\s\S]*?'''|[furbFURB]?"(?:\\.|[^"\\])*"|[furbFURB]?'(?:\\.|[^'\\])*'|@[A-Za-z_][A-Za-z0-9_.]*|\b0[xXoObB][0-9a-fA-F_]+\b|\b\d+(?:\.\d+)?(?:[eE][+-]?\d+)?\b|\b[A-Za-z_][A-Za-z0-9_]*\b(?=\s*\()|\b[A-Za-z_][A-Za-z0-9_]*\b)/g
+    : lang === "sql"
+    ? /(--.*$|\/\*[\s\S]*?\*\/|'(?:''|[^'])*'|"(?:\\.|[^"\\])*"|\b\d+(?:\.\d+)?\b|\b[A-Za-z_][A-Za-z0-9_]*\b)/g
+    : lang === "sh"
+    ? /(#.*$|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\$\{?[A-Za-z_][A-Za-z0-9_]*\}?|--?[A-Za-z][A-Za-z0-9_-]*|\b\d+(?:\.\d+)?\b|\b[A-Za-z_][A-Za-z0-9_-]*\b)/g
+    : /(\/\/.*$|\/\*[\s\S]*?\*\/|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`|@[A-Za-z_][A-Za-z0-9_.]*|#[a-zA-Z_]+\b|\b0[xXoObB][0-9a-fA-F_]+\b|\b\d+(?:\.\d+)?(?:[eE][+-]?\d+)?\b|\b[A-Za-z_][A-Za-z0-9_]*\b(?=\s*\()|\b[A-Za-z_][A-Za-z0-9_]*\b)/g;
+
+  const kws = lang === "py" ? FV_KW_SETS.py
+    : lang === "js" ? FV_KW_SETS.js
+    : lang === "sql" ? FV_KW_SETS.sql
+    : lang === "sh" ? FV_KW_SETS.sh
+    : FV_KW_SETS.cstyle;
+  const builtins = lang === "py" ? FV_KW_SETS.pyBuiltins
+    : lang === "js" ? FV_KW_SETS.jsBuiltins
+    : lang === "cstyle" ? FV_KW_SETS.cstyleBuiltins
+    : null;
+
+  let out = "", last = 0, m;
+  while ((m = tokenRe.exec(line)) !== null) {
+    if (m.index > last) out += esc(line.slice(last, m.index));
+    const t = m[0];
+    const nextChar = line[m.index + t.length] || "";
+    if (t.startsWith("//") || t.startsWith("/*") || (lang === "py" && t.startsWith("#")) || (lang === "sh" && t.startsWith("#")) || (lang === "sql" && t.startsWith("--"))) {
+      out += `<span class="fv-com">${esc(t)}</span>`;
+    } else if (/^([furbFURB]?["'`])/.test(t)) {
+      out += `<span class="fv-str">${esc(t)}</span>`;
+    } else if (t.startsWith("@") || (lang === "cstyle" && t.startsWith("#"))) {
+      out += `<span class="fv-dec">${esc(t)}</span>`;
+    } else if (lang === "sh" && t.startsWith("$")) {
+      out += `<span class="fv-var">${esc(t)}</span>`;
+    } else if (lang === "sh" && t.startsWith("-")) {
+      out += `<span class="fv-attr">${esc(t)}</span>`;
+    } else if (/^\d/.test(t)) {
+      out += `<span class="fv-num">${esc(t)}</span>`;
+    } else if (lang === "sql" ? kws.has(t.toUpperCase()) : kws.has(t)) {
+      out += `<span class="fv-kw">${esc(t)}</span>`;
+    } else if (builtins && builtins.has(t)) {
+      out += `<span class="fv-type">${esc(t)}</span>`;
+    } else if (nextChar === "(") {
+      out += `<span class="fv-fn">${esc(t)}</span>`;
+    } else if (/^[A-Z][A-Za-z0-9_]*$/.test(t) && t.length > 1) {
+      out += `<span class="fv-type">${esc(t)}</span>`;
+    } else {
+      out += esc(t);
+    }
+    last = m.index + t.length;
+  }
+  return out + esc(line.slice(last));
+}
+function renderHighlightedCodeTable(content, ext, name) {
+  const lang = detectCodeLang(ext, name);
+  const lines = String(content ?? "").replace(/\r\n/g, "\n").split("\n");
+  const rows = [];
+  for (let i = 0; i < lines.length; i++) {
+    rows.push(`<tr><td class="fv-ln">${i + 1}</td><td class="fv-code">${highlightSingleLine(lines[i], lang) || " "}</td></tr>`);
+  }
+  return `<table class="fv-code-table"><tbody>${rows.join("")}</tbody></table>`;
+}
+function closeFileViewer() {
+  activeFileView = null;
+  const ws = $("tree-workspace");
+  const fv = $("file-viewer");
+  if (ws) ws.classList.remove("viewing-file");
+  if (fv) fv.classList.add("hidden");
+  document.querySelectorAll("#file-tree .tree-row.active").forEach((r) => r.classList.remove("active"));
+}
+async function openFileViewer(rel, opts = {}) {
+  const silent = !!(opts && opts.silent);
+  if (!rel) return;
+  const ws = $("tree-workspace");
+  const fv = $("file-viewer");
+  const body = $("fv-body");
+  if (!ws || !fv || !body) return;
+  const I = I18N[S.lang] || I18N.ar;
+
+  if (!silent) {
+    syncTreeSplitMode();
+    ws.classList.add("viewing-file");
+    fv.classList.remove("hidden");
+    const baseName = rel.split("/").pop() || rel;
+    const dirPath = rel.includes("/") ? rel.slice(0, rel.lastIndexOf("/")) : "";
+    const meta = treeFileMeta(baseName);
+    $("fv-ico").innerHTML = treeFileIcon(baseName, false, false);
+    $("fv-name").textContent = baseName;
+    $("fv-path").textContent = dirPath || ".";
+    $("fv-lang").textContent = meta.lang;
+    $("fv-meta").textContent = "";
+    body.innerHTML = `<div class="fv-loading">…</div>`;
+    document.querySelectorAll("#file-tree .tree-row.active").forEach((r) => r.classList.remove("active"));
+    const matchRow = document.querySelector(`#file-tree .tree-row[data-rel="${CSS.escape(rel)}"]`);
+    if (matchRow) matchRow.classList.add("active");
+  }
+
+  try {
+    const r = await baseFetch("/api/fs/read?rel=" + encodeURIComponent(rel));
+    const j = await r.json();
+    if (!j.ok) {
+      if (!silent) {
+        body.innerHTML = `<div class="fv-empty">${esc(j.error || "failed to read file")}</div>`;
+      } else if (j.error === "file not found") {
+        closeFileViewer();
+      }
+      return;
+    }
+    // Silent refresh: skip redraw if file did not change on disk
+    if (silent && activeFileView && activeFileView.rel === rel && activeFileView.mtimeMs === j.mtimeMs && activeFileView.size === j.size) {
+      return;
+    }
+    const prevScrollTop = silent ? body.scrollTop : 0;
+    const prevScrollLeft = silent ? body.scrollLeft : 0;
+    activeFileView = { rel, mtimeMs: j.mtimeMs, size: j.size, content: j.content ?? "", kind: j.kind };
+    const meta = treeFileMeta(j.name || rel);
+    $("fv-ico").innerHTML = treeFileIcon(j.name || rel, false, false);
+    $("fv-name").textContent = j.name || rel;
+    $("fv-path").textContent = rel.includes("/") ? rel.slice(0, rel.lastIndexOf("/")) : ".";
+    $("fv-lang").textContent = meta.lang;
+
+    if (j.kind === "image" && j.dataUrl) {
+      $("fv-meta").innerHTML = `<span>${esc(fmtBytes(j.size))}</span><span>${esc(j.mime || "")}</span>`;
+      body.innerHTML = `<div class="fv-img-stage"><img src="${j.dataUrl}" alt="${escAttr(j.name || rel)}" /></div>`;
+    } else if (j.kind === "binary") {
+      $("fv-meta").innerHTML = `<span>${esc(fmtBytes(j.size))}</span>`;
+      body.innerHTML = `<div class="fv-empty">${treeFileIcon(j.name || rel, false, false)}<div>${esc(I.fvBinary)}</div><div class="mono">${esc(fmtBytes(j.size))}</div></div>`;
+    } else {
+      const text = String(j.content ?? "");
+      const lineCount = text ? text.replace(/\r\n/g, "\n").split("\n").length : 0;
+      $("fv-meta").innerHTML =
+        `<span>${lineCount} ${esc(I.fvLines)} · ${esc(fmtBytes(j.size))}</span>` +
+        (j.truncated ? `<span class="fv-trunc-tag">${esc(I.fvTruncated)}</span>` : "");
+      if (!text) {
+        body.innerHTML = `<div class="fv-empty">${esc(I.fvEmpty)}</div>`;
+      } else {
+        body.innerHTML = renderHighlightedCodeTable(text, j.ext, j.name);
+      }
+    }
+    if (silent) {
+      body.scrollTop = prevScrollTop;
+      body.scrollLeft = prevScrollLeft;
+    } else {
+      body.scrollTop = 0;
+      body.scrollLeft = 0;
+    }
+  } catch {
+    if (!silent) body.innerHTML = `<div class="fv-empty">offline</div>`;
+  }
 }
 /* bindTreePane lives BELOW (FILE TREE CONTEXT MENU section) — the mid-file
  * duplicate here was dead code (the later declaration shadows it) and has
@@ -2382,8 +2947,7 @@ function bindTerminalPane() {
   }, 200));
 }
 
-/* ── FILE TREE CONTEXT MENU (2026-11-05: open/edit/copy/paste/delete —
- *  Windows-style, language-aware) ── */
+/* ── FILE TREE CONTEXT MENU & CODE VIEWER BINDINGS (zero-emoji SVG) ──── */
 function bindTreePane() {
   const search = $("tree-search");
   if (!search || search.dataset.bound) return;
@@ -2391,27 +2955,82 @@ function bindTreePane() {
   let deb = null;
   search.addEventListener("input", () => {
     clearTimeout(deb);
-    deb = setTimeout(() => renderTree(search.value), 220);
+    deb = setTimeout(() => renderTree(search.value), 180);
   });
-  $("btn-tree-refresh").onclick = () => void refreshTree();
+  const refBtn = $("btn-tree-refresh");
+  if (refBtn) {
+    refBtn.onclick = async () => {
+      refBtn.classList.add("spinning");
+      await refreshTree({ force: true });
+      setTimeout(() => refBtn.classList.remove("spinning"), 420);
+    };
+  }
+  const colBtn = $("btn-tree-collapse-all");
+  if (colBtn) {
+    colBtn.onclick = () => {
+      treeExpanded.clear();
+      treeExpanded.add("");
+      renderTree(search.value);
+    };
+  }
+  // Built-in Code & File Viewer buttons
+  if ($("btn-fv-back")) $("btn-fv-back").onclick = () => closeFileViewer();
+  if ($("btn-fv-wrap")) {
+    $("btn-fv-wrap").onclick = () => {
+      const fv = $("file-viewer");
+      if (!fv) return;
+      const on = fv.classList.toggle("wrap");
+      $("btn-fv-wrap").classList.toggle("on", on);
+    };
+  }
+  if ($("btn-fv-copy")) {
+    $("btn-fv-copy").onclick = async () => {
+      if (!activeFileView || activeFileView.kind !== "text") return;
+      try {
+        await navigator.clipboard.writeText(activeFileView.content || "");
+        const b = $("btn-fv-copy");
+        b.classList.add("ok");
+        setTimeout(() => b.classList.remove("ok"), 1200);
+      } catch { /* ignore */ }
+    };
+  }
+  if ($("btn-fv-refresh")) {
+    $("btn-fv-refresh").onclick = () => {
+      if (activeFileView && activeFileView.rel) void openFileViewer(activeFileView.rel, { silent: false });
+    };
+  }
+  if ($("btn-fv-edit")) {
+    $("btn-fv-edit").onclick = async () => {
+      if (!activeFileView || !activeFileView.rel) return;
+      try {
+        await baseFetch("/api/fs/act", { method: "POST", body: JSON.stringify({ act: "edit", rel: activeFileView.rel }) });
+      } catch { /* offline */ }
+    };
+  }
   const tree = $("file-tree");
   const menu = $("tree-ctx");
   tree.addEventListener("contextmenu", (e) => {
     const row = e.target.closest(".tree-row");
     if (!row || !menu) return;
     e.preventDefault();
+    const isDir = row.classList.contains("folder");
     menu.dataset.rel = row.dataset.rel || "";
-    menu.dataset.dir = row.classList.contains("folder") ? "1" : "";
+    menu.dataset.dir = isDir ? "1" : "";
     const I = I18N[S.lang] || I18N.ar;
-    menu.querySelector('[data-act="open"]').textContent = I.ctxOpen;
-    menu.querySelector('[data-act="edit"]').textContent = "✏️ " + I.ctxEdit;
-    menu.querySelector('[data-act="copy"]').textContent = "📋 " + I.ctxCopy;
-    menu.querySelector('[data-act="paste"]').textContent = "📥 " + I.ctxPaste;
-    menu.querySelector('[data-act="trash"]').textContent = "🗑️ " + I.ctxDelete;
+    const prevBtn = menu.querySelector('[data-act="preview"]');
+    if (prevBtn) {
+      prevBtn.style.display = isDir ? "none" : "";
+      prevBtn.innerHTML = TREE_CTX_ICONS.preview + "<span>" + esc(I.ctxPreview) + "</span>";
+    }
+    menu.querySelector('[data-act="open"]').innerHTML = TREE_CTX_ICONS.open + "<span>" + esc(I.ctxOpen) + "</span>";
+    menu.querySelector('[data-act="edit"]').innerHTML = TREE_CTX_ICONS.edit + "<span>" + esc(I.ctxEdit) + "</span>";
+    menu.querySelector('[data-act="copy"]').innerHTML = TREE_CTX_ICONS.copy + "<span>" + esc(I.ctxCopy) + "</span>";
+    menu.querySelector('[data-act="paste"]').innerHTML = TREE_CTX_ICONS.paste + "<span>" + esc(I.ctxPaste) + "</span>";
+    menu.querySelector('[data-act="trash"]').innerHTML = TREE_CTX_ICONS.trash + "<span>" + esc(I.ctxDelete) + "</span>";
     menu.classList.remove("hidden");
     const panel = $("activity-panel").getBoundingClientRect();
-    menu.style.left = Math.min(e.clientX - panel.left, panel.width - 200) + "px";
-    menu.style.top = Math.min(e.clientY - panel.top, panel.height - 180) + "px";
+    menu.style.left = Math.max(8, Math.min(e.clientX - panel.left, panel.width - 190)) + "px";
+    menu.style.top = Math.max(8, Math.min(e.clientY - panel.top, panel.height - 210)) + "px";
   });
   document.addEventListener("click", (e) => {
     if (menu && !menu.classList.contains("hidden") && !menu.contains(e.target)) menu.classList.add("hidden");
@@ -2421,14 +3040,22 @@ function bindTreePane() {
       menu.classList.add("hidden");
       const rel = menu.dataset.rel;
       if (!rel) return;
+      if (b.dataset.act === "preview") {
+        void openFileViewer(rel);
+        return;
+      }
       try {
         const r = await baseFetch("/api/fs/act", { method: "POST", body: JSON.stringify({ act: b.dataset.act, rel }) });
         const j = await r.json();
         if (!j.ok) addActivity("err", j.error || "fs action failed");
-        if (b.dataset.act === "trash" || b.dataset.act === "paste") void refreshTree();
+        if (b.dataset.act === "trash" || b.dataset.act === "paste") {
+          if (b.dataset.act === "trash" && activeFileView && activeFileView.rel === rel) closeFileViewer();
+          void refreshTree({ force: true });
+        }
       } catch { /* offline */ }
     };
   });
+  startTreeAutoRefresh();
 }
 
 /* ── BROWSER TOOLBAR v2 (full user controls) ──────────────────────────── */
@@ -2450,16 +3077,17 @@ function bindBrowserToolbar() {
     const on = wrap.classList.toggle("crosshair");
     $("btn-browser-pointer").classList.toggle("on", on);
   };
-  // ZOOM ×2 TOGGLE (5.4 polish): in the narrow panel the contained
-  // 1440×900 stream is tiny — ×2 renders it double-size with pan-scroll.
+  // 3-MODE VIEW CYCLE: Fit (full 1440×900 page) → Fill (100% pane height, zero letterbox) → ×2 Zoom
+  // Every mode preserves 100% pixel-exact CDP click & scroll coordinates!
   $("btn-browser-zoom").onclick = () => {
-    const wrap = document.querySelector("#pane-browser .browser-frame-wrap");
-    if (!wrap) return;
-    const on = wrap.classList.toggle("zoom2x");
-    const btn = $("btn-browser-zoom");
-    btn.classList.toggle("on", on);
-    btn.title = on ? (I18N[S.lang].browserZoomFit || "Fit page") : (I18N[S.lang].browserZoom2x || "Zoom ×2");
+    const order = ["fit", "fill", "zoom2x"];
+    const next = order[(order.indexOf(browserViewMode) + 1) % order.length];
+    setBrowserViewMode(next);
   };
+  const fullBtn = $("btn-browser-full");
+  if (fullBtn) {
+    fullBtn.onclick = () => setBrowserFullscreen(!browserFullscreen);
+  }
   const menu = $("browser-menu");
   $("btn-browser-menu").onclick = (e) => {
     e.stopPropagation();
@@ -2512,9 +3140,11 @@ function bindPanel() {
   });
   $("btn-panel-expand2").onclick = () => {
     const p = $("activity-panel");
+    if (browserFullscreen) setBrowserFullscreen(false);
     const on = p.classList.toggle("expanded");
     $("btn-panel-expand2").textContent = on ? "⤡" : "⤢";
     $("btn-panel-expand2").title = on ? "استعادة الحجم" : "توسيع بملء العرض";
+    syncTreeSplitMode();
   };
   bindTreePane();
   bindTerminalPane();
@@ -2522,6 +3152,7 @@ function bindPanel() {
 
   // COLLAPSE: hide the panel entirely; a floating chip reopens it
   const setCollapsed = (c) => {
+    if (c && browserFullscreen) setBrowserFullscreen(false);
     panel.classList.toggle("collapsed", c);
     $("btn-panel-expand").classList.toggle("hidden", !c);
     store.set("ca-panel-collapsed", c ? "1" : "");
@@ -2530,9 +3161,10 @@ function bindPanel() {
   $("btn-panel-expand").onclick = () => setCollapsed(false);
   if (store.get("ca-panel-collapsed")) setCollapsed(true);
 
-  // RESIZE: drag the panel's inner edge → width (persisted)
+  // RESIZE: drag the panel's inner edge → width (persisted, up to 75% of viewport)
+  const maxPanelW = () => Math.max(520, Math.round(window.innerWidth * 0.75));
   const savedW = Number(store.get("ca-panel-w") || 0);
-  if (savedW >= 200 && savedW <= 520) panel.style.width = savedW + "px";
+  if (savedW >= 200 && savedW <= maxPanelW()) panel.style.width = savedW + "px";
   const rz = $("panel-resizer");
   let dragging = false;
   rz.addEventListener("pointerdown", (e) => {
@@ -2543,16 +3175,19 @@ function bindPanel() {
   rz.addEventListener("pointermove", (e) => {
     if (!dragging) return;
     // panel sits on the RIGHT edge — dragging LEFT widens it
-    const w = Math.min(520, Math.max(200, window.innerWidth - e.clientX));
+    const w = Math.min(maxPanelW(), Math.max(200, window.innerWidth - e.clientX));
     panel.style.width = w + "px";
+    syncTreeSplitMode();
   });
   rz.addEventListener("pointerup", (e) => {
     if (!dragging) return;
     dragging = false;
     rz.releasePointerCapture(e.pointerId);
     document.body.classList.remove("panel-resizing");
+    autoWidenedForBrowser = false; // user explicitly chose a width
     const w = Math.round(parseFloat(panel.style.width) || 292);
     store.set("ca-panel-w", String(w));
+    syncTreeSplitMode();
   });
 }
 
@@ -3325,6 +3960,10 @@ function handleEvent(ev) {
           }
         }
       }
+      const doneMeta = toolMeta.get(ev.id);
+      if (doneMeta && (doneMeta.name === "write" || doneMeta.name === "edit" || doneMeta.name === "bash" || doneMeta.name === "pyrun")) {
+        scheduleTreeRefresh(350);
+      }
       toolMeta.delete(ev.id);
       break;
     }
@@ -3644,6 +4283,7 @@ function handleEvent(ev) {
       document.querySelectorAll(".pending-card").forEach((el) => el.remove());
       prunePendingDock();
       void refreshFiles(); // authoritative reconcile when the turn settles
+      void refreshTree({ force: true }); // refresh workspace file tree + open code viewer on turn end / stop
       void refreshSessions(); // the auto-save just finalized — list & highlight now
       break;
     }
@@ -3708,8 +4348,11 @@ function setBusy(b) {
   }
   updateSendEnabled();
   if (b) showSpinner(); else hideSpinner();
-  // a finished turn may have committed a new shadow-git batch → re-arm Undo
-  if (!b) void syncUndoState();
+  // a finished turn may have committed a new shadow-git batch → re-arm Undo & sync tree
+  if (!b) {
+    void syncUndoState();
+    void refreshTree({ force: true });
+  }
 }
 
 /* ─── render helpers ───────────────────────────────────────── */
@@ -5682,6 +6325,11 @@ async function chooseFolder() {
     S.activeSession = null;
     refreshSessions();
     void refreshFiles(); // new workspace → new file panel
+    closeFileViewer();
+    treeExpanded.clear();
+    treeExpanded.add("");
+    lastTreeSig = "";
+    void refreshTree({ force: true });
     void syncUndoState(); // new workspace → a fresh (baseline-only) repo
     addDim("📂 workspace: " + j.cwd);
   } else {
@@ -6091,7 +6739,8 @@ function restoreFocus() { if (lastFocused) { try { lastFocused.focus(); } catch 
     else if (mod && e.key.toLowerCase() === "b") { e.preventDefault(); $("btn-sidebar-collapse").click(); }
     else if (mod && e.key === ",") { e.preventDefault(); $("btn-settings").click(); }
     else if (e.key === "Escape") {
-      if (!$("replay-overlay").classList.contains("hidden")) { rpPause(); $("replay-overlay").classList.add("hidden"); }
+      if (browserFullscreen) setBrowserFullscreen(false);
+      else if (!$("replay-overlay").classList.contains("hidden")) { rpPause(); $("replay-overlay").classList.add("hidden"); }
       else if (!$("wfcenter-overlay").classList.contains("hidden")) closeWorkflowCenter();
       else if (!$("settings-overlay").classList.contains("hidden")) closeSettings();
     }

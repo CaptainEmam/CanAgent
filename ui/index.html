@@ -230,12 +230,41 @@
           </div>
 
           <div class="panel-body tab-tree hidden" id="pane-tree">
-            <div class="pane-toolbar">
-              <input id="tree-search" class="input" placeholder="بحث في الملفات…" spellcheck="false" />
-              <button class="icon-btn" id="btn-tree-refresh" title="Refresh"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M13.4 8A5.4 5.4 0 112.7 6.1"/><path d="M13.5 2.2v3.3h-3.3"/></svg></button>
+            <div class="tree-workspace" id="tree-workspace">
+              <div class="tree-browser-pane" id="tree-browser-pane">
+                <div class="pane-toolbar tree-toolbar">
+                  <div class="tree-search-wrap">
+                    <svg class="tree-search-ico" viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="7" cy="7" r="4.5"/><path d="m10.8 10.8 2.8 2.8" stroke-linecap="round"/></svg>
+                    <input id="tree-search" class="input" placeholder="بحث في الملفات…" spellcheck="false" />
+                  </div>
+                  <span class="tree-sync-dot" id="tree-sync-dot" title="تحديث تلقائي كل 3 ثوانٍ" aria-hidden="true"></span>
+                  <button class="icon-btn" id="btn-tree-collapse-all" title="طي المجلدات"><svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6l4-3 4 3M4 10l4 3 4-3"/></svg></button>
+                  <button class="icon-btn" id="btn-tree-refresh" title="Refresh"><svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M13.4 8A5.4 5.4 0 112.7 6.1"/><path d="M13.5 2.2v3.3h-3.3"/></svg></button>
+                </div>
+                <div id="file-tree" class="file-tree mono" dir="ltr"></div>
+              </div>
+              <div id="file-viewer" class="file-viewer hidden" dir="ltr">
+                <div class="fv-head">
+                  <button class="icon-btn fv-back" id="btn-fv-back" title="العودة للملفات"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M10 3.5 5.5 8l4.5 4.5"/></svg></button>
+                  <span class="fv-ico" id="fv-ico"></span>
+                  <div class="fv-title-wrap">
+                    <span class="fv-name mono" id="fv-name"></span>
+                    <span class="fv-path mono" id="fv-path"></span>
+                  </div>
+                  <div class="fv-actions">
+                    <span class="fv-lang mono" id="fv-lang"></span>
+                    <button class="icon-btn fv-act" id="btn-fv-wrap" title="التفاف الأسطر"><svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 4h11M2.5 8h8a2 2 0 110 4H8.5"/><path d="M10 10.5 8.5 12l1.5 1.5"/><path d="M2.5 12h3.5"/></svg></button>
+                    <button class="icon-btn fv-act" id="btn-fv-copy" title="نسخ الكود"><svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="5" width="8.5" height="8.5" rx="1.4"/><path d="M3.5 11H3a1.2 1.2 0 01-1.2-1.2V3A1.2 1.2 0 013 1.8h6.8A1.2 1.2 0 0111 3v.5"/></svg></button>
+                    <button class="icon-btn fv-act" id="btn-fv-refresh" title="تحديث الملف"><svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M13.4 8A5.4 5.4 0 112.7 6.1"/><path d="M13.5 2.2v3.3h-3.3"/></svg></button>
+                    <button class="icon-btn fv-act" id="btn-fv-edit" title="فتح في المحرر الخارجي"><svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M11.5 2.5l2 2L5 13H3v-2l8.5-8.5z"/></svg></button>
+                  </div>
+                </div>
+                <div class="fv-meta mono" id="fv-meta"></div>
+                <div class="fv-body" id="fv-body"></div>
+              </div>
             </div>
-            <div id="file-tree" class="file-tree mono" dir="ltr"></div>
             <div id="tree-ctx" class="tree-ctx hidden">
+              <button data-act="preview"></button>
               <button data-act="open"></button>
               <button data-act="edit"></button>
               <button data-act="copy"></button>
@@ -253,18 +282,23 @@
 
           <div class="panel-body tab-browser hidden" id="pane-browser">
             <div class="browser-toolbar">
-              <button class="icon-btn" id="btn-browser-back" title="Back"><svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M10 3.5 5.5 8l4.5 4.5"/></svg></button>
-              <button class="icon-btn" id="btn-browser-forward" title="Forward"><svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M6 3.5 10.5 8 6 12.5"/></svg></button>
-              <button class="icon-btn" id="btn-browser-reload" title="Reload"><svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M13.4 8A5.4 5.4 0 112.7 6.1"/><path d="M13.5 2.2v3.3h-3.3"/></svg></button>
+              <div class="bt-nav">
+                <button class="icon-btn" id="btn-browser-back" title="Back"><svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M10 3.5 5.5 8l4.5 4.5"/></svg></button>
+                <button class="icon-btn" id="btn-browser-forward" title="Forward"><svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M6 3.5 10.5 8 6 12.5"/></svg></button>
+                <button class="icon-btn" id="btn-browser-reload" title="Reload"><svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M13.4 8A5.4 5.4 0 112.7 6.1"/><path d="M13.5 2.2v3.3h-3.3"/></svg></button>
+              </div>
               <input id="browser-url" class="input mono" dir="ltr" placeholder="Enter a URL and press Enter" spellcheck="false" />
-              <button class="btn btn-sm btn-accent" id="btn-browser-go" data-i18n="browserGo">اذهب</button>
-              <button class="icon-btn" id="btn-browser-pointer" title="Crosshair"><svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.4"><circle cx="8" cy="8" r="4"/><path d="M8 1.5v3M8 11.5v3M1.5 8h3M11.5 8h3"/></svg></button>
-              <button class="icon-btn" id="btn-browser-zoom" title="Zoom 2x"><svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.4"><circle cx="7" cy="7" r="4.5"/><path d="m10.8 10.8 2.8 2.8M5.2 7h3.6M7 5.2v3.6"/></svg></button>
-              <button class="icon-btn" id="btn-browser-menu" title="More"><svg viewBox="0 0 16 16" width="13" height="13" fill="currentColor"><circle cx="3.5" cy="8" r="1.2"/><circle cx="8" cy="8" r="1.2"/><circle cx="12.5" cy="8" r="1.2"/></svg></button>
+              <button class="btn btn-sm btn-accent bt-go" id="btn-browser-go" data-i18n="browserGo">اذهب</button>
+              <div class="bt-tools">
+                <button class="icon-btn bt-mode-btn" id="btn-browser-zoom" title="Fit / Fill / ×2"><span class="bt-mode-lbl mono" id="browser-zoom-lbl">Fit</span></button>
+                <button class="icon-btn" id="btn-browser-pointer" title="Crosshair"><svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.4"><circle cx="8" cy="8" r="4"/><path d="M8 1.5v3M8 11.5v3M1.5 8h3M11.5 8h3"/></svg></button>
+                <button class="icon-btn" id="btn-browser-full" title="ملء الشاشة"><svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 6V2.5H6M10 2.5h3.5V6M13.5 10v3.5H10M6 13.5H2.5V10"/></svg></button>
+                <button class="icon-btn" id="btn-browser-menu" title="More"><svg viewBox="0 0 16 16" width="13" height="13" fill="currentColor"><circle cx="3.5" cy="8" r="1.2"/><circle cx="8" cy="8" r="1.2"/><circle cx="12.5" cy="8" r="1.2"/></svg></button>
+              </div>
             </div>
             <div id="browser-meta" class="browser-meta mono" dir="ltr"></div>
             <div class="browser-frame-wrap" tabindex="0">
-              <img id="browser-frame" class="browser-frame" alt="browser" />
+              <img id="browser-frame" class="browser-frame" alt="browser" draggable="false" />
               <div id="browser-hint" class="hint browser-hint"><span class="hint-spin" aria-hidden="true"></span><span id="browser-hint-text" data-i18n="browserClosedHint">المتصفح المدمج يبدأ تلقائياً — انقر واكتب داخله مباشرة، أو اكتب عنواناً في الشريط أعلاه</span></div>
             </div>
             <div id="browser-menu" class="browser-menu hidden">
