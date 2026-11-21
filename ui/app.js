@@ -3665,8 +3665,10 @@ function handleWorkflowEvent(ev) {
 let evidenceTracker = null;
 
 function appendEvidenceCard(snap) {
+  if (!snap || snap.shouldShow === false) return;
   const el = document.createElement("div");
-  el.className = "evidence-card" + (snap.badge ? " ev-unverified" : "") +
+  el.className = "evidence-card ev-kind-" + (snap.kind || "none") +
+    (snap.badge ? " ev-unverified" : "") +
     (snap.kind === "error" ? " ev-error" : "");
 
   const topRow = document.createElement("div");
@@ -3716,7 +3718,12 @@ function appendEvidenceCard(snap) {
     el.appendChild(cause);
   }
 
-  if (snap.kind !== "verified") {
+  // Show Retry ONLY on real failures or incomplete/stopped outcomes — never on calm completed turns
+  const needsRetry =
+    snap.kind === "failed" ||
+    snap.kind === "error" ||
+    Boolean(snap.outcome && snap.outcome !== "completed");
+  if (needsRetry) {
     const retryRow = document.createElement("div");
     retryRow.className = "ev-retry-row";
     const btn = document.createElement("button");

@@ -1,0 +1,121 @@
+/* Evidence Card v2 contract & regression tests:
+ *  - Pure chat ("مساء الخير") & clean read-only exploration → shouldShow=false
+ *  - Web page verified via localhost curl HTTP 200 → Verified (green) + all new files shown
+ *  - Localhost curl returning HTTP 500/404/000 (even with exit 0) → Failed (never green!)
+ *  - node --check, npm run build, vite build, playwright test → recognized in both backend & UI
+ *  - Local browser_navigate + browser_snapshot/screenshot → Verified; external URL → NOT verified
+ *  - Arbitrary scripts (python _diag.py / echo 200) → still rejected as verification
+ *  - Arabic word-boundary claim check ("متكامل" does NOT false-match "تم")
+ *  - Abnormal outcomes (fatal / protocol-collapsed / unverified) → shouldShow=true */
+const { EvidenceTracker } = require("../ui/evidence-card.js");
+const ev = require("../dist/agent/evidence.js");
+
+let pass = 0, fail = 0;
+const assert = (c, m) => { if (c) { pass++; console.log("PASS  " + m); } else { fail++; console.log("FAIL  " + m); } };
+
+// 1. Pure casual chat ("مساء الخير") → shouldShow=false
+{
+  const t = new EvidenceTracker();
+  t.finalTextNote("مساء النور! كيف أقدر أساعدك في مشروعك اليوم؟");
+  t.feed({ type: "done", outcome: "completed" });
+  const s = t.snapshot();
+  assert(s.shouldShow === false, "pure chat ('مساء الخير') hides Evidence Card (shouldShow=false)");
+  assert(s.badge === null, "pure chat greeting has no Unverified badge");
+}
+
+// 2. Clean read-only exploration (walk + read, 0 mutations) → shouldShow=false
+{
+  const t = new EvidenceTracker();
+  t.feed({ type: "tool-start", id: "r1", name: "walk", args: { depth: 3 } });
+  t.feed({ type: "tool-done", id: "r1", seq: 2, meta: {} });
+  t.feed({ type: "tool-start", id: "r2", name: "read", args: { path: "index.html" } });
+  t.feed({ type: "tool-done", id: "r2", seq: 4, meta: {} });
+  t.finalTextNote("المشروع يتكون من صفحة متكاملة.");
+  t.feed({ type: "done", outcome: "completed" });
+  const s = t.snapshot();
+  assert(s.shouldShow === false, "read-only exploration hides Evidence Card");
+  assert(s.badge === null, "word 'متكاملة' does NOT false-trigger 'تم' claim badge");
+}
+
+// 3. Web landing page created (new files meta.add + append=true) + curl localhost HTTP 200
+{
+  const t = new EvidenceTracker();
+  t.feed({ type: "tool-start", id: "w1", name: "write", args: { path: "index.html" } });
+  t.feed({ type: "tool-done", id: "w1", seq: 2, meta: { add: 150, del: 0 } });
+  t.feed({ type: "tool-start", id: "w2", name: "write", args: { path: "index.html", append: true } });
+  t.feed({ type: "tool-done", id: "w2", seq: 4, meta: { addedLines: 164, removedLines: 0 } });
+  t.feed({ type: "tool-start", id: "w3", name: "write", args: { path: "styles.css" } });
+  t.feed({ type: "tool-done", id: "w3", seq: 6, meta: { add: 286, del: 0 } });
+  t.feed({ type: "tool-start", id: "w4", name: "write", args: { path: "app.js" } });
+  t.feed({ type: "tool-done", id: "w4", seq: 8, meta: { add: 208, del: 0 } });
+  t.feed({ type: "tool-start", id: "b1", name: "bash", args: { command: 'curl -s -o NUL -w "%{http_code}" http://127.0.0.1:8123' } });
+  t.feed({ type: "tool-done", id: "b1", seq: 10, meta: { outputPreview: "stdout:\n200\nexit code: 0 (success)" } });
+  t.finalTextNote("تم إنشاء صفحة الهبوط بنجاح — HTTP 200");
+  t.feed({ type: "done", outcome: "completed" });
+  const s = t.snapshot();
+  assert(s.shouldShow === true, "web page task shows Evidence Card");
+  assert(s.kind === "verified" && s.greenLive === true, "localhost curl HTTP 200 marks task Verified (green)");
+  assert(s.status === "Verified: HTTP 200 · exit 0", "status reports exact HTTP 200 evidence");
+  assert(s.badge === null, "no Unverified badge when HTTP 200 passed");
+  assert(s.files.length === 3, "all 3 newly created files appear in Evidence Card");
+  const idx = s.files.find((f) => f.path === "index.html");
+  assert(idx && idx.added === 314 && idx.removed === 0, "append chunks accumulate cleanly (150 + 164 = 314)");
+}
+
+// 4. Localhost curl returning 500, 404, or 000 (even with exit 0!) → FAILED (never green)
+for (const badCode of ["500", "404", "000"]) {
+  const t = new EvidenceTracker();
+  t.feed({ type: "tool-start", id: "w1", name: "write", args: { path: "index.html" } });
+  t.feed({ type: "tool-done", id: "w1", seq: 2, meta: { add: 20, del: 0 } });
+  t.feed({ type: "tool-start", id: "b1", name: "bash", args: { command: 'curl -s -o NUL -w "%{http_code}" http://127.0.0.1:8123' } });
+  t.feed({ type: "tool-done", id: "b1", seq: 4, meta: { outputPreview: `stdout:\n${badCode}\nexit code: 0 (success)` } });
+  t.feed({ type: "done", outcome: "completed" });
+  const s = t.snapshot();
+  assert(s.kind === "failed" && !s.greenLive, `curl HTTP ${badCode} (even with exit 0) is strictly FAILED`);
+}
+
+// 5. node --check & npm run build recognized in BOTH backend & UI
+for (const cmd of ["node --check app.js", "npm run build", "vite build", "playwright test"]) {
+  assert(ev.VERIFICATION_CMD_RE.test(cmd), `backend VERIFICATION_CMD_RE matches: ${cmd}`);
+  const t = new EvidenceTracker();
+  t.feed({ type: "tool-start", id: "b", name: "bash", args: { command: cmd } });
+  t.feed({ type: "tool-done", id: "b", seq: 2, meta: { outputPreview: "exit code: 0 (success)" } });
+  assert(t.snapshot().kind === "verified", `UI EvidenceTracker verifies: ${cmd}`);
+}
+
+// 6. Local browser verification works; external browsing does NOT verify workspace code
+{
+  const t = new EvidenceTracker();
+  t.feed({ type: "tool-start", id: "w1", name: "write", args: { path: "index.html" } });
+  t.feed({ type: "tool-done", id: "w1", seq: 2, meta: { add: 40, del: 0 } });
+  t.feed({ type: "tool-start", id: "br1", name: "browser_navigate", args: { url: "http://127.0.0.1:8123" } });
+  t.feed({ type: "tool-done", id: "br1", seq: 4, meta: {} });
+  t.feed({ type: "tool-start", id: "br2", name: "browser_snapshot", args: {} });
+  t.feed({ type: "tool-done", id: "br2", seq: 6, meta: {} });
+  const s = t.snapshot();
+  assert(s.kind === "verified" && s.status.includes("browser check"), "localhost browser_navigate + browser_snapshot counts as Verified");
+
+  const tExt = new EvidenceTracker();
+  tExt.feed({ type: "tool-start", id: "w1", name: "write", args: { path: "index.html" } });
+  tExt.feed({ type: "tool-done", id: "w1", seq: 2, meta: { add: 40, del: 0 } });
+  tExt.feed({ type: "tool-start", id: "br1", name: "browser_navigate", args: { url: "https://example.com" } });
+  tExt.feed({ type: "tool-done", id: "br1", seq: 4, meta: {} });
+  tExt.feed({ type: "tool-start", id: "br2", name: "browser_snapshot", args: {} });
+  tExt.feed({ type: "tool-done", id: "br2", seq: 6, meta: {} });
+  assert(tExt.snapshot().kind === "none", "external https://example.com browse does NOT falsely verify local code");
+}
+
+// 7. Arbitrary scripts still NOT verification
+for (const nonVerify of ["python _diag.py", "echo 200", "curl https://example.com"]) {
+  assert(!ev.VERIFICATION_CMD_RE.test(nonVerify), `backend rejects non-verification cmd: ${nonVerify}`);
+}
+
+// 8. Abnormal outcome with 0 mutations STILL shows card
+{
+  const t = new EvidenceTracker();
+  t.feed({ type: "done", outcome: "protocol-collapsed" });
+  assert(t.snapshot().shouldShow === true, "protocol-collapsed still surfaces Evidence Card");
+}
+
+console.log(fail === 0 ? `\nALL ${pass} PASS` : `\n${fail} FAILED / ${pass} PASS`);
+process.exit(fail === 0 ? 0 : 1);

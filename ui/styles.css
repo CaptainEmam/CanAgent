@@ -924,16 +924,20 @@ html[data-lang="en"] .ct-deck { direction: ltr; }
 .ev-status-wrap { display: inline-flex; align-items: center; gap: 7px; }
 .ev-dot { width: 7px; height: 7px; border-radius: 50%; flex: none; }
 .ev-dot.ev-verified { background: var(--success); }
-.ev-dot.ev-stale { background: var(--warn); }
-.ev-dot.ev-failed, .ev-dot.ev-error, .ev-dot.ev-none { background: var(--danger); }
+.ev-dot.ev-stale, .ev-dot.ev-none { background: var(--warn); }
+.ev-dot.ev-failed, .ev-dot.ev-error { background: var(--danger); }
 .evidence-card .ev-status { font-weight: 600; color: var(--text); }
 .evidence-card .ev-verified { color: var(--success); }
-.evidence-card .ev-stale { color: var(--warn); }
-.evidence-card .ev-failed, .evidence-card .ev-none, .evidence-card .ev-error { color: var(--danger); }
+.evidence-card .ev-stale, .evidence-card .ev-none { color: var(--warn); }
+.evidence-card .ev-failed, .evidence-card .ev-error { color: var(--danger); }
 .evidence-card .ev-badge {
   display: inline-flex; align-items: center; padding: 1px 7px; border-radius: 5px;
-  background: var(--danger-soft); color: var(--danger); border: 1px solid var(--danger);
+  background: var(--warn-soft); color: var(--warn); border: 1px solid var(--warn);
   font-size: 10.5px; font-weight: 600;
+}
+.evidence-card.ev-kind-failed .ev-badge,
+.evidence-card.ev-kind-error .ev-badge {
+  background: var(--danger-soft); color: var(--danger); border-color: var(--danger);
 }
 .evidence-card .ev-files { display: flex; flex-wrap: wrap; gap: 6px; }
 .evidence-card .ev-file-row {
@@ -943,11 +947,15 @@ html[data-lang="en"] .ct-deck { direction: ltr; }
   font-family: var(--font-mono); font-size: 11px;
 }
 .evidence-card .ev-path { color: var(--text-dim); max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.evidence-card.ev-error { border-color: var(--danger); }
+.evidence-card.ev-error, .evidence-card.ev-kind-failed { border-color: var(--danger); }
 .evidence-card .ev-cause {
   padding: 7px 9px; border-radius: var(--r-sm);
   background: var(--danger-soft); color: var(--danger); font-size: 11px;
   white-space: pre-wrap; word-break: break-word; max-height: 96px; overflow: auto;
+}
+.evidence-card.ev-kind-none .ev-cause,
+.evidence-card.ev-kind-stale .ev-cause {
+  background: var(--warn-soft); color: var(--warn);
 }
 .evidence-card .ev-retry-row { display: flex; justify-content: flex-end; }
 .evidence-card .ev-retry { font-size: var(--fs-xs); padding: 4px 11px; }

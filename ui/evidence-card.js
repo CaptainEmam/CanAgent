@@ -10,10 +10,32 @@
  *     success while no non-stale green evidence exists.
  * Browser global (window.EvidenceTracker) + Node test export. ── */
 (function (root) {
-  const VERIFY_CMD_RE = /\b(pytest|py\.test|unittest|nose2|tox|vitest|jest|mocha|npm (run |ci )?test|yarn test|node --test|cargo test|go test|gradle test|mvn test|dotnet test|make test|compileall|py_compile|tsc|ruff check)\b|\bnode\s+\S*test\S*/;
-  const SUCCESS_WORDS_RE = /(تم|بنجاح|انتهت|إنجاز|نجاح|done|passed|successfully)/i;
+  const VERIFY_CMD_RE = /\b(pytest|py\.test|unittest|nose2|tox|vitest|jest|mocha|playwright test|npm (?:run |ci )?test|yarn test|pnpm test|node --test|node --check|cargo test|go test|gradle test|mvn test|dotnet test|make test|compileall|py_compile|tsc|ruff check|eslint|mypy|flake8|(?:npm|yarn|pnpm) (?:run )?(?:typecheck|check|lint|build)|(?:vite|next|nuxt|webpack|esbuild|rollup) build)\b|\bnode\s+\S*test\S*/i;
+  const LOCAL_HTTP_VERIFY_RE = /\b(?:curl|iwr|Invoke-WebRequest)\b[^\n]*(?:127\.0\.0\.1|localhost|\[::1\])/i;
+  const LOCAL_URL_RE = /(?:^|[\s"'=])(?:https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\])|file:\/\/)/i;
+  // Tightened word-aware claim detector: never fires on substrings like "متكامل" or "abandoned"
+  const SUCCESS_WORDS_RE = /(?:^|[\s،.:\-!()[\]])(?:تم\s+(?:إنجاز|إنشاء|تنفيذ|إصلاح|البناء|التعديل|التحقق|العمل|بناء|كتابة|إضافة)|تمت\s+بنجاح|بنجاح|انتهت|إنجاز|نجاح|اكتمل|اكتملت)(?:$|[\s،.:\-!()[\]])|\b(?:done|passed|successfully)\b/i;
   const EXIT_OK_RE = /exit code: 0 \(success\)/;
   const SUMMARY_RE = /(\d+ passed(?:, \d+ failed)?|\d+ failed|\d+ errors?)/;
+
+  /** Inspect real curl/HTTP tool stdout so a dead server (000) or 4xx/5xx
+   *  response NEVER passes as verified even if curl exited 0 without -f. */
+  function evalLocalHttpOutput(out) {
+    const rawOk = EXIT_OK_RE.test(out);
+    if (!rawOk) return { ok: false, summary: "HTTP check failed" };
+    const clean = String(out || "").replace(/exit code:[^\n]*/gi, "");
+    if (/Failed to connect|Connection refused|Could not resolve|timed out|Empty reply/i.test(clean)) {
+      return { ok: false, summary: "HTTP connection failed" };
+    }
+    const httpLine = /HTTP\/[\d.]+\s+(\d{3})/i.exec(clean);
+    const bareCode = /(?:^|\n)\s*(\d{3})\s*(?:\n|$)/.exec(clean);
+    const code = httpLine ? Number(httpLine[1]) : bareCode ? Number(bareCode[1]) : null;
+    if (code !== null) {
+      if (code >= 200 && code < 400) return { ok: true, summary: "HTTP " + code };
+      return { ok: false, summary: "HTTP " + code };
+    }
+    return { ok: true, summary: "HTTP check" };
+  }
 
   function EvidenceTracker() { this.reset(); }
 
@@ -23,6 +45,9 @@
     this.fileOrder = [];
     this.verifications = [];   // {cmd, exitOk, summary, seq}
     this.lastMutSeq = 0;
+    this.toolCount = 0;
+    this.mutatedAny = false;
+    this.browserNavLocal = false;
     this.outcome = null;
     this.finalText = "";
     this.lastFailPreview = ""; // the failing verification's real output (tail)
@@ -37,35 +62,74 @@
   EvidenceTracker.prototype.feed = function (ev) {
     if (!ev || typeof ev !== "object" || !ev.type) return;
     if (ev.type === "tool-start") {
+      this.toolCount++;
       if (ev.id) this.byId[ev.id] = { name: ev.name, args: ev.args ?? {} };
       return;
     }
     if (ev.type === "tool-done") {
       const info = ev.id ? this.byId[ev.id] : null;
       const name = info ? info.name : ev.name;
+      const args = info ? info.args : (ev.args || {});
       const meta = ev.meta || {};
       if (name === "write" || name === "edit") {
-        const p = this._path(info ? info.args : ev.args);
+        this.mutatedAny = true;
+        const p = this._path(args);
         if (!p) return;
         if (!this.files[p]) { this.files[p] = { added: 0, removed: 0 }; this.fileOrder.push(p); }
         const f = this.files[p];
-        const a = Number(meta.addedLines), r = Number(meta.removedLines);
-        if (Number.isFinite(a)) f.added = a; // server-computed in code — never the model's claim
-        if (Number.isFinite(r)) f.removed = r;
+        // Newly created files report meta.add/meta.del; overwrites also report addedLines/removedLines
+        const rawA = meta.addedLines !== undefined ? meta.addedLines : meta.add;
+        const rawR = meta.removedLines !== undefined ? meta.removedLines : meta.del;
+        const a = Number(rawA), r = Number(rawR);
+        if (name === "write" && args && args.append === true) {
+          if (Number.isFinite(a)) f.added += a;
+          if (Number.isFinite(r)) f.removed += r;
+        } else {
+          if (Number.isFinite(a)) f.added = a; // server-computed in code — never the model's claim
+          if (Number.isFinite(r)) f.removed = r;
+        }
         this.lastMutSeq = ev.seq ?? this.lastMutSeq;
         return;
       }
+      if (name === "browser_navigate") {
+        const url = typeof args.url === "string" ? args.url : "";
+        if (LOCAL_URL_RE.test(url)) this.browserNavLocal = true;
+        return;
+      }
+      if ((name === "browser_snapshot" || name === "browser_screenshot") && this.browserNavLocal) {
+        this.verifications.push({
+          cmd: name,
+          exitOk: true,
+          summary: "browser check",
+          seq: ev.seq ?? 0,
+        });
+        return;
+      }
       if (name === "bash") {
-        const cmd = (info && info.args && info.args.command) || "";
-        if (!VERIFY_CMD_RE.test(cmd)) return; // not a verification-class run
+        const cmd = (args && args.command) || "";
+        const isCodeVerify = VERIFY_CMD_RE.test(cmd);
+        const isHttpVerify = !isCodeVerify && LOCAL_HTTP_VERIFY_RE.test(cmd);
+        if (!isCodeVerify && !isHttpVerify) return; // not a verification-class run
         const out = typeof meta.outputPreview === "string" ? meta.outputPreview : "";
+        if (isHttpVerify) {
+          const httpRes = evalLocalHttpOutput(out);
+          this.verifications.push({
+            cmd: cmd.length > 90 ? cmd.slice(0, 90) + "…" : cmd,
+            exitOk: httpRes.ok,
+            summary: httpRes.summary,
+            seq: ev.seq ?? 0,
+          });
+          if (!httpRes.ok) this.lastFailPreview = out || httpRes.summary;
+          return;
+        }
+        const ok = EXIT_OK_RE.test(out);
         this.verifications.push({
           cmd: cmd.length > 90 ? cmd.slice(0, 90) + "…" : cmd,
-          exitOk: EXIT_OK_RE.test(out),
+          exitOk: ok,
           summary: (SUMMARY_RE.exec(out) || [""])[0] || (out.match(/exit code: \d+[^\n]*/) || [""])[0].trim(),
           seq: ev.seq ?? 0,
         });
-        if (!EXIT_OK_RE.test(out)) this.lastFailPreview = out; // the REAL failure output (tail)
+        if (!ok) this.lastFailPreview = out; // the REAL failure output (tail)
         return;
       }
       return;
@@ -99,14 +163,14 @@
     };
     if (kind === "failed") return clip(this.lastFailPreview) || "verification exited non-zero (no captured output).";
     if (kind === "error") return clip(this.lastFatal) || "fatal runtime error.";
-    if (kind === "none") return "No verification-class tool run exists in this turn — the success claim has no tool evidence.";
+    if (kind === "none") return "Files were changed, but no automated test, build, or HTTP check ran afterwards.";
     return null;
   };
 
-  /** Turn-end snapshot: { status, kind, badge, cause, files:[{path,added,removed}] } */
+  /** Turn-end snapshot: { status, kind, badge, cause, files:[{path,added,removed}], shouldShow } */
   EvidenceTracker.prototype.snapshot = function () {
     const last = this.verifications.length ? this.verifications[this.verifications.length - 1] : null;
-    const mutated = this.fileOrder.some((p) => this.files[p].added > 0 || this.files[p].removed > 0);
+    const mutated = this.mutatedAny || this.fileOrder.some((p) => this.files[p].added > 0 || this.files[p].removed > 0);
     const stale = !!last && this.lastMutSeq > last.seq;
     let status, kind;
     if (this.outcome === "fatal" || this.lastFatal) { status = "Error: " + (this.lastFatal.slice(0, 160) || "runtime error"); kind = "error"; }
@@ -129,7 +193,12 @@
       .map((p) => ({ path: p, added: this.files[p].added, removed: this.files[p].removed }))
       .filter((f) => f.added > 0 || f.removed > 0);
     const cause = kind === "verified" ? null : this.failureCause(kind);
-    return { status, kind, badge, cause, files, greenLive, stale };
+    const abnormalOutcome = Boolean(this.outcome && this.outcome !== "completed");
+    // Only surface the Evidence Card when there is real workspace work,
+    // a verification run, or an abnormal/error outcome — never on pure chat
+    // ("مساء الخير") or clean read-only exploration turns!
+    const shouldShow = mutated || this.verifications.length > 0 || kind === "error" || abnormalOutcome;
+    return { status, kind, badge, cause, files, greenLive, stale, outcome: this.outcome, shouldShow };
   };
 
   root.EvidenceTracker = EvidenceTracker;

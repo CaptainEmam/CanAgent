@@ -17,12 +17,13 @@ export const TEST_CMD_RE =
   /\b(pytest|py\.test|unittest|nose2|tox|vitest|jest|mocha|playwright test|npm (run |ci )?test|yarn test|node --test|cargo test|go test|gradle test|mvn test|dotnet test|make test)\b|\bnode\s+\S*test\S*/;
 
 /** Commands whose SUCCESS constitutes real verification of written code —
- *  test suites (TEST_CMD_RE) plus compile/parse checks. An arbitrary script
- *  run (`python _runner.py` printing diagnostics) is NOT verification: the
- *  live session locked finished files as "verified" after such a diagnostic
- *  passed while the test suite was RED, blocking the actual fix. */
+ *  test suites (TEST_CMD_RE), compile/parse/build/lint checks, and live
+ *  localhost HTTP probes (`curl ... http://127.0.0.1:PORT`). An arbitrary
+ *  script run (`python _runner.py` printing diagnostics) is NOT verification:
+ *  the live session locked finished files as "verified" after such a
+ *  diagnostic passed while the test suite was RED, blocking the actual fix. */
 export const VERIFICATION_CMD_RE =
-  /\b(pytest|py\.test|unittest|nose2|tox|vitest|jest|mocha|playwright test|npm (run |ci )?test|yarn test|node --test|cargo test|go test|gradle test|mvn test|dotnet test|make test|compileall|py_compile|tsc|ruff check|npm run (?:typecheck|check|lint))\b|\bnode\s+\S*test\S*/;
+  /\b(pytest|py\.test|unittest|nose2|tox|vitest|jest|mocha|playwright test|npm (?:run |ci )?test|yarn test|pnpm test|node --test|node --check|cargo test|go test|gradle test|mvn test|dotnet test|make test|compileall|py_compile|tsc|ruff check|eslint|mypy|flake8|(?:npm|yarn|pnpm) (?:run )?(?:typecheck|check|lint|build)|(?:vite|next|nuxt|webpack|esbuild|rollup) build)\b|\bnode\s+\S*test\S*|\b(?:curl|iwr|Invoke-WebRequest)\b[^\n]*(?:127\.0\.0\.1|localhost|\[::1\])/i;
 
 /** R2 (session RCA 10/11): read-only diagnostic commands may be re-run
  *  legitimately — after editing a script, re-running the SAME pytest (or an
