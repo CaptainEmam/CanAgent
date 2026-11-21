@@ -212,8 +212,16 @@ export interface Config {
   workspace: string;
   /** Persisted UI display language ("ar" | "en"). */
   lang?: "ar" | "en";
-  /** Persisted UI theme ("dark" | "light"). */
-  theme?: "dark" | "light";
+  /** Persisted UI color mode ("dark" | "light" | "system"). */
+  theme?: "dark" | "light" | "system";
+  /** Persisted UI visual theme preset ("monolith" | "editorial" | "mission"). */
+  themeStyle?: "monolith" | "editorial" | "mission";
+  /** Persisted timeline card layout ("rail" | "stack" | "bento" | "story"). */
+  timelineStyle?: "rail" | "stack" | "bento" | "story";
+  /** Auto-collapse turn work cards when a turn finishes. */
+  timelineAutoCollapse?: boolean;
+  /** Mask Bearer tokens and API keys inside timeline card previews. */
+  maskSecrets?: boolean;
 }
 
 /** Factory defaults — exported as a test seam: the shipped privacy posture
@@ -275,6 +283,10 @@ export const DEFAULTS: Config = {
   workspace: "",
   lang: "ar",
   theme: "dark",
+  themeStyle: "monolith",
+  timelineStyle: "rail",
+  timelineAutoCollapse: true,
+  maskSecrets: true,
   // default factory gate stays conservative; the settings panel (per-plugin
   // checkboxes) rewrites plugins.allow as the full explicit checked list.
   // browserHeadless: the embedded side panel IS the browser UI — no

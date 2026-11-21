@@ -174,6 +174,39 @@ const I18N = {
     pluginsHint: "لكل إضافة مفتاح مستقل — أزل التحديد لإيقاف أدواتها (يُطبَّق فورًا على المحادثة التالية بدون إعادة تشغيل). استخدمها لتخفيف الحمولة عن النماذج ذات السياق الصغير.",
     pluginsLoading: "جارٍ تحميل قائمة الإضافات…", pluginsLoadFail: "تعذر تحميل قائمة الإضافات",
     plTools: "أداة", plSkills: "مهارة", plNative: "مدمجة", plUnavailable: "غير متاحة", plApplyNote: "سيتم تطبيق التغييرات عند بدء المحادثة التالية",
+    searchSessionsPh: "بحث في الجلسات…",
+    searchSettingsPh: "بحث في الإعدادات…",
+    backWorkspace: "العودة للعمل",
+    sgrpPrefs: "التخصيص والمظهر",
+    sgrpIntel: "الذكاء والنماذج",
+    sgrpTools: "التحكم والأدوات",
+    secTimeline: "التايم لاين والبطاقات",
+    secTimelineSub: "كل المخرجات والأوامر والتفكير معزولة داخل بطاقات منفصلة — اختر أسلوب العرض المفضل لك.",
+    secAppearanceSub: "اختر فلسفة التصميم ووضع الإضاءة (ليلي / نهاري / النظام) — يُحفظ ويُطبَّق فورًا.",
+    fThemeStyle: "ثيم الواجهة (Design System)",
+    fThemeStyleDesc: "يُغيّر شخصية الأسطح والحدود والتخطيط بالكامل",
+    tsMonolithDesc: "أحادي اللون فائق الدقة بحدود شعرية",
+    tsEditorialDesc: "هدوء تحريري دافئ ولمسة Terracotta",
+    tsMissionDesc: "غرفة عمليات مع شريط مراحل حيّ",
+    fThemeDesc: "ليلي أو نهاري أو متزامن تلقائيًا مع نظام التشغيل",
+    themeSystem: "النظام",
+    fLangDesc: "تبديل لغة الواجهة مع دعم ذكي لاتجاه النص العربي والإنجليزي",
+    fTelemetryDesc: "حفظ توقيت الجولات محليًا لتشغيل إعادة العرض Session Replay",
+    cycleThemeTitle: "تبديل الوضع الليلي / النهاري / النظام",
+    fTimelineStyle: "أسلوب بطاقات التايم لاين",
+    fTimelineStyleDesc: "يُطبَّق فورًا على المحادثة الحالية والجلسات القادمة",
+    tlRailTitle: "1. بطاقات منفصلة على مسار (Detached Rail)",
+    tlRailDesc: "شريط طيّ علوي تتفرع تحته بطاقات منفصلة متصلة بخط مسار رأسي.",
+    tlStackTitle: "2. كومة البطاقات المتراكبة (Wallet Deck)",
+    tlStackDesc: "بطاقات مرصوصة بحواف بارزة تنفرش بضغطة واحدة لبطاقات مستقلة.",
+    tlBentoTitle: "3. شبكة بطاقات + معاينة (Bento Spotlight)",
+    tlBentoDesc: "بطاقات عرضية مصغّرة مع درج معاينة موحّد يحافظ على قِصَر الشات.",
+    tlStoryTitle: "4. بطاقات مراحل مستقلة (Milestone Story)",
+    tlStoryDesc: "بطاقات مستقلة بين سطور سرد هادئة مع زر «طي الكل» في الأعلى.",
+    fAutoCollapse: "طيّ البطاقات تلقائيًا عند انتهاء الجولة",
+    fAutoCollapseDesc: "يُبقي المحادثة هادئة ويطوي بطاقات العمل فور ظهور الإجابة النهائية",
+    fMaskSecrets: "إخفاء التوكنات والمفاتيح داخل البطاقات",
+    fMaskSecretsDesc: "يحجب قيم Bearer و API keys تلقائيًا في معاينات أوامر التيرمنال",
   },
   en: {
     subtitle: "your local code agent", newSession: "New chat", sessions: "Sessions",
@@ -285,6 +318,39 @@ const I18N = {
     pluginsHint: "Every plugin has its OWN independent switch — uncheck one to disable its tools (applies to the next conversation, no restart). Use it to lighten the load for small-context models.",
     pluginsLoading: "Loading plugin list…", pluginsLoadFail: "Could not load the plugin list",
     plTools: "tools", plSkills: "skills", plNative: "built-in", plUnavailable: "unavailable", plApplyNote: "Changes apply when the next conversation starts",
+    searchSessionsPh: "Search sessions…",
+    searchSettingsPh: "Filter settings…",
+    backWorkspace: "Back to workspace",
+    sgrpPrefs: "Preferences",
+    sgrpIntel: "Intelligence",
+    sgrpTools: "Security & Tools",
+    secTimeline: "Timeline & Cards",
+    secTimelineSub: "All tool outputs, shell runs, and reasoning stay sealed inside separate cards — pick your preferred layout.",
+    secAppearanceSub: "Pick your visual design system and color mode (Dark / Light / System) — saved and applied instantly.",
+    fThemeStyle: "Interface Theme",
+    fThemeStyleDesc: "Changes surfaces, hairline geometry, and workspace layout style",
+    tsMonolithDesc: "Monochrome precision with 1px hairlines",
+    tsEditorialDesc: "Warm editorial calm with Terracotta accent",
+    tsMissionDesc: "Engineering cockpit with live phase strip",
+    fThemeDesc: "Dark, Light, or synced automatically with your OS",
+    themeSystem: "System",
+    fLangDesc: "Interface language with smart Arabic/English bidi flow",
+    fTelemetryDesc: "Store local turn timings for Session Replay (never leaves device)",
+    cycleThemeTitle: "Switch Dark / Light / System mode",
+    fTimelineStyle: "Timeline Card Layout",
+    fTimelineStyleDesc: "Applies instantly to the active chat and all future turns",
+    tlRailTitle: "1. Detached Rail",
+    tlRailDesc: "Master collapse pill branching into separate cards along a vertical rail.",
+    tlStackTitle: "2. Stacked Wallet Deck",
+    tlStackDesc: "Layered peeking card deck that fans out into separate cards on click.",
+    tlBentoTitle: "3. Bento Spotlight",
+    tlBentoDesc: "Compact horizontal category cards with a shared spotlight drawer below.",
+    tlStoryTitle: "4. Milestone Story",
+    tlStoryDesc: "Independent milestone cards between quiet narrative lines with Collapse All.",
+    fAutoCollapse: "Auto-collapse work cards on turn end",
+    fAutoCollapseDesc: "Keeps the feed calm by folding work cards once the final reply lands",
+    fMaskSecrets: "Mask tokens & secrets in card previews",
+    fMaskSecretsDesc: "Automatically redacts Bearer tokens and API keys in shell previews",
   },
 };
 
@@ -293,7 +359,11 @@ const baseFetch = (p, o) => fetch(p, o);   // same-origin API helper
 
 const S = {
   lang: store.get("ca-lang") || "ar",
-  theme: store.get("ca-theme") || "dark",
+  theme: store.get("ca-theme") || "dark", // "dark" | "light" | "system"
+  themeStyle: store.get("ca-theme-style") || "monolith", // "monolith" | "editorial" | "mission"
+  timelineStyle: store.get("ca-timeline-style") || "rail", // "rail" | "stack" | "bento" | "story"
+  timelineAutoCollapse: store.get("ca-timeline-collapse") !== "false",
+  maskSecrets: store.get("ca-mask-secrets") !== "false",
   config: null,
   busy: false,
   mode: "build", // ROADMAP 1.5: build | plan (reflected from /api/state)
@@ -302,6 +372,7 @@ const S = {
   attachments: [], // {name, text, loading?, error?} — chat message attachments
   cwd: "", // workspace path (terminal group cards show it)
 };
+window.S = S;
 
 const $ = (id) => document.getElementById(id);
 const chat = $("chat");
@@ -319,6 +390,8 @@ let lastNarrBubble = null; // { el } — compact line eligible for done-time pro
 // THAT block in place (append-only law intact) instead of appending a copy.
 let lastFlushedNarr = null;   // { id, el } — the stream block flushed at tool-start
 let assistantStreamId = null; // server stream id ("sN") of the open/last text block
+let heldStreamInDeck = null;  // { id, raw, diag } — streaming text held inside TurnDeck (never paints outside mid-turn)
+let pendingFinalReply = null; // { id, text } — clean round text buffered until `done` proves no tool-start follows
 
 /* ─── TL — one append-only timeline state (the "reducer" store) ────────
  * Every displayed timeline item = { id, kind, el }, kind ∈ thought/text/tool.
@@ -355,6 +428,9 @@ function tlReset() {
   lastNarrBubble = null;
   lastFlushedNarr = null;
   assistantStreamId = null;
+  heldStreamInDeck = null;
+  pendingFinalReply = null;
+  if (window.CanTimeline) window.CanTimeline.reset();
 }
 /** THE placement rule — the whole ordering fix in one function.
  *  The open work group is reusable ONLY while it is literally the last
@@ -404,7 +480,10 @@ async function init() {
   try {
     authBootstrap(); // F3: ca_token cookie from the #token= fragment (before ANY fetch)
     applyLang(S.lang);
+    applyThemeStyle(S.themeStyle);
     applyTheme(S.theme);
+    applyTimelineStyle(S.timelineStyle);
+    bindSystemThemeWatcher();
     bindUI();
     window.__initDone = true;
     clearActivity();
@@ -444,10 +523,27 @@ async function refreshState() {
       if (S.lang !== st.config.lang) applyLang(st.config.lang);
       store.set("ca-lang", st.config.lang);
     }
-    if (st.config?.theme === "dark" || st.config?.theme === "light") {
+    if (st.config?.theme === "dark" || st.config?.theme === "light" || st.config?.theme === "system") {
       if (S.theme !== st.config.theme) applyTheme(st.config.theme);
       store.set("ca-theme", st.config.theme);
     }
+    if (st.config?.themeStyle === "monolith" || st.config?.themeStyle === "editorial" || st.config?.themeStyle === "mission") {
+      if (S.themeStyle !== st.config.themeStyle) applyThemeStyle(st.config.themeStyle);
+      store.set("ca-theme-style", st.config.themeStyle);
+    }
+    if (st.config?.timelineStyle === "rail" || st.config?.timelineStyle === "stack" || st.config?.timelineStyle === "bento" || st.config?.timelineStyle === "story") {
+      if (S.timelineStyle !== st.config.timelineStyle) applyTimelineStyle(st.config.timelineStyle);
+      store.set("ca-timeline-style", st.config.timelineStyle);
+    }
+    if (typeof st.config?.timelineAutoCollapse === "boolean") {
+      S.timelineAutoCollapse = st.config.timelineAutoCollapse;
+      store.set("ca-timeline-collapse", String(S.timelineAutoCollapse));
+    }
+    if (typeof st.config?.maskSecrets === "boolean") {
+      S.maskSecrets = st.config.maskSecrets;
+      store.set("ca-mask-secrets", String(S.maskSecrets));
+    }
+    syncTopMeta();
     S.cwdChosen = st.cwdChosen === true;
     S.mode = st.mode === "plan" ? "plan" : "build";
     if (typeof $ !== "undefined" && $("mode-build")) {
@@ -494,6 +590,7 @@ async function loadHistory() {
       ? I18N[S.lang].planPlaceholder
       : I18N[S.lang].inputPlaceholder;
     syncModeChrome(mode); // VIDEO-SPEC composer pill: 🛡 Full access | Plan
+    syncTopMeta();
   };
   const switchMode = async (mode) => {
     try {
@@ -565,6 +662,25 @@ function bindUI() {
   void syncUndoState(); // initial disabled-when-nothing-to-undo pass
   if ($("btn-lang")) $("btn-lang").onclick = () => { const nl = S.lang === "ar" ? "en" : "ar"; applyLang(nl); store.set("ca-lang", nl); void quickSave({ lang: nl }); };
   if ($("btn-theme")) $("btn-theme").onclick = () => { const nt = S.theme === "dark" ? "light" : "dark"; applyTheme(nt); store.set("ca-theme", nt); void quickSave({ theme: nt }); };
+  if ($("btn-theme-quick")) {
+    $("btn-theme-quick").onclick = () => {
+      const order = ["dark", "light", "system"];
+      const nt = order[(order.indexOf(S.theme) + 1) % order.length];
+      applyTheme(nt);
+      store.set("ca-theme", nt);
+      void quickSave({ theme: nt });
+    };
+  }
+  const sessSearch = $("session-search");
+  if (sessSearch) {
+    sessSearch.addEventListener("input", () => {
+      const q = sessSearch.value.trim().toLowerCase();
+      document.querySelectorAll("#sessions-list .session-item").forEach((row) => {
+        const txt = (row.querySelector(".s-name")?.textContent || row.textContent || "").toLowerCase();
+        row.style.display = !q || txt.includes(q) ? "" : "none";
+      });
+    });
+  }
   $("btn-recheck").onclick = () => recheckConnection();
   // UNIFIED ACTION BUTTON: send (idle) ⇄ stop (running) — one button, no pill
   $("btn-send").onclick = async () => {
@@ -754,17 +870,71 @@ function applyLang(lang) {
   // same re-render the tab switch does, only when the pane is visible
   const termPane = document.querySelector("#pane-terminal");
   if (termPane && !termPane.classList.contains("hidden") && typeof initTerminal === "function") void initTerminal();
+  if (typeof syncTopMeta === "function") syncTopMeta();
+  if (window.CanTimeline) window.CanTimeline.reRenderAll();
 }
 
+function resolveThemeMode(mode) {
+  if (mode === "system") {
+    return window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+  }
+  return mode === "light" ? "light" : "dark";
+}
+function bindSystemThemeWatcher() {
+  if (bindSystemThemeWatcher._bound || !window.matchMedia) return;
+  bindSystemThemeWatcher._bound = true;
+  const mq = window.matchMedia("(prefers-color-scheme: dark)");
+  const onChange = () => {
+    if (S.theme === "system") applyTheme("system");
+  };
+  if (typeof mq.addEventListener === "function") mq.addEventListener("change", onChange);
+  else if (typeof mq.addListener === "function") mq.addListener(onChange);
+}
+function syncTopMeta() {
+  const pill = $("top-style-pill");
+  if (pill) {
+    const tName = { monolith: "Monolith", editorial: "Editorial", mission: "Mission" }[S.themeStyle] || "Monolith";
+    const tlName = { rail: "Rail", stack: "Stack", bento: "Bento", story: "Story" }[S.timelineStyle] || "Rail";
+    const modeTag = S.theme === "system" ? "Auto" : (S.theme === "light" ? "Light" : "Dark");
+    pill.textContent = `${tName} · ${modeTag} · ${tlName}`;
+  }
+  const mb = $("top-mode-badge");
+  if (mb) {
+    mb.textContent = S.mode === "plan" ? (I18N[S.lang]?.modePlanShort || "Plan") : (I18N[S.lang]?.modeBuildShort || "Build");
+    mb.classList.toggle("plan", S.mode === "plan");
+  }
+}
 function applyTheme(theme) {
-  S.theme = theme;
-  document.documentElement.setAttribute("data-theme", theme);
-  if ($("btn-theme")) $("btn-theme").textContent = theme === "dark" ? "☀️" : "🌙";
+  const valid = theme === "dark" || theme === "light" || theme === "system" ? theme : "dark";
+  S.theme = valid;
+  const resolved = resolveThemeMode(valid);
+  document.documentElement.setAttribute("data-theme", resolved);
+  document.documentElement.setAttribute("data-theme-mode", valid);
   document.querySelectorAll("#cfg-theme button").forEach((b) => {
-    b.className = b.getAttribute("data-v") === theme ? "active" : "";
+    b.className = b.getAttribute("data-v") === valid ? "active" : "";
   });
-  // real-console terminals follow the theme too (light → white console)
+  syncTopMeta();
   syncXtermTheme();
+}
+function applyThemeStyle(style) {
+  const valid = style === "editorial" || style === "mission" ? style : "monolith";
+  S.themeStyle = valid;
+  document.documentElement.setAttribute("data-theme-style", valid);
+  document.querySelectorAll("#cfg-theme-style .v-card").forEach((b) => {
+    b.classList.toggle("active", b.getAttribute("data-v") === valid);
+  });
+  syncTopMeta();
+  syncXtermTheme();
+}
+function applyTimelineStyle(style) {
+  const valid = style === "stack" || style === "bento" || style === "story" ? style : "rail";
+  S.timelineStyle = valid;
+  document.documentElement.setAttribute("data-timeline-style", valid);
+  document.querySelectorAll("#cfg-timeline-style .v-card").forEach((b) => {
+    b.classList.toggle("active", b.getAttribute("data-v") === valid);
+  });
+  syncTopMeta();
+  if (window.CanTimeline) window.CanTimeline.reRenderAll();
 }
 /** Paint every live xterm session with the CURRENT theme tokens (--term-bg /
  *  --term-fg from styles.css). Called on apply + on session creation. */
@@ -1525,13 +1695,21 @@ function buildDiffDetail(name, args, meta, pathHint) {
   for (const r of rows) emitDiffRow(wrap, r);
   return wrap;
 }
+window.buildDiffDetail = buildDiffDetail;
 
 /* UX 2.1 — Z.ai-style action rows: every call is ONE flat row
  * [icon] VERB · target [+X −Y] ⌄ — no merging, terminal rows expand into
  * their REAL output (meta.outputPreview from the agent). */
 const VERB = { write: "Write", edit: "Edit", read: "Read", grep: "Grep", glob: "Glob", list: "List", walk: "Walk", bash: "Terminal", plan: "Plan", explore: "Explore", pyrun: "Run" };
 
-function addToolChip(id, name, args) {
+function addToolChip(id, name, args, opts) {
+  if (window.CanTimeline) {
+    window.CanTimeline.maybeRotatePhase(chat, name);
+    const deck = window.CanTimeline.ensureDeck(chat, { live: !(opts && opts.restored) });
+    deck.addTool(id, name, args || {}, opts || {});
+    scrollBottom();
+    return;
+  }
   collapsePastWork(); // previous step's code view closes as the next one starts
   // TL placement (supersedes the OPTION A narration-merge of 2026-11-10):
   // the chip joins the open group ONLY while that group is still the LAST
@@ -2395,6 +2573,12 @@ function thinkRingSvg() {
 
 function startThinking(thoughtId) {
   if (!S.busy) return;
+  if (window.CanTimeline) {
+    window.CanTimeline.maybeRotatePhase(chat, null);
+    window.CanTimeline.ensureDeck(chat, { live: true }).startThought(thoughtId);
+    scrollBottom();
+    return;
+  }
   // TL reuse path: ONLY when the frozen thinking card is literally the LAST
   // displayed item (nothing was shown between the rounds) — true
   // back-to-back rounds merge into the same line and the total accumulates.
@@ -2458,6 +2642,11 @@ function armThinkInterval() {
 }
 
 function stopThinking(thinkingText) {
+  if (window.CanTimeline) {
+    const deck = window.CanTimeline.getActive();
+    if (deck) deck.finishThought(thinkingText);
+    return;
+  }
   if (thinkTimer) { clearInterval(thinkTimer); thinkTimer = null; }
   const el = thinkEl || (thinkingText && lastThinkCard && document.body.contains(lastThinkCard) && lastThinkCard.classList.contains("no-body") ? lastThinkCard : null);
   if (el && document.body.contains(el)) {
@@ -2844,25 +3033,26 @@ function appendEvidenceCard(snap) {
   const el = document.createElement("div");
   el.className = "evidence-card" + (snap.badge ? " ev-unverified" : "") +
     (snap.kind === "error" ? " ev-error" : "");
-  const head = document.createElement("div");
+
+  const topRow = document.createElement("div");
+  topRow.className = "ev-top-row";
+
+  const statusWrap = document.createElement("div");
+  statusWrap.className = "ev-status-wrap";
+  const dot = document.createElement("span");
+  dot.className = "ev-dot ev-" + snap.kind;
+  const head = document.createElement("span");
   head.className = "ev-status ev-" + snap.kind;
-  head.textContent = (snap.kind === "error" ? "⛔ " : snap.kind === "failed" ? "⚠ " : "") + snap.status;
-  el.appendChild(head);
+  head.textContent = snap.status;
+  statusWrap.append(dot, head);
   if (snap.badge) {
     const b = document.createElement("span");
     b.className = "ev-badge";
-    b.textContent = "⚠ " + snap.badge;
-    el.appendChild(b);
+    b.textContent = snap.badge;
+    statusWrap.appendChild(b);
   }
-  // FAILURE CAUSE (بند الفشل): ≤200 chars from TOOL/RUNTIME events — the
-  // failing verification's real output or the runtime error. Never model text.
-  if (snap.cause) {
-    const cause = document.createElement("div");
-    cause.className = "ev-cause mono";
-    cause.dir = "ltr";
-    cause.textContent = snap.cause;
-    el.appendChild(cause);
-  }
+  topRow.appendChild(statusWrap);
+
   if (snap.files.length) {
     const list = document.createElement("div");
     list.className = "ev-files";
@@ -2875,21 +3065,28 @@ function appendEvidenceCard(snap) {
       const diff = document.createElement("span");
       diff.className = "t-diff";
       diff.dir = "ltr";
-      diff.innerHTML = `<span class="t-add">+${f.added}</span><span class="t-rem"> −${f.removed}</span>`;
+      diff.innerHTML = `<span class="t-add">+${f.added}</span><span class="t-rem"> -${f.removed}</span>`;
       row.append(p, diff);
       list.appendChild(row);
     }
-    el.appendChild(list);
+    topRow.appendChild(list);
   }
-  // RETRY (failure states): one click re-anchors the turn with the resume
-  // protocol — the task state and session survive, so the agent continues
-  // from where it stopped (infrastructure from 6699887).
+  el.appendChild(topRow);
+
+  if (snap.cause) {
+    const cause = document.createElement("div");
+    cause.className = "ev-cause mono";
+    cause.dir = "ltr";
+    cause.textContent = window.CanTimeline ? window.CanTimeline.maskSecrets(snap.cause) : snap.cause;
+    el.appendChild(cause);
+  }
+
   if (snap.kind !== "verified") {
     const retryRow = document.createElement("div");
     retryRow.className = "ev-retry-row";
     const btn = document.createElement("button");
-    btn.className = "btn btn-secondary ev-retry";
-    btn.textContent = "↻ Retry — continue from where it stopped";
+    btn.className = "btn btn-sm ev-retry";
+    btn.textContent = S.lang === "ar" ? "إعادة المحاولة من آخر نقطة" : "Retry from where it stopped";
     btn.addEventListener("click", () => { void send("continue"); });
     retryRow.appendChild(btn);
     el.appendChild(retryRow);
@@ -2908,10 +3105,23 @@ function handleEvent(ev) {
       break;
     }
     case "round-start": {
+      // A new round started → any buffered text from the previous round was
+      // mid-turn commentary (NOT the final answer); absorb it into the deck!
+      if (pendingFinalReply && window.CanTimeline) {
+        const prevDeck = window.CanTimeline.getActive();
+        if (prevDeck && pendingFinalReply.text) prevDeck.noteMilestoneNarrative(pendingFinalReply.text);
+        pendingFinalReply = null;
+      }
+      heldStreamInDeck = null;
+      assistantPending = "";
       startThinking(ev.id); // a NEW thought block, in its place (TL placement)
       break;
     }
     case "thinking-delta": {
+      if (window.CanTimeline) {
+        window.CanTimeline.ensureDeck(chat, { live: true }).appendThoughtDelta(ev.text);
+        break;
+      }
       // LIVE thought streaming: the reasoning text flows into the open
       // 🧠 card as the model produces it — no more silent minutes
       if (!thinkEl) startThinking(ev.id);
@@ -2947,14 +3157,35 @@ function handleEvent(ev) {
       break;
     }
     case "assistant-delta": {
-      if (thinkEl) stopThinking(); // first narration token = thinking over
-      // TL + LAZY BIRTH: the block is created only when there is REAL visible
-      // text. Early deltas are often protocol fragments (<mtool… noise) the
-      // sanitizer strips — eager creation used to park an empty cursor-only
-      // bubble in the timeline (the purple-bar artifact).
+      if (thinkEl || (window.CanTimeline && window.CanTimeline.isThinking())) stopThinking(); // first narration token = thinking over
       assistantPending += ev.text;
       const raw = sanitizeAssistant(assistantPending);
       if (!raw.trim() && !assistantBuf) break;
+
+      // DETERMINISTIC ZERO-LEAK BUFFER:
+      // The server emits assistant-delta AND assistant-round BEFORE tool-start.
+      // Painting deltas outside the cards mid-turn causes pre-tool text to
+      // appear with a blinking cursor and then vanish when tool-start arrives.
+      // Instead, ALL live deltas stay sealed in the active Phase Deck header
+      // until `done` confirms the text is truly the final user-facing reply.
+      if (window.CanTimeline) {
+        const trimmed = raw.trim();
+        const isDiag = isInternalDiagnosticText(trimmed);
+        const deck = window.CanTimeline.ensureDeck(chat, { live: true });
+        if (trimmed) {
+          let preview;
+          if (isDiag) {
+            preview = S.lang === "ar" ? "جاري تحليل السبب وتعديل الخطة…" : "Analyzing & adjusting plan…";
+          } else {
+            const lines = trimmed.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+            const lastLine = lines[lines.length - 1] || trimmed;
+            preview = lastLine.replace(/^(?:→|->|▸)\s*/, "");
+          }
+          deck.setLiveStatus(preview);
+        }
+        heldStreamInDeck = { id: ev.id || assistantStreamId || null, raw: trimmed, diag: isDiag };
+        break;
+      }
       // TL: continue the OPEN text block only — after a tool/thought (or a
       // fresh stream) the next delta opens a NEW block at the flow end;
       // displayed text is never re-opened, never relocated.
@@ -2983,9 +3214,26 @@ function handleEvent(ev) {
       break;
     }
     case "tool-start": {
-      if (thinkEl) stopThinking(); // a tool fired = thinking over
+      if (thinkEl || (window.CanTimeline && window.CanTimeline.isThinking())) stopThinking(); // a tool fired = thinking over
       tlKillStaleCursors(); // an element is about to be added after the text
-      flushAssistant(true); // streamed text so far = progress narration
+      if (window.CanTimeline) {
+        const deck = window.CanTimeline.getActive();
+        const noteText = (pendingFinalReply && pendingFinalReply.text) || (heldStreamInDeck && heldStreamInDeck.raw) || "";
+        if (deck) {
+          deck.clearLiveStatus();
+          if (noteText) {
+            if (isInternalDiagnosticText(noteText)) deck.recordDiagnostic(noteText);
+            else deck.noteMilestoneNarrative(noteText);
+          }
+        }
+        lastFlushedNarr = { id: (pendingFinalReply && pendingFinalReply.id) || (heldStreamInDeck && heldStreamInDeck.id) || null, el: null, absorbed: true };
+        pendingFinalReply = null;
+        heldStreamInDeck = null;
+        assistantPending = "";
+        if (assistantBuf) { assistantBuf.remove(); assistantBuf = null; }
+      } else {
+        flushAssistant(true); // streamed text so far = progress narration
+      }
       toolMeta.set(ev.id, { name: ev.name, args: ev.args || {} });
       addToolChip(ev.id, ev.name, ev.args || {});
       // live activity trail: every executed step lands in the panel (the
@@ -3011,11 +3259,16 @@ function handleEvent(ev) {
       break;
     }
     case "tool-done": {
+      if (window.CanTimeline) {
+        const deck = window.CanTimeline.getActive();
+        if (deck) deck.finishTool(ev.id, ev.meta);
+      }
       const row = toolChips.get(ev.id);
       if (row && document.body.contains(row)) {
         // UX 2.1 — every row is individual (no grouped multi-id rows anymore)
         const mark = row.querySelector(".t-mark");
-        const bashFailed = ev.meta && typeof ev.meta.outputPreview === "string" && /exit code:\s*(?!0\b)/i.test(ev.meta.outputPreview);
+        const bashFailed = ev.meta && typeof ev.meta.outputPreview === "string" &&
+          (/exit code:\s*(?:-[1-9]\d*|[1-9]\d*)\b/i.test(ev.meta.outputPreview) || /\(FAILED\)/i.test(ev.meta.outputPreview));
         if (mark && !mark.classList.contains("bad")) {
           if (bashFailed) {
             mark.textContent = "✕";
@@ -3076,6 +3329,10 @@ function handleEvent(ev) {
       break;
     }
     case "tool-error": {
+      if (window.CanTimeline) {
+        const deck = window.CanTimeline.getActive();
+        if (deck) deck.errorTool(ev.id, ev.error);
+      }
       const row = toolChips.get(ev.id);
       if (row && document.body.contains(row)) {
         const mark = row.querySelector(".t-mark");
@@ -3103,6 +3360,29 @@ function handleEvent(ev) {
       // thinking over for this round — freeze the counter, attach the
       // reasoning body behind the chevron (in place, same card, same slot)
       stopThinking(ev.thinking);
+      if (window.CanTimeline) {
+        const clean = sanitizeAssistant(ev.text || "").trim();
+        const deck = window.CanTimeline.getActive();
+        if (deck) deck.clearLiveStatus();
+        heldStreamInDeck = null;
+        assistantPending = "";
+        if (assistantBuf) { assistantBuf.remove(); assistantBuf = null; }
+        if (clean) {
+          if (isInternalDiagnosticText(clean)) {
+            window.CanTimeline.ensureDeck(chat, { live: true }).recordDiagnostic(clean);
+            pendingFinalReply = null;
+          } else if (isStepAnnouncementText(clean) || /^(?:→|->|▸)/.test(clean)) {
+            window.CanTimeline.ensureDeck(chat, { live: true }).noteMilestoneNarrative(clean);
+            pendingFinalReply = null;
+          } else {
+            // Buffer cleanly: if tool-start or round-start follows, this gets
+            // absorbed without ever polluting the screen; if `done` follows,
+            // it renders ONCE cleanly as the final answer!
+            pendingFinalReply = { id: ev.id || null, text: clean };
+          }
+        }
+        break;
+      }
       // the agent's CLEAN round text (protocol noise stripped server-side) —
       // an IN-PLACE update of this round's last text block. TL law: nothing
       // moves, nothing is removed — the old A0 merge and dedup deletions
@@ -3144,9 +3424,12 @@ function handleEvent(ev) {
         // block reaches the true lazy-birth below.
         const clean = sanitizeAssistant(ev.text || "").trim();
         const flushed = lastFlushedNarr;
-        if (
+        if (flushed && flushed.absorbed && flushed.id && ev.id && flushed.id === ev.id) {
+          const deck = window.CanTimeline ? window.CanTimeline.getActive() : null;
+          if (deck && clean) deck.noteMilestoneNarrative(clean);
+        } else if (
           flushed && flushed.id && ev.id && flushed.id === ev.id &&
-          document.body.contains(flushed.el)
+          flushed.el && document.body.contains(flushed.el)
         ) {
           const el = flushed.el;
           if (clean && el.dataset.raw !== ev.text) {
@@ -3261,7 +3544,7 @@ function handleEvent(ev) {
       stopThinking(); // freeze any live counter
       hideSpinner();
       tlKillStaleCursors(); // turn end — no block keeps a live cursor
-      flushAssistant();
+      if (!window.CanTimeline) flushAssistant();
       // R-A completion: if the turn ENDED on a tool-less recovery round, its
       // compact announcement line IS the final answer — expand it back to
       // full prose so the report is never folded inside a one-line bubble.
@@ -3270,7 +3553,7 @@ function handleEvent(ev) {
         if (lastEl && lastEl.dataset.narrFull) {
           const kids = [...chat.children];
           const after = kids.slice(kids.indexOf(lastEl) + 1);
-          const toolAfter = after.some((k) => k.classList && k.classList.contains("tool-group"));
+          const toolAfter = after.some((k) => k.classList && (k.classList.contains("tool-group") || k.classList.contains("ct-deck")));
           if (!toolAfter) {
             lastEl.className = "msg assistant";
             lastEl.innerHTML = mdRender(lastEl.dataset.narrFull);
@@ -3284,6 +3567,27 @@ function handleEvent(ev) {
       lastNarrBubble = null; // R-B: a new turn starts a fresh narration chain
       collapsePastWork();
       closeWorkGroup(); // UX 2.0: freeze + collapse the work summary
+      if (window.CanTimeline) {
+        // Drop empty zero-tool/zero-reasoning decks (e.g. pure short chat turns)
+        const activeD = window.CanTimeline.getActive();
+        if (activeD && !activeD.hasToolCards() && (!activeD.thoughtCard || !activeD.thoughtCard.entries.length)) {
+          activeD.stopClock();
+          activeD.el.remove();
+          window.CanTimeline.sealActive({ forceCollapse: false });
+        } else {
+          window.CanTimeline.sealActive();
+        }
+        // Render the confirmed final user-facing answer ONCE cleanly outside the cards
+        const finalCandidate = (!ev.stopped && pendingFinalReply && pendingFinalReply.text)
+          ? pendingFinalReply.text
+          : (!ev.stopped && heldStreamInDeck && heldStreamInDeck.raw && !heldStreamInDeck.diag && !isInternalDiagnosticText(heldStreamInDeck.raw) && !isStepAnnouncementText(heldStreamInDeck.raw) ? heldStreamInDeck.raw : "");
+        pendingFinalReply = null;
+        heldStreamInDeck = null;
+        assistantPending = "";
+        if (finalCandidate) {
+          addAssistant(mdRender(finalCandidate), finalCandidate);
+        }
+      }
       $("approval").classList.add("hidden");
       if ($("approval-diff")) $("approval-diff").classList.add("hidden");
       // Honest turn-end (live 18:45: the model died on an empty response
@@ -3607,24 +3911,30 @@ function renderRestored(messages, sessionName) {
   let restToolSeen = 0;
   const restInfo = new Map(); // chip id → {name, args}
   const finishChip = (id, state, content) => {
-    const row = toolChips.get(id);
-    if (!row) return;
-    const mark = row.querySelector(".t-mark");
-    if (mark) {
-      if (state === "held") {
-        mark.textContent = "⏸"; mark.classList.add("held");
-        mark.title = "لم يُنفَّذ — أُجِّل بقانون الدفعات الصغيرة (حد اثنين للجولة)";
-      } else if (state === "fail") {
-        mark.textContent = "✕"; mark.classList.add("bad");
-      } else if (state === "unknown") {
-        mark.textContent = "؟"; mark.classList.add("unk");
-        mark.title = "لا توجد نتيجة محفوظة — التشغيل انقطع أثناء التنفيذ";
-      } else if (!mark.classList.contains("bad")) {
-        mark.textContent = "✓"; mark.classList.add("ok");
-      }
+    if (window.CanTimeline) {
+      const deck = window.CanTimeline.getActive();
+      if (deck) deck.finishTool(id, null, state, content);
     }
-    const tgt = row.querySelector(".t-inline-target");
-    if (tgt && tgt.title) tgt.textContent = short(tgt.title, 105); // shell → short like live
+    const row = toolChips.get(id);
+    if (!row && !window.CanTimeline) return;
+    if (row) {
+      const mark = row.querySelector(".t-mark");
+      if (mark) {
+        if (state === "held") {
+          mark.textContent = "⏸"; mark.classList.add("held");
+          mark.title = "لم يُنفَّذ — أُجِّل بقانون الدفعات الصغيرة (حد اثنين للجولة)";
+        } else if (state === "fail") {
+          mark.textContent = "✕"; mark.classList.add("bad");
+        } else if (state === "unknown") {
+          mark.textContent = "؟"; mark.classList.add("unk");
+          mark.title = "لا توجد نتيجة محفوظة — التشغيل انقطع أثناء التنفيذ";
+        } else if (!mark.classList.contains("bad")) {
+          mark.textContent = "✓"; mark.classList.add("ok");
+        }
+      }
+      const tgt = row.querySelector(".t-inline-target");
+      if (tgt && tgt.title) tgt.textContent = short(tgt.title, 105); // shell → short like live
+    }
     // feed the restored evidence tracker — tool events only, same law as live
     if (restTracker && state !== "held" && state !== true) {
       const info = restInfo.get(id);
@@ -3679,12 +3989,16 @@ function renderRestored(messages, sessionName) {
     // live path (buildThoughtCard / styleAsNarration / tlHost) — restored
     // history renders the identical shapes in the identical order.
     if (m.thinking) {
-      const card = buildThoughtCard({
-        preview: short(m.thinking.replace(/\s+/g, " ").trim(), 115),
-        body: m.thinking,
-      });
-      tlHost("thought").appendChild(card);
-      tlRegister("thought", null, card);
+      if (window.CanTimeline) {
+        window.CanTimeline.ensureDeck(chat, { live: false }).finishThought(m.thinking);
+      } else {
+        const card = buildThoughtCard({
+          preview: short(m.thinking.replace(/\s+/g, " ").trim(), 115),
+          body: m.thinking,
+        });
+        tlHost("thought").appendChild(card);
+        tlRegister("thought", null, card);
+      }
     }
     let raw = m.content || "";
     const blocks = [];
@@ -3711,11 +4025,31 @@ function renderRestored(messages, sessionName) {
         // flushed as a compact narration line live — restore it the same way
         blocks.length > 0;
       if (nextHasCards) {
-        const el = document.createElement("div");
-        tlHost("text").appendChild(el);
-        tlRegister("text", null, el);
-        styleAsNarration(el, narr, null);
+        if (window.CanTimeline) {
+          const existingDeck = window.CanTimeline.getActive();
+          if (isInternalDiagnosticText(narr)) {
+            window.CanTimeline.ensureDeck(chat, { live: false }).recordDiagnostic(narr);
+          } else if (existingDeck) {
+            // Mid-turn commentary stays strictly inside the TurnDeck (Zero-Leak!)
+            existingDeck.noteMilestoneNarrative(narr);
+          } else {
+            // Clean brief opening narrative before the turn's card deck
+            const el = document.createElement("div");
+            el.className = "msg narration";
+            el.textContent = short(narr.replace(/\s+/g, " ").trim(), 160);
+            chat.appendChild(el);
+            tlRegister("text", null, el);
+          }
+        } else {
+          const el = document.createElement("div");
+          tlHost("text").appendChild(el);
+          tlRegister("text", null, el);
+          styleAsNarration(el, narr, null);
+        }
+      } else if (window.CanTimeline && isInternalDiagnosticText(narr)) {
+        window.CanTimeline.ensureDeck(chat, { live: false }).recordDiagnostic(narr);
       } else {
+        if (window.CanTimeline) window.CanTimeline.sealActive({ forceCollapse: S.timelineAutoCollapse });
         addAssistant(mdRender(narr));
       }
     }
@@ -3730,7 +4064,7 @@ function renderRestored(messages, sessionName) {
       const call = parseToolBlockLoose(body);
       if (!call) continue;
       const id = `re${++seq}`;
-      addToolChip(id, call.name, call.args || {});
+      addToolChip(id, call.name, call.args || {}, { restored: true });
       restInfo.set(id, { name: call.name, args: call.args || {} });
       pending.push({ id });
     }
@@ -3738,7 +4072,7 @@ function renderRestored(messages, sessionName) {
     for (const tc of Array.isArray(m.toolCalls) ? m.toolCalls : []) {
       if (!tc || !tc.name) continue;
       const id = `re${++seq}`;
-      addToolChip(id, tc.name, tc.args || {});
+      addToolChip(id, tc.name, tc.args || {}, { restored: true });
       restInfo.set(id, { name: tc.name, args: tc.args || {} });
       pending.push({ id });
     }
@@ -3748,6 +4082,7 @@ function renderRestored(messages, sessionName) {
   // UX 2.0 — freeze the restored work summary + pull the honest turn-end
   // duration/outcome from telemetry (turn-end rows carry the session name).
   closeWorkGroup();
+  if (window.CanTimeline) window.CanTimeline.sealActive({ forceCollapse: S.timelineAutoCollapse });
   void (async () => {
     try {
       if (!sessionName) return;
@@ -3915,6 +4250,13 @@ let lastAssistantText = "";
 
 function addUser(text) {
   closeWorkGroup(); // UX 2.0: a new user turn closes the previous work summary
+  pendingFinalReply = null;
+  heldStreamInDeck = null;
+  assistantPending = "";
+  if (window.CanTimeline) {
+    window.CanTimeline.sealActive({ forceCollapse: S.timelineAutoCollapse });
+    window.CanTimeline.resetTurnPhase();
+  }
   stopThinking();        // no stale thinking card across turns
   lastThinkCard = null;  // and no cross-turn card reuse
   lastAssistantEl = null; lastAssistantText = ""; // dedup scope resets per task
@@ -4214,9 +4556,21 @@ function clearActivity() {
  *  the flushed-block update (duplicate-birth shield). */
 function isStepAnnouncementText(clean) {
   return (
-    /^(?:→|جاري|سأ(?:بدأ|نفذ|نش)|Running|Creating|Writing|Fixing|Checking|Launching|Verifying|Planning|Testing|Stopping|Building|Adding|Updating|Removing)\b/i.test(clean) ||
+    /^(?:→|->|▸|جاري|سأ(?:بدأ|نفذ|نش)|Running|Creating|Writing|Fixing|Checking|Launching|Verifying|Planning|Testing|Stopping|Building|Adding|Updating|Removing|Re-running|Diagnosing|Bypassing)\b/i.test(clean) ||
     clean.startsWith("→")
   );
+}
+
+/** Internal structured reflection / diagnostic blocks (REFLECTION / HYPOTHESIS /
+ *  ROOT CAUSE / PLAN) belong strictly inside the sealed Reasoning card — never
+ *  leaked outside into the user-facing chat stream, even across multiple lines. */
+function isInternalDiagnosticText(clean) {
+  const s = String(clean || "").trim();
+  if (!s) return false;
+  if (/^\*{0,2}REFLECTION\s*:/i.test(s)) return true;
+  if (/(?:^|\n)\s*(?:\d+\.\s*)?\*{0,2}(?:HYPOTHESIS|ROOT CAUSE|PLAN)\s*:/i.test(s)) return true;
+  if (/(?:^|\n)\s*→\s+(?:Fixing|Writing|Creating|Running|Re-running|Testing|Updating|Checking|Diagnosing)\b/i.test(s) && s.length < 1800) return true;
+  return false;
 }
 
 function styleAsNarration(el, raw, narrFull) {
@@ -4269,16 +4623,38 @@ function buildThoughtCard(opts) {
  * placeholder may be dropped.
  */
 function flushAssistant(asNarration) {
+  if (!assistantBuf && heldStreamInDeck) {
+    const held = heldStreamInDeck;
+    heldStreamInDeck = null;
+    const deck = window.CanTimeline ? window.CanTimeline.getActive() : null;
+    if (deck) deck.clearLiveStatus();
+    if (asNarration || held.diag || isInternalDiagnosticText(held.raw)) {
+      if (deck && held.raw) {
+        if (held.diag || isInternalDiagnosticText(held.raw)) deck.recordDiagnostic(held.raw);
+        else deck.noteMilestoneNarrative(held.raw);
+      }
+      lastFlushedNarr = { id: held.id, el: null, absorbed: true };
+    } else if (held.raw && !isStepAnnouncementText(held.raw) && !/^(?:→|->|▸)/.test(held.raw)) {
+      addAssistant(mdRender(held.raw), held.raw);
+    }
+    assistantPending = "";
+    return;
+  }
   if (assistantBuf) {
     const raw = sanitizeAssistant(assistantBuf.dataset.raw || "").trim();
     if (raw) {
       if (asNarration) {
-        styleAsNarration(assistantBuf, raw, null);
-        lastNarrBubble = { el: assistantBuf };
-        // DUPLICATE-BIRTH SHIELD (RCA 2026-11-12): remember WHO was flushed —
-        // the round-final assistant-round event must update this block in
-        // place, never birth a twin after the tool card.
-        lastFlushedNarr = { id: assistantStreamId, el: assistantBuf };
+        const activeDeck = window.CanTimeline ? window.CanTimeline.getActive() : null;
+        if (activeDeck) {
+          // Zero-Leak containment: mid-turn chatter stays inside the TurnDeck
+          activeDeck.noteMilestoneNarrative(raw);
+          assistantBuf.remove();
+          lastFlushedNarr = { id: assistantStreamId, el: null, absorbed: true };
+        } else {
+          styleAsNarration(assistantBuf, raw, null);
+          lastNarrBubble = { el: assistantBuf };
+          lastFlushedNarr = { id: assistantStreamId, el: assistantBuf };
+        }
       } else {
         // final answer: full prose on the SAME element, same slot
         assistantBuf.innerHTML = mdRender(raw);
@@ -4300,18 +4676,22 @@ function hideWelcome() { const w = $("welcome"); if (w) w.remove(); }
 function showWelcome() {
   const w = document.createElement("div");
   w.className = "welcome"; w.id = "welcome";
-  // BRAND LOGO (user spec): the CanAgent icon replaces the generic ✦ glyph.
-  // data-i18n on every text node → applyLang keeps the welcome in the
-  // display language (the old baked text froze it on the boot language).
+  const topTitle = $("top-session-title");
+  if (topTitle) topTitle.textContent = I18N[S.lang].newSession;
   w.innerHTML = `
     <div class="welcome-icon"><img src="icon.png" class="welcome-logo" alt="CanAgent" /></div>
+    <div class="welcome-tagline">
+      <span data-i18n="taglineA">${esc(I18N[S.lang].taglineA)}</span>
+      <span class="wt-brand">CanAgent</span>
+      <span data-i18n="taglineB">${esc(I18N[S.lang].taglineB)}</span>
+    </div>
     <h1 data-i18n="welcomeTitle">${esc(I18N[S.lang].welcomeTitle)}</h1>
     <p data-i18n="welcomeSub">${esc(I18N[S.lang].welcomeSub)}</p>
     <div class="suggestions">
-      <button class="suggestion" data-suggest="_takeTour">🧭 <span data-i18n="sugTour">${esc(I18N[S.lang].sugTour)}</span></button>
-      <button class="suggestion" data-suggest="write tests">🧪 <span data-i18n="sugTests">${esc(I18N[S.lang].sugTests)}</span></button>
-      <button class="suggestion" data-suggest="refactor">♻️ <span data-i18n="sugRefactor">${esc(I18N[S.lang].sugRefactor)}</span></button>
-      <button class="suggestion" data-suggest="fix bug">🐞 <span data-i18n="sugBug">${esc(I18N[S.lang].sugBug)}</span></button>
+      <button class="suggestion" data-suggest="_takeTour"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4"><circle cx="8" cy="8" r="6"/><path d="M10.4 5.6 9 9l-3.4 1.4L7 7z"/></svg><span data-i18n="sugTour">${esc(I18N[S.lang].sugTour)}</span></button>
+      <button class="suggestion" data-suggest="write tests"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M6 2h4M7 2v4.2L3.6 12a1.4 1.4 0 001.2 2h6.4a1.4 1.4 0 001.2-2L9 6.2V2"/></svg><span data-i18n="sugTests">${esc(I18N[S.lang].sugTests)}</span></button>
+      <button class="suggestion" data-suggest="refactor"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M13 7a5 5 0 00-9.3-1.8M3 9a5 5 0 009.3 1.8"/><path d="M13 3.5V7H9.5M3 12.5V9h3.5"/></svg><span data-i18n="sugRefactor">${esc(I18N[S.lang].sugRefactor)}</span></button>
+      <button class="suggestion" data-suggest="fix bug"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4"><circle cx="8" cy="8.5" r="3.5"/><path d="M6.5 5V3.5M9.5 5V3.5M2.5 8.5h2M11.5 8.5h2M3.5 5.5l1.5 1M12.5 5.5l-1.5 1M3.5 11.5l1.5-1M12.5 11.5l-1.5-1"/></svg><span data-i18n="sugBug">${esc(I18N[S.lang].sugBug)}</span></button>
     </div>`;
   chat.appendChild(w);
   bindSuggestions();
@@ -4333,6 +4713,7 @@ function bindSuggestions() {
 function scrollBottom() {
   if (autoScroll) chat.scrollTop = chat.scrollHeight;
 }
+window.scrollBottom = scrollBottom;
 
 /* ─── connection / models ──────────────────────────────────── */
 /* ONE SOURCE OF TRUTH (2026-11-05 user report: the 3 model surfaces drifted
@@ -4445,14 +4826,17 @@ async function refreshSessions() {
       list.innerHTML = `<div class="session-item" style="cursor:default;color:var(--text-dim)">${esc(I18N[S.lang].emptySessions)}</div>`;
       return;
     }
+    let activeDisplayTitle = "";
     for (const s of sessions) {
       const el = document.createElement("div");
-      el.className = "session-item" + (S.activeSession === s.name ? " active" : "");
+      const isActive = S.activeSession === s.name;
+      el.className = "session-item" + (isActive ? " active" : "");
       const displayTitle = s.title || fmtSessionName(s.name);
+      if (isActive) activeDisplayTitle = displayTitle;
       el.innerHTML = `
         <span class="s-name" title="${escAttr(displayTitle)}">${esc(displayTitle)}</span>
         <button class="s-edit" title="${escAttr(I18N[S.lang].renameSession)}"><svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" style="display:block"><path d="M11.5 2.5l2 2L5 13H3v-2L11.5 2.5z"/></svg></button>
-        <button class="s-replay" title="▶ ${esc(I18N[S.lang].replayTitle)}">▶</button>
+        <button class="s-replay" title="${escAttr(I18N[S.lang].replayTitle)}">▶</button>
         <button class="s-del" title="delete">✕</button>`;
       el.querySelector(".s-name").onclick = () => loadSession(s.name);
       el.querySelector(".s-name").ondblclick = (e) => { e.stopPropagation(); startRenameSession(el, s); };
@@ -4460,6 +4844,15 @@ async function refreshSessions() {
       el.querySelector(".s-replay").onclick = (e) => { e.stopPropagation(); openReplay(); };
       el.querySelector(".s-del").onclick = (e) => { e.stopPropagation(); deleteSession(s.name); };
       list.appendChild(el);
+    }
+    const topTitle = $("top-session-title");
+    if (topTitle) topTitle.textContent = activeDisplayTitle || I18N[S.lang].newSession;
+    const sq = $("session-search")?.value?.trim().toLowerCase();
+    if (sq) {
+      list.querySelectorAll(".session-item").forEach((row) => {
+        const txt = (row.querySelector(".s-name")?.textContent || "").toLowerCase();
+        row.style.display = txt.includes(sq) ? "" : "none";
+      });
     }
   } catch { /* ignore */ }
 }
@@ -4587,7 +4980,9 @@ function bindSettingsNav() {
   }
   document.querySelectorAll(".snav").forEach((b) => {
     b.onclick = () => {
-      document.querySelectorAll(".snav").forEach((x) => x.classList.remove("active"));
+      const srch = $("settings-search");
+      if (srch && srch.value) srch.value = "";
+      document.querySelectorAll(".snav").forEach((x) => { x.classList.remove("active"); x.style.display = ""; });
       b.classList.add("active");
       const sec = b.dataset.sec;
       document.querySelectorAll("#settings-content .settings-group").forEach((g) => {
@@ -4597,6 +4992,22 @@ function bindSettingsNav() {
       if (content) content.scrollTop = 0;
     };
   });
+  const srch = $("settings-search");
+  if (srch && !srch.dataset.bound) {
+    srch.dataset.bound = "1";
+    srch.addEventListener("input", () => {
+      const q = srch.value.trim().toLowerCase();
+      if (!q) {
+        const activeBtn = document.querySelector(".snav.active") || document.querySelector(".snav");
+        if (activeBtn) activeBtn.click();
+        return;
+      }
+      document.querySelectorAll("#settings-content .settings-group").forEach((g) => {
+        const match = (g.textContent || "").toLowerCase().includes(q);
+        g.classList.toggle("hidden", !match);
+      });
+    });
+  }
 }
 function showSettingsSection(sec) {
   const btn = document.querySelector('.snav[data-sec="' + sec + '"]');
@@ -4665,6 +5076,7 @@ function openSettings() {
       applyLang(v);
       store.set("ca-lang", v);
       void quickSave({ lang: v });
+      flashSaveOk();
     };
   });
   document.querySelectorAll("#cfg-theme button").forEach((b) => {
@@ -4674,6 +5086,52 @@ function openSettings() {
       applyTheme(v);
       store.set("ca-theme", v);
       void quickSave({ theme: v });
+      flashSaveOk();
+    };
+  });
+  document.querySelectorAll("#cfg-theme-style .v-card").forEach((b) => {
+    const v = b.getAttribute("data-v");
+    b.classList.toggle("active", v === S.themeStyle);
+    b.onclick = () => {
+      applyThemeStyle(v);
+      store.set("ca-theme-style", v);
+      void quickSave({ themeStyle: v });
+      flashSaveOk();
+    };
+  });
+  document.querySelectorAll("#cfg-timeline-style .v-card").forEach((b) => {
+    const v = b.getAttribute("data-v");
+    b.classList.toggle("active", v === S.timelineStyle);
+    b.onclick = () => {
+      applyTimelineStyle(v);
+      store.set("ca-timeline-style", v);
+      void quickSave({ timelineStyle: v });
+      flashSaveOk();
+    };
+  });
+  document.querySelectorAll("#cfg-timeline-collapse button").forEach((b) => {
+    const v = b.getAttribute("data-v");
+    b.className = (S.timelineAutoCollapse === true) === (v === "on") ? "active" : "";
+    b.onclick = () => {
+      S.timelineAutoCollapse = v === "on";
+      store.set("ca-timeline-collapse", String(S.timelineAutoCollapse));
+      document.querySelectorAll("#cfg-timeline-collapse button").forEach((x) => (x.className = ""));
+      b.className = "active";
+      void quickSave({ timelineAutoCollapse: S.timelineAutoCollapse });
+      flashSaveOk();
+    };
+  });
+  document.querySelectorAll("#cfg-mask-secrets button").forEach((b) => {
+    const v = b.getAttribute("data-v");
+    b.className = (S.maskSecrets === true) === (v === "on") ? "active" : "";
+    b.onclick = () => {
+      S.maskSecrets = v === "on";
+      store.set("ca-mask-secrets", String(S.maskSecrets));
+      document.querySelectorAll("#cfg-mask-secrets button").forEach((x) => (x.className = ""));
+      b.className = "active";
+      if (window.CanTimeline) window.CanTimeline.reRenderAll();
+      void quickSave({ maskSecrets: S.maskSecrets });
+      flashSaveOk();
     };
   });
   // F5: LOCAL TELEMETRY toggle (opt-in — the config default is off). Same
@@ -4777,6 +5235,10 @@ async function saveSettings() {
   const to = Number($("cfg-timeout").value); if (to) patch.requestTimeoutMs = to * 1000;
   patch.lang = S.lang;
   patch.theme = S.theme;
+  patch.themeStyle = S.themeStyle;
+  patch.timelineStyle = S.timelineStyle;
+  patch.timelineAutoCollapse = S.timelineAutoCollapse;
+  patch.maskSecrets = S.maskSecrets;
   patch.permissions = {};
   document.querySelectorAll(".perm-seg[data-key]").forEach((seg) => {
     const key = seg.getAttribute("data-key");

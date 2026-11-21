@@ -333,7 +333,15 @@ function patchConfig(patch: Record<string, unknown>): { ok: boolean; error?: str
   }
   if (typeof patch.telemetry === "boolean") next.telemetry = patch.telemetry;
   if (patch.lang === "ar" || patch.lang === "en") next.lang = patch.lang;
-  if (patch.theme === "dark" || patch.theme === "light") next.theme = patch.theme;
+  if (patch.theme === "dark" || patch.theme === "light" || patch.theme === "system") next.theme = patch.theme;
+  if (patch.themeStyle === "monolith" || patch.themeStyle === "editorial" || patch.themeStyle === "mission") {
+    next.themeStyle = patch.themeStyle;
+  }
+  if (patch.timelineStyle === "rail" || patch.timelineStyle === "stack" || patch.timelineStyle === "bento" || patch.timelineStyle === "story") {
+    next.timelineStyle = patch.timelineStyle;
+  }
+  if (typeof patch.timelineAutoCollapse === "boolean") next.timelineAutoCollapse = patch.timelineAutoCollapse;
+  if (typeof patch.maskSecrets === "boolean") next.maskSecrets = patch.maskSecrets;
   // ROADMAP 2.4 — nested opt-in fallback: whitelist the FULL object (merged
   // over the current one) and persist the SAME merged object — passing the raw
   // patch would replace the object in the file while runtime stays stale.
