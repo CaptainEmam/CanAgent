@@ -125,6 +125,7 @@ let browserViewMode = "fit"; // "fit" | "fill" | "zoom2x"
 let browserFullscreen = false;
 let preBrowserPanelW = null;
 let autoWidenedForBrowser = false;
+let browserAutoOpenedThisTurn = false;
 const treeExpanded = new Set([""]);
 const termSessions = []; // {id, cwd, dead, engine}
 let termActiveId = null;
@@ -3744,6 +3745,7 @@ function handleEvent(ev) {
   switch (ev.type) {
     case "start": {
       evidenceTracker = new EvidenceTracker(); // fresh evidence per turn
+      browserAutoOpenedThisTurn = false;       // allow auto-opening Browser tab once per turn
       break;
     }
     case "round-start": {
@@ -3890,6 +3892,20 @@ function handleEvent(ev) {
       // live files panel: the file appears the MOMENT its write/edit starts
       if ((ev.name === "write" || ev.name === "edit") && typeof ev.args?.path === "string")
         touchLiveFile(ev.args.path, ev.name === "write");
+      // auto-open Browser panel ONCE per turn when the agent starts browsing
+      // so the user sees live navigation/clicks without hijacking manual tab switches later
+      if (typeof ev.name === "string" && ev.name.startsWith("browser_") && !browserAutoOpenedThisTurn) {
+        browserAutoOpenedThisTurn = true;
+        const panel = $("activity-panel");
+        if (panel && panel.classList.contains("collapsed")) {
+          panel.classList.remove("collapsed");
+          if ($("btn-panel-expand")) $("btn-panel-expand").classList.add("hidden");
+          store.set("ca-panel-collapsed", "");
+        }
+        startBrowserStream._retried = false;
+        if (S.panelTab !== "browser") openPtab("browser");
+        else if (!browserStreamEs) startBrowserStream();
+      }
       break;
     }
     case "tool-status": {
@@ -3970,6 +3986,10 @@ function handleEvent(ev) {
       const doneMeta = toolMeta.get(ev.id);
       if (doneMeta && (doneMeta.name === "write" || doneMeta.name === "edit" || doneMeta.name === "bash" || doneMeta.name === "pyrun")) {
         scheduleTreeRefresh(350);
+      }
+      if (doneMeta && typeof doneMeta.name === "string" && doneMeta.name.startsWith("browser_") && S.panelTab === "browser" && !browserStreamEs) {
+        startBrowserStream._retried = false;
+        startBrowserStream();
       }
       toolMeta.delete(ev.id);
       break;
