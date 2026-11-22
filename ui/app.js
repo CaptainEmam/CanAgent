@@ -6040,9 +6040,11 @@ function isLocalModelId(id) {
   return /[\\/]/.test(String(id)) || /\.(gguf|safetensors|bin)$/i.test(String(id));
 }
 function modelSupportsReasoning(id) {
-  // heuristic — mirrors the server's wire-side soft switches (qwen / gpt-oss
-  // / harmony / r1-style thinking models); everything else ignores the knob
-  return /(qwen|qwq|gpt-oss|harmony|deepseek-r\d|thinking|reason|magistral|nemotron)/i.test(String(id));
+  // Broad coverage across major local & cloud reasoning/thinking model families:
+  // Qwen/QwQ, Zhipu GLM-4.5+/5/Z1, OpenAI o1/o3/o4/GPT-5/gpt-oss, Anthropic Claude 3.7+/4,
+  // Google Gemini 2.5+/3 & Gemma 4, DeepSeek R1/Reasoner/V3.1+, xAI Grok 3-mini/4,
+  // Moonshot Kimi K2, MiniMax M1/M2, Mistral Magistral, NVIDIA Nemotron.
+  return /(qwen|qwq|glm[-_.]?(?:4\.[5-9]|[5-9]|z1)|gpt-oss|harmony|\bo[134](?:[-_.]|$)|gpt-5|claude[-_.]?(?:3[.-]7|[4-9]|sonnet-4|opus-4|haiku-4)|gemini[-_.]?(?:2\.5|[3-9])|gemma[-_.]?4|deepseek[-_.]?(?:r\d|reason|v3\.[12])|grok[-_.]?(?:3-mini|[4-9])|kimi[-_.]?k\d|minimax[-_.]?m[12]|magistral|nemotron|seed[-_.]?thinking|thinking|reason)/i.test(String(id));
 }
 function providerLabel() {
   // hostname only (no port) so "localhost:1234" still matches the local-host

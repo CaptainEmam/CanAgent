@@ -34,6 +34,13 @@ export function softOffToken(model: string): string | null {
   return null;
 }
 
+/** Hybrid-thinking model families whose Jinja chat templates on llama.cpp /
+ *  vLLM / SGLang / OpenAI-compatible servers honor
+ *  `chat_template_kwargs: { enable_thinking: false }` when reasoning=off or
+ *  during one-shot thinking suppression. */
+export const TEMPLATE_THINKING_MODEL_RE =
+  /(qwen|qwq|glm[-_.]?(?:4\.[5-9]|[5-9]|z1)|deepseek[-_.]?(?:r\d|v3\.[12]|reason)|kimi[-_.]?k\d|minimax[-_.]?m[12]|nemotron|seed[-_.]?thinking|thinking)/i;
+
 export interface ChatChoice {
   /** Full assistant text (reasoning-free). */
   content: string;
@@ -283,6 +290,8 @@ export class OpenAIProvider {
     // (min_p, rep_pen, top_k) with HTTP 400 Bad Request.
     const isGoogle = /googleapis\.com/i.test(this.cfg.baseURL);
     const isOpenAI = /api\.openai\.com/i.test(this.cfg.baseURL);
+    const isAnthropic = /api\.anthropic\.com/i.test(this.cfg.baseURL);
+    const isZhipuCloud = /(?:open\.bigmodel\.cn|api\.z\.ai)/i.test(this.cfg.baseURL);
     // ONE-SHOT TEMPERATURE OVERRIDE (collapse recovery attempt 2): consumed
     // here, then the configured value returns for every later request.
     const tempOnce = this.temperatureOnce;
@@ -344,10 +353,20 @@ export class OpenAIProvider {
       ...(!suppressOnce && !this.isReasoningEffortBlocked() && (harmony || reasoningLevel !== "off")
         ? { reasoning_effort: effort }
         : {}),
-      // OFF-SWITCH: qwen3 templates honor chat_template_kwargs on BOTH
-      // llama.cpp and vLLM — keyed by MODEL capability, not server brand
-      ...((reasoningLevel === "off" || suppressOnce) && /qwen/i.test(this.cfg.model)
+      // OFF-SWITCH: hybrid-thinking Jinja templates (Qwen3, GLM-4.5/4.7/5,
+      // DeepSeek R1/V3.1+, Kimi K2, MiniMax, Nemotron…) honor
+      // chat_template_kwargs on llama.cpp --jinja, vLLM, SGLang & compatible
+      // proxies; strict clouds (OpenAI/Google/Anthropic) are skipped and any
+      // server that rejects it once auto-heals per endpoint in fetchWithRetry.
+      ...((reasoningLevel === "off" || suppressOnce) &&
+        TEMPLATE_THINKING_MODEL_RE.test(this.cfg.model) &&
+        !isOpenAI && !isGoogle && !isAnthropic && !isZhipuCloud &&
+        !this.isTemplateKwargsBlocked()
         ? { chat_template_kwargs: { enable_thinking: false } }
+        : {}),
+      // Zhipu official cloud API (open.bigmodel.cn / api.z.ai) uses `thinking: { type: "disabled" }`
+      ...((reasoningLevel === "off" || suppressOnce) && isZhipuCloud
+        ? { thinking: { type: "disabled" } }
         : {}),
       // ROADMAP 0.3 + DEEP AUDIT P1-2: usage in streams — llama.cpp/Kobold
       // emit a final usage chunk when asked. Used to ride ONLY on native
@@ -488,6 +507,8 @@ export class OpenAIProvider {
    *  standard reasoning_effort field once gets all future bodies stripped for that endpoint. */
   private static reasoningEffortBlocked = false;
   private static reasoningEffortBlockedEndpoints = new Set<string>();
+  /** Self-heal flag for backends that reject `chat_template_kwargs` with 400. */
+  private static templateKwargsBlockedEndpoints = new Set<string>();
 
   private endpointKey(): string {
     return (this.cfg.baseURL || "").replace(/\/+$/, "").toLowerCase();
@@ -503,6 +524,12 @@ export class OpenAIProvider {
   }
   private markReasoningEffortBlocked(): void {
     OpenAIProvider.reasoningEffortBlockedEndpoints.add(this.endpointKey());
+  }
+  private isTemplateKwargsBlocked(): boolean {
+    return OpenAIProvider.templateKwargsBlockedEndpoints.has(this.endpointKey());
+  }
+  private markTemplateKwargsBlocked(): void {
+    OpenAIProvider.templateKwargsBlockedEndpoints.add(this.endpointKey());
   }
   /** SAMPLER SELF-HEAL (live RCA 2026-11-05): NVIDIA NIM answers
    *  400 {"message":"Validation: Unsupported parameter(s): `rep_pen`"} for
@@ -583,6 +610,21 @@ export class OpenAIProvider {
           ) {
             this.markReasoningEffortBlocked();
             bodyStr = bodyStr.replace(/"reasoning_effort"\s*:\s*"(?:off|low|medium|high)"\s*,?/, "").replace(/,\s*([}\]])/, "$1");
+            attempt--;
+            clearTimeout(timer);
+            continue;
+          }
+          // (a2) chat_template_kwargs rejection → strip once per endpoint, retry immediately
+          if (
+            !this.isTemplateKwargsBlocked() &&
+            /"chat_template_kwargs"/.test(bodyStr) && /chat_template_kwargs/i.test(txt)
+          ) {
+            this.markTemplateKwargsBlocked();
+            try {
+              const obj = JSON.parse(bodyStr) as Record<string, unknown>;
+              delete obj.chat_template_kwargs;
+              bodyStr = JSON.stringify(obj);
+            } catch { /* fallback below */ }
             attempt--;
             clearTimeout(timer);
             continue;
@@ -1062,10 +1104,35 @@ export class OpenAIProvider {
         while (buf) {
           if (!inThinkBlock) {
             const open = buf.indexOf("<think>");
+            // ORPHAN </think> (GLM-4.7 / DeepSeek-R1 / QwQ templates on llama-server):
+            // some GGUF chat templates prefill `<think>` inside the prompt itself, so
+            // delta.content starts directly with reasoning prose and ends with a bare
+            // `</think>` without a preceding `<think>`. Reclassify everything emitted
+            // before that orphan `</think>` as reasoning and keep only the real reply!
+            const orphanClose = !content.includes("<mtool>") ? buf.indexOf("</think>") : -1;
+            if (orphanClose !== -1 && (open === -1 || orphanClose < open)) {
+              const pre = content + buf.slice(0, orphanClose);
+              content = "";
+              if (pre) emitThinking(pre);
+              buf = buf.slice(orphanClose + 8);
+              continue;
+            }
             if (open === -1) {
-              const hb = holdback(buf, "<think>");
-              emitContent(hb.emit);
-              thinkCarry = hb.carry;
+              const hbOpen = holdback(buf, "<think>");
+              if (hbOpen.carry) {
+                emitContent(hbOpen.emit);
+                thinkCarry = hbOpen.carry;
+                return;
+              }
+              if (!content.includes("<mtool>")) {
+                const hbClose = holdback(buf, "</think>");
+                if (hbClose.carry) {
+                  emitContent(hbClose.emit);
+                  thinkCarry = hbClose.carry;
+                  return;
+                }
+              }
+              emitContent(buf);
               return;
             }
             if (open > 0) emitContent(buf.slice(0, open));

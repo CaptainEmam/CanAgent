@@ -315,11 +315,12 @@ export function rescueDoubleEscapedWrite(body: string): ParsedToolCall | null {
   return { name: "write", args: { path, content } };
 }
 
-/* ── QWEN DRIFT RECOVERY (deep RCA session1 14:22-14:24) ─────────────────
- *  Under KV-cache stress / long contexts the model drifts from the <mtool>
- *  protocol back to its PRE-TRAINED tool-call syntaxes:
- *    <tool_call>{"name":"x","arguments":{…}}</tool_call>   (Qwen3 / Hermès)
- *    <function=name>{…}</function>                          (Qwen2.5 legacy)
+/* ── QWEN & GLM DRIFT RECOVERY (deep RCA session1 + GLM-4.7 audit) ──────
+ *  Under KV-cache stress / long contexts models drift from <mtool> back to
+ *  their PRE-TRAINED tool-call syntaxes:
+ *    <tool_call>{"name":"x","arguments":{…}}</tool_call>              (Qwen3 / Hermès)
+ *    <tool_call>name<arg_key>k</arg_key><arg_value>v</arg_value></tool_call> (GLM-4.5 / 4.7)
+ *    <function=name>{…}</function>                                    (Qwen2.5 legacy)
  *  Every drift round used to hit MALFORMED_MARKERS (`<tool_call` is a banned
  *  foreign tag) and burn the malformed budget → 4-strike protocol collapse.
  *  These recover the trained shapes into REAL calls; agent.ts synthesizes
@@ -328,6 +329,45 @@ export function rescueDoubleEscapedWrite(body: string): ParsedToolCall | null {
  *  the drifted shape. The degenerate garbage shape (`<tool_call> {"tool>`,
  *  no parsable body) yields NO call — the MalformedGuard feedback remains
  *  the right teacher for that one. ── */
+const GLM_BOOL_ARG_KEYS = new Set(["append", "replaceAll", "fullPage", "submit"]);
+const GLM_INT_ARG_KEYS = new Set(["depth", "offset", "limit", "timeout", "amount", "ref"]);
+
+function parseGlmXmlToolBody(body: string, validNames?: Set<string>): ParsedToolCall | null {
+  const trimmed = body.trim();
+  if (!trimmed) return null;
+  // Bare zero-arg GLM call: <tool_call>browser_snapshot</tool_call>
+  if (/^[a-zA-Z_][\w.-]*$/.test(trimmed)) {
+    if (validNames && validNames.has(trimmed)) return { name: trimmed, args: {} };
+    return null;
+  }
+  if (!trimmed.includes("<arg_key>")) return null;
+  const head = /^([a-zA-Z_][\w.-]*)\s*(?=<arg_key>)/.exec(trimmed);
+  if (!head) return null;
+  const name = head[1].trim();
+  if (validNames && !validNames.has(name)) return null;
+  const args: Record<string, unknown> = {};
+  const pairRe = /<arg_key>\s*([\s\S]*?)\s*<\/arg_key>\s*<arg_value>([\s\S]*?)<\/arg_value>/g;
+  let matched = 0;
+  for (const m of trimmed.matchAll(pairRe)) {
+    const k = m[1].trim();
+    if (!k) continue;
+    matched++;
+    const rawVal = m[2];
+    const trimVal = rawVal.trim();
+    if (GLM_BOOL_ARG_KEYS.has(k) && (trimVal === "true" || trimVal === "false")) {
+      args[k] = trimVal === "true";
+    } else if (GLM_INT_ARG_KEYS.has(k) && /^-?\d+$/.test(trimVal)) {
+      args[k] = Number(trimVal);
+    } else {
+      // Preserve exact string contents (especially file content / oldString / newString)
+      // — only trim surrounding whitespace on short non-code metadata fields like path/url.
+      args[k] = k === "content" || k === "oldString" || k === "newString" ? rawVal : trimVal;
+    }
+  }
+  if (matched === 0) return null;
+  return { name, args };
+}
+
 export function extractQwenDrift(
   text: string,
   validNames?: Set<string>,
@@ -336,7 +376,7 @@ export function extractQwenDrift(
   const spans: string[] = [];
   if (!text || (!text.includes("<tool_call") && !text.includes("<function="))) return { calls, spans };
   for (const m of text.matchAll(/<tool_call>\s*([\s\S]*?)\s*<\/tool_call>/g)) {
-    const call = finalizeQwenBody(m[1]);
+    const call = parseGlmXmlToolBody(m[1], validNames) ?? finalizeQwenBody(m[1]);
     if (call && (!validNames || validNames.has(call.name))) { calls.push(call); spans.push(m[0]); }
   }
   for (const m of text.matchAll(/<function=([a-zA-Z_][\w.-]*)>\s*([\s\S]*?)\s*<\/function>/g)) {
