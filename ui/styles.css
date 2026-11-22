@@ -570,7 +570,7 @@ html[data-lang="ar"] .welcome-tagline { direction: rtl; }
 .suggestion:hover svg { color: var(--text); }
 
 /* ─── 8. Clean Messages (Editorial Narrative Only Outside Cards!) ───────── */
-.msg { max-width: 100%; }
+.msg { max-width: 100%; flex-shrink: 0; }
 .tl-text { unicode-bidi: plaintext; text-align: start; }
 .tl-text:empty { display: none; }
 
@@ -581,6 +581,42 @@ html[data-lang="ar"] .welcome-tagline { direction: rtl; }
   padding: 10px 15px; white-space: pre-wrap; overflow-wrap: anywhere;
   font-size: var(--fs-base); line-height: 1.65; max-width: min(85%, 640px);
 }
+.msg.user.user-collapsible {
+  flex: none; padding: 0; white-space: normal; overflow: hidden;
+  width: min(85%, 640px);
+}
+.msg.user .user-body {
+  position: relative; padding: 10px 15px 8px;
+  white-space: pre-wrap; overflow-wrap: anywhere;
+  unicode-bidi: plaintext; text-align: start;
+}
+.msg.user.collapsed .user-body {
+  max-height: 124px; overflow: hidden;
+}
+.msg.user .user-fade {
+  display: none; position: absolute; inset-inline: 0; bottom: 0; height: 46px;
+  background: linear-gradient(to bottom, transparent, var(--msg-user) 88%);
+  pointer-events: none;
+}
+.msg.user.collapsed .user-fade { display: block; }
+.msg.user .user-foot {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 6px 11px 7px; border-top: 1px solid var(--border); background: var(--surface-1);
+}
+.msg.user .user-toggle-btn,
+.msg.user .user-copy-btn {
+  display: inline-flex; align-items: center; gap: 5px;
+  background: none; border: 1px solid transparent; border-radius: var(--r-sm);
+  padding: 2px 7px; cursor: pointer; font: inherit; font-size: var(--fs-xs);
+  transition: background var(--t-fast) var(--ease), color var(--t-fast) var(--ease), border-color var(--t-fast) var(--ease);
+}
+.msg.user .user-toggle-btn { color: var(--accent); font-weight: 500; }
+.msg.user .user-toggle-btn:hover { background: var(--accent-soft); }
+.msg.user .user-toggle-btn .u-chev { transition: transform var(--t-fast) var(--ease); flex: none; }
+.msg.user:not(.collapsed) .user-toggle-btn .u-chev { transform: rotate(180deg); }
+.msg.user .user-copy-btn { color: var(--text-faint); font-size: 11px; }
+.msg.user .user-copy-btn:hover { color: var(--text); border-color: var(--border); background: var(--surface-2); }
+.msg.user .user-copy-btn.ok { color: var(--success); }
 .msg.assistant {
   align-self: stretch; padding: 2px 2px;
   font-size: var(--fs-base); line-height: 1.75; color: var(--text);

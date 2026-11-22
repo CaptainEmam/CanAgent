@@ -4932,9 +4932,69 @@ function addUser(text) {
   stopThinking();        // no stale thinking card across turns
   lastThinkCard = null;  // and no cross-turn card reuse
   lastAssistantEl = null; lastAssistantText = ""; // dedup scope resets per task
+  const raw = String(text ?? "");
+  const lineCount = raw.split(/\r?\n/).length;
+  const isLong = lineCount > 5 || raw.length > 320;
   const el = document.createElement("div");
-  el.className = "msg user";
-  el.textContent = text;
+  if (!isLong) {
+    el.className = "msg user";
+    el.textContent = raw;
+  } else {
+    el.className = "msg user user-collapsible collapsed";
+    const body = document.createElement("div");
+    body.className = "user-body";
+    body.dir = "auto";
+    body.textContent = raw;
+    const fade = document.createElement("div");
+    fade.className = "user-fade";
+    body.appendChild(fade);
+
+    const foot = document.createElement("div");
+    foot.className = "user-foot";
+
+    const toggleBtn = document.createElement("button");
+    toggleBtn.type = "button";
+    toggleBtn.className = "user-toggle-btn";
+    const toggleLbl = document.createElement("span");
+    const chevWrap = document.createElement("span");
+    chevWrap.className = "u-chev";
+    chevWrap.style.display = "inline-flex";
+    chevWrap.innerHTML = '<svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 6.5 8 10l3.5-3.5"/></svg>';
+    toggleBtn.append(toggleLbl, chevWrap);
+
+    const syncToggleText = () => {
+      const collapsed = el.classList.contains("collapsed");
+      const ar = S.lang === "ar";
+      toggleLbl.textContent = collapsed
+        ? (ar ? `عرض الرسالة كاملة · ${lineCount} سطر` : `Show full prompt · ${lineCount} lines`)
+        : (ar ? "طي الرسالة" : "Show less");
+      toggleBtn.setAttribute("aria-expanded", collapsed ? "false" : "true");
+    };
+    syncToggleText();
+    toggleBtn.addEventListener("click", () => {
+      el.classList.toggle("collapsed");
+      syncToggleText();
+    });
+
+    const copyBtn = document.createElement("button");
+    copyBtn.type = "button";
+    copyBtn.className = "user-copy-btn";
+    const copyIco = '<svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="5" width="8.5" height="8.5" rx="1.5"/><path d="M3.5 11H3A1.2 1.2 0 0 1 1.8 9.8V3A1.2 1.2 0 0 1 3 1.8h6.8A1.2 1.2 0 0 1 11 3v.5"/></svg>';
+    const setCopyIdle = () => {
+      copyBtn.classList.remove("ok");
+      copyBtn.innerHTML = copyIco + `<span>${S.lang === "ar" ? "نسخ" : "Copy"}</span>`;
+    };
+    setCopyIdle();
+    copyBtn.addEventListener("click", async () => {
+      try { await navigator.clipboard.writeText(raw); } catch { /* ignore */ }
+      copyBtn.classList.add("ok");
+      copyBtn.innerHTML = copyIco + `<span>${S.lang === "ar" ? "تم النسخ ✓" : "Copied ✓"}</span>`;
+      setTimeout(setCopyIdle, 1200);
+    });
+
+    foot.append(toggleBtn, copyBtn);
+    el.append(body, foot);
+  }
   chat.appendChild(el);
   tlRegister("text", null, el); // TL: the user bubble is a timeline item too
   scrollBottom();
