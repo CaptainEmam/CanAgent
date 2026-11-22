@@ -670,6 +670,27 @@
       else this._renderRail();
     }
 
+    _renderBadgeHtml(c, fallbackText = "", compactRunning = false) {
+      if (c.status === "running") {
+        return compactRunning
+          ? `<span class="ct-badge ct-b-run" dir="ltr">${escHtml(t("جاري…", "live"))}</span>`
+          : `<span class="ct-badge ct-b-run">${SVG_ICONS.spin}<span>${escHtml(t("جاري…", "live"))}</span></span>`;
+      }
+      if (c.kind === "edit" && c.status !== "error") {
+        let added = typeof c.meta?.added === "number" ? c.meta.added : null;
+        let removed = typeof c.meta?.removed === "number" ? c.meta.removed : null;
+        if (added === null || removed === null) {
+          const m = /^\+(\d+)\s+[-−](\d+)$/.exec(String(c.badge || "").trim());
+          if (m) { added = Number(m[1]); removed = Number(m[2]); }
+        }
+        if (added !== null && removed !== null) {
+          return `<span class="ct-badge ct-b-diff" dir="ltr"><span class="t-add">+${added}</span><span class="t-rem">-${removed}</span></span>`;
+        }
+      }
+      const txt = c.badge || fallbackText;
+      return txt ? `<span class="ct-badge ct-b-${c.badgeTone || "dim"}" dir="ltr">${escHtml(txt)}</span>` : "";
+    }
+
     _buildCardNode(c) {
       const isOpen = this.openCardIds.has(c.id);
       const isNew = !this._seenIds.has(c.id);
@@ -679,9 +700,7 @@
       wrap.dataset.cardId = c.id;
 
       const iconSvg = SVG_ICONS[c.kind] || SVG_ICONS.terminal;
-      const badgeHtml = c.status === "running"
-        ? `<span class="ct-badge ct-b-run">${SVG_ICONS.spin}<span>${escHtml(t("جاري…", "live"))}</span></span>`
-        : (c.badge ? `<span class="ct-badge ct-b-${c.badgeTone || "dim"}" dir="ltr">${escHtml(c.badge)}</span>` : "");
+      const badgeHtml = this._renderBadgeHtml(c);
 
       const durText = c.kind === "thought"
         ? (c.totalMs ? formatSec(c.totalMs) : "")
@@ -842,12 +861,12 @@
       master.innerHTML =
         `<span class="ct-m-ico">${icon}</span>` +
         `<span class="ct-m-text">${escHtml(headline)}</span>` +
-        `<span class="ct-m-sep">·</span>` +
-        `<span class="ct-m-cnt mono tabular" dir="ltr">${count}</span>` +
-        `<span class="ct-m-sep">·</span>` +
-        `<span class="ct-elapsed mono tabular" dir="ltr">${formatSec(this.elapsedMs)}</span>` +
-        `<span class="ct-m-act">${escHtml(this.expanded ? t("إخفاء", "Hide") : t("عرض", "Show"))}</span>` +
-        SVG_ICONS.chev;
+        `<span class="ct-m-meta">` +
+          `<span class="ct-m-cnt mono tabular" dir="ltr">${count}</span>` +
+          `<span class="ct-elapsed mono tabular" dir="ltr">${formatSec(this.elapsedMs)}</span>` +
+          `<span class="ct-m-act">${escHtml(this.expanded ? t("إخفاء", "Hide") : t("عرض", "Show"))}</span>` +
+          SVG_ICONS.chev +
+        `</span>`;
       master.addEventListener("click", () => {
         this.expanded = !this.expanded;
         this.renderNow();
@@ -946,12 +965,12 @@
         const btn = document.createElement("button");
         btn.type = "button";
         btn.className = `ct-bento-card${idx === this.bentoIdx ? " selected" : ""}${c.status === "running" ? " is-running" : ""}`;
-        const badgeText = c.status === "running" ? t("جاري…", "live") : (c.badge || formatSec(c.durationMs || c.totalMs || 0));
+        const badgeHtml = this._renderBadgeHtml(c, formatSec(c.durationMs || c.totalMs || 0), true);
         btn.innerHTML =
           (c.status === "running" ? `<div class="ct-sweep"></div>` : "") +
           `<div class="ct-bc-top">` +
             `<span class="ct-bc-ico">${SVG_ICONS[c.kind] || SVG_ICONS.terminal}</span>` +
-            `<span class="ct-badge ct-b-${c.status === "running" ? "run" : (c.badgeTone || "dim")}" dir="ltr">${escHtml(badgeText)}</span>` +
+            badgeHtml +
           `</div>` +
           `<div class="ct-bc-kind">${escHtml(kindLabel(c.kind))}</div>` +
           `<div class="ct-bc-title">${escHtml(c.title)}</div>`;

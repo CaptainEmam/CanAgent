@@ -1184,9 +1184,9 @@ function addPendingBubble(id, text) {
   card.className = "pending-card";
   card.dataset.qid = id;
 
-  // head row: status chip (hourglass + label) + icon actions
-  const head = document.createElement("div");
-  head.className = "pc-head";
+  // compact single-row queue strip: status chip + single-line clamped preview + icon actions
+  const row = document.createElement("div");
+  row.className = "pc-row";
   const tag = document.createElement("span");
   tag.className = "pc-chip";
   // i18n LIVE: the label rides data-i18n so applyLang re-localizes existing
@@ -1196,11 +1196,13 @@ function addPendingBubble(id, text) {
   tagLabel.textContent = I18N[S.lang].pendingTag || "في الانتظار";
   tag.innerHTML = PC_ICONS.hourglass;
   tag.append(tagLabel);
-  head.append(tag);
 
   const body = document.createElement("div");
   body.className = "pc-text";
-  body.textContent = text;
+  body.dir = "auto";
+  // Compact 1-line preview in the dock; full multi-line text stays in hover title, edit textarea, and sendNow
+  body.textContent = String(text || "").replace(/\s*\r?\n+\s*/g, " ").trim();
+  body.title = String(text || "");
 
   const sendNow = () => sendPendingNow(id, text, card);
   const actions = document.createElement("div");
@@ -1210,8 +1212,8 @@ function addPendingBubble(id, text) {
     pcButton("pc-send", PC_ICONS.send, "pendingSendNow", sendNow),
     pcButton("pc-del", PC_ICONS.trash, "pendingDelete", async () => { await queueRemove(id); card.remove(); prunePendingDock(); }),
   );
-  head.append(actions);
-  card.append(head, body);
+  row.append(tag, body, actions);
+  card.append(row);
   dock.append(card);
 }
 
