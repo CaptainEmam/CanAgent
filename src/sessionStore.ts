@@ -43,6 +43,63 @@ export interface TrashInfo {
 const TRASH_DIR = ".trash";
 const HISTORY_DIR = ".history";
 
+const TRIVIAL_GREETING_RE =
+  /^(?:hi|hello|hey|yo|good\s+(?:morning|afternoon|evening)|thanks?|thank\s+you|ok|okay|مرحبا|مرحباً|اهلا|أهلا|أهلاً|السلام\s+عليكم|مساء\s+الخير|صباح\s+الخير|ازيك|إزيك|عامل\s+ايه|شكرا|شكراً|تمام)[!؟?.,\s]*$/i;
+
+const LEADIN_STRIP_RE =
+  /^(?:(?:please|plz)\s+)?(?:(?:can|could|would)\s+you\s+|i\s+want\s+you\s+to\s+|help\s+me\s+(?:to\s+)?)?(?:من\s+فضلك\s+|لو\s+سمحت\s+|ممكن\s+|عاوزك\s+|عايزك\s+|ابني\s+لي\s+|ابنيلي\s+|اعمل\s+لي\s+|اعملي\s+|أريد\s+|اريد\s+)?/i;
+
+function clipTitle(s: string, max = 44): string {
+  const clean = s.replace(/\s+/g, " ").trim();
+  if (clean.length <= max) return clean;
+  const slice = clean.slice(0, max - 1);
+  const lastSpace = slice.lastIndexOf(" ");
+  return (lastSpace >= Math.floor(max * 0.55) ? slice.slice(0, lastSpace) : slice).trimEnd() + "…";
+}
+
+function cleanUserPromptLine(rawContent: string): string {
+  const stripped = rawContent
+    .replace(/```[\s\S]*?```/g, " ")
+    .replace(/\[attached\s+[^\]]*\]/gi, " ")
+    .trim();
+  const firstLine = stripped
+    .split(/\r?\n/)
+    .map((l) => l.replace(/^\s*(?:#{1,6}\s+|[-*•]\s+|\d+[.)]\s+)/, "").trim())
+    .find((l) => l.length > 0) || "";
+  if (!firstLine) return "";
+
+  const quoted = /["«“]([^"»”]{5,48})["»”]/.exec(firstLine);
+  if (quoted && quoted[1].trim().length >= 5) {
+    return clipTitle(quoted[1].trim(), 44);
+  }
+
+  let candidate = firstLine.replace(/[`*_~]+/g, "").replace(/\s+/g, " ").trim();
+  const afterLead = candidate.replace(LEADIN_STRIP_RE, "").trim();
+  if (afterLead.length >= 10) candidate = afterLead;
+  candidate = candidate.replace(/[:؛]+$/, "").trim();
+  return clipTitle(candidate, 44);
+}
+
+/** Derive a concise human-readable title from a session's saved messages
+ *  (zero extra LLM calls, zero latency, works for both Arabic & English). */
+export function deriveSessionTitle(raw: unknown[]): string | undefined {
+  if (!Array.isArray(raw) || !raw.length) return undefined;
+  const userTexts: string[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== "object") continue;
+    const row = item as { role?: unknown; content?: unknown };
+    if (row.role !== "user" || typeof row.content !== "string") continue;
+    const c = row.content.trim();
+    if (!c) continue;
+    if (/^(?:\[system\b|<mresult\b|\[batching law\]|\[round recovery\]|\[goal\b)/i.test(c)) continue;
+    userTexts.push(c);
+  }
+  if (!userTexts.length) return undefined;
+  const chosen = userTexts.find((t) => !TRIVIAL_GREETING_RE.test(t)) ?? userTexts[0];
+  const title = cleanUserPromptLine(chosen);
+  return title || undefined;
+}
+
 export class SessionStore {
   constructor(
     private cwd: string,
@@ -98,9 +155,10 @@ export class SessionStore {
       for (const f of files) {
         try {
           const raw = JSON.parse(await fsp.readFile(this.file(f), "utf8")) as unknown[];
+          const effectiveTitle = titles[f] || (Array.isArray(raw) ? deriveSessionTitle(raw) : undefined);
           out.push({
             name: f,
-            ...(titles[f] ? { title: titles[f] } : {}),
+            ...(effectiveTitle ? { title: effectiveTitle } : {}),
             created: f.replace("session-", "").replace("auto-", "").replace(".json", ""),
             messages: Array.isArray(raw) ? raw.length : 0,
           });

@@ -1667,13 +1667,19 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
         return json(res, 409, { ok: false, error: "agent busy — this session is being auto-saved by the running turn" });
       const ok = await sessionStore.delete(name);
       if (!ok) return json(res, 404, { ok: false, error: "session not found" });
+      const trashHit = (await sessionStore.trashList()).find((t) => t.original === name);
       // sidecars ride the session file — a trashed session must not leave its
       // task/goal state behind to hijack a future session of the same name
       for (const ext of [".task", ".goal"]) {
         try { await fsp.rm(path.join(sessionsDir(), `${name}${ext}`), { force: true }); } catch { /* best effort */ }
       }
       if (currentSessionFile === name) currentSessionFile = null; // next turn starts a new conversation file
-      return json(res, 200, { ok: true, trashed: name, sessions: await listSessions() });
+      return json(res, 200, {
+        ok: true,
+        trashed: name,
+        ...(trashHit ? { trashFile: trashHit.file } : {}),
+        sessions: await listSessions(),
+      });
     }
     if (p === "/api/sessions/trash" && req.method === "GET") {
       return json(res, 200, { trash: await sessionStore.trashList() });

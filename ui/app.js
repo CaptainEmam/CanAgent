@@ -5645,10 +5645,42 @@ async function loadSession(name) {
 
 async function deleteSession(name) {
   if (!(await confirmDialog("confirmDelete"))) return;
-  await baseFetch(`/api/sessions/${encodeURIComponent(name)}`, { method: "DELETE" });
+  const r = await baseFetch(`/api/sessions/${encodeURIComponent(name)}`, { method: "DELETE" });
+  let j = null;
+  try { j = await r.json(); } catch { /* ignore */ }
+  if (!r.ok || (j && j.ok === false)) {
+    toast(j?.error || I18N[S.lang].sendFailed, "error");
+    return;
+  }
   if (S.activeSession === name) S.activeSession = null;
   refreshSessions();
-  toast(I18N[S.lang].sessionDeleted, "success");
+  const trashFile = j?.trashFile;
+  toast(
+    I18N[S.lang].sessionDeleted,
+    "success",
+    trashFile ? 6000 : 4500,
+    trashFile ? {
+      actionLabel: S.lang === "ar" ? "تراجع" : "Undo",
+      onAction: async () => {
+        try {
+          const rr = await baseFetch("/api/sessions/trash/restore", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ file: trashFile }),
+          });
+          const rj = await rr.json().catch(() => ({}));
+          if (rr.ok && rj.ok) {
+            await refreshSessions();
+            toast(S.lang === "ar" ? "تم استرجاع الجلسة" : "Session restored", "info", 3200);
+          } else {
+            toast(rj.error || (S.lang === "ar" ? "تعذر استرجاع الجلسة" : "Restore failed"), "error");
+          }
+        } catch {
+          toast(S.lang === "ar" ? "تعذر استرجاع الجلسة" : "Restore failed", "error");
+        }
+      },
+    } : null,
+  );
 }
 
 /* ─── settings ─────────────────────────────────────────────── */
@@ -6758,16 +6790,44 @@ function rpPause() {
   $("rp-scrub").oninput = (e) => { rpPause(); rpShow(Number(e.target.value)); };
 })();
 
-/* ─── UX 1.0 — toasts + styled confirm ──────────────────────────────── */
-function toast(msg, kind = "info", ms = 4500) {
+/* ─── UX 2.0 — modern top-center toasts + styled confirm ────────────── */
+const TOAST_ICONS = {
+  success: '<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 8.5 6.5 11.5 12.5 5"/></svg>',
+  error: '<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4.5 4.5l7 7M11.5 4.5l-7 7"/></svg>',
+  warn: '<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2.5 14 13H2L8 2.5z"/><path d="M8 6.5v3M8 11.2h.01"/></svg>',
+  info: '<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="8" cy="8" r="5.5"/><path d="M8 7.5v3.2M8 5.3h.01"/></svg>',
+  close: '<svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4.5 4.5l7 7M11.5 4.5l-7 7"/></svg>',
+};
+
+function toast(msg, kind = "info", ms = 4500, opts = null) {
   let root = document.getElementById("toast-root");
   if (!root) { root = document.createElement("div"); root.id = "toast-root"; document.body.appendChild(root); }
   const t = document.createElement("div");
-  t.className = "toast " + kind;
-  t.innerHTML = `<span>${esc(msg)}</span><button class="t-close">✕</button>`;
-  t.querySelector(".t-close").onclick = () => t.remove();
+  const safeKind = TOAST_ICONS[kind] ? kind : "info";
+  t.className = "toast " + safeKind;
+  if (ms > 0) t.style.setProperty("--toast-ms", `${ms}ms`);
+  t.innerHTML =
+    `<span class="t-ico">${TOAST_ICONS[safeKind]}</span>` +
+    `<span class="t-msg">${esc(msg)}</span>` +
+    (opts?.actionLabel ? `<button type="button" class="t-action">${esc(opts.actionLabel)}</button>` : "") +
+    `<button type="button" class="t-close" aria-label="Close">${TOAST_ICONS.close}</button>` +
+    (ms > 0 ? `<div class="t-bar"></div>` : "");
+  let timer = null;
+  const dismiss = () => {
+    if (timer) { clearTimeout(timer); timer = null; }
+    if (t.classList.contains("toast-out")) return;
+    t.classList.add("toast-out");
+    setTimeout(() => t.remove(), 170);
+  };
+  t.querySelector(".t-close").onclick = dismiss;
+  if (opts?.actionLabel && typeof opts.onAction === "function") {
+    t.querySelector(".t-action").onclick = () => {
+      dismiss();
+      void opts.onAction();
+    };
+  }
   root.appendChild(t);
-  if (ms) setTimeout(() => t.remove(), ms);
+  if (ms > 0) timer = setTimeout(dismiss, ms);
   return t;
 }
 function confirmDialog(msgKey) {
