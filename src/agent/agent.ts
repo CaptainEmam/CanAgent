@@ -2358,11 +2358,14 @@ export class Agent {
       }
 
       const pushedText = collapseRepeatedBlocks(textClean);
-      // HISTORY HYGIENE (Deep RCA 22/11 webpage-canagent): when maxTokens cuts
-      // off an unclosed <mtool> block (e.g. an 18 KB half-written HTML/CSS call),
-      // storing the giant broken corpse in this.history bloats every future
-      // prompt by ~6k tokens and teaches the model to imitate the broken shape.
-      // Store ONLY the short narration prefix + a compact 1-line stub instead.
+      // HISTORY HYGIENE (Deep RCA 22/11 webpage-canagent + glm test):
+      // When maxTokens cuts off an unclosed trailing <mtool> block:
+      //  1) NEVER inject a synthetic `[truncated <mtool> ...]` stub inside
+      //     role:"assistant" — models (observed live on GLM-4.7-Flash) few-shot
+      //     imitate any synthetic assistant stub as their tool-call syntax!
+      //  2) Strip ONLY the trailing unclosed `<mtool>...` tail after the last
+      //     `</mtool>`, preserving any valid CLOSED blocks in a mixed round.
+      //  3) Keep all truncation diagnostics strictly in role:"user" (<mresult>).
       const hasTruncatedCall = calls.some((c) => c.args.__truncated === true);
       const cutMidMtool =
         choice?.finishReason === "length" &&
@@ -2372,11 +2375,12 @@ export class Agent {
         nativeMeta.length === 0;
       let historyContent: string;
       if (hasTruncatedCall || (cutMidMtool && calls.length === 0)) {
-        const beforeTag = pushedText.split(/<mtool\b/i)[0].trim().slice(0, 240);
-        const firstTrunc = calls.find((c) => c.args.__truncated === true);
-        const targetHint = firstTrunc && typeof firstTrunc.args.path === "string" ? ` to ${firstTrunc.args.path}` : "";
-        const stub = `[truncated <mtool> call${targetHint} — cut off by max_tokens at ${text.length} chars]`;
-        historyContent = beforeTag ? `${beforeTag}\n${stub}` : stub;
+        const lastClose = pushedText.lastIndexOf("</mtool>");
+        const searchFrom = lastClose >= 0 ? lastClose + 8 : 0;
+        const danglingOpen = pushedText.slice(searchFrom).search(/<mtool\b/i);
+        historyContent = danglingOpen >= 0
+          ? pushedText.slice(0, searchFrom + danglingOpen).trim()
+          : pushedText.trim();
       } else {
         // Recovered calls get REAL <mtool> blocks synthesized into the stored
         // turn — on replay the model must see its own executed calls.
@@ -2385,7 +2389,13 @@ export class Agent {
             recoveredNoBlock.map((c) => `\n<mtool>\n${JSON.stringify({ name: c.name, args: c.args })}\n</mtool>`).join("")
           : pushedText.trim();
       }
-      if (!this.harmonyFamily || historyContent || nativeMeta.length || collect.length || recoveredNoBlock.length) {
+      const skipEmptyTruncatedAssistant =
+        (hasTruncatedCall || (cutMidMtool && calls.length === 0)) &&
+        !historyContent &&
+        nativeMeta.length === 0 &&
+        collect.length === 0 &&
+        recoveredNoBlock.length === 0;
+      if (!skipEmptyTruncatedAssistant && (!this.harmonyFamily || historyContent || nativeMeta.length || collect.length || recoveredNoBlock.length)) {
         this.history.push({
           role: "assistant",
           content: this.gemmaFamily && this.nativeTools && nativeMeta.length ? "" : historyContent,
@@ -2395,12 +2405,29 @@ export class Agent {
           ...(roundThinking && roundThinking.trim() ? { thinking: roundThinking.slice(0, 4000) } : {}),
         });
       }
-      for (const r of collect) this.pushToolResult(r.name, r.output, r.test, r.native);
+      // Collapse excessive text-protocol batching-law notices (>=3 held calls)
+      // into ONE crystal-clear summary so a 14-file dump never floods history
+      // with 12 repetitive <mresult> blocks (native tool_call_id replies stay
+      // 1:1 untouched so OpenAI/Harmony/Anthropic templates never see orphans).
+      const textHeldPaths: string[] = [];
+      const nonHeldCollect: typeof collect = [];
+      const rawTextHeld: typeof collect = [];
+      for (const r of collect) {
+        if (!r.native && r.output.startsWith("[batching law]")) {
+          rawTextHeld.push(r);
+          const pm = /Held call:\s*(?:write|edit)\s+(".*")/.exec(r.output);
+          textHeldPaths.push(pm ? pm[1] : r.name);
+        } else {
+          nonHeldCollect.push(r);
+        }
+      }
+      for (const r of nonHeldCollect) this.pushToolResult(r.name, r.output, r.test, r.native);
       let executedFinal = 0;
       let executedRealTools = collect.length;
       const nativeNorm = nativeMeta.flatMap((tc) => this.normalizeNativeCall(tc));
       const nativeCalls: ParsedToolCall[] = nativeNorm.map((n) => n.call);
       const merged = [...calls, ...nativeCalls];
+      const finalTextHeldCalls: ParsedToolCall[] = [];
       for (let ci = 0; ci < merged.length; ci++) {
         const call = merged[ci];
         const native = ci >= calls.length ? nativeNorm[ci - calls.length]?.native : undefined;
@@ -2420,13 +2447,31 @@ export class Agent {
           continue;
         }
         if (verdict === "held") {
-          this.pushToolResult(call.name, batchHeldNote(call), false, native);
+          if (native?.id) {
+            this.pushToolResult(call.name, batchHeldNote(call), false, native);
+          } else {
+            finalTextHeldCalls.push(call);
+            textHeldPaths.push(JSON.stringify(call.args?.path ?? ""));
+          }
           continue;
         }
         turnToolCalls++;
         executedFinal++;
         if (call.args.__truncated !== true) executedRealTools++;
         await this.execToolCall(call, undefined, roundOutputs, native, signal);
+      }
+      const totalTextHeld = rawTextHeld.length + finalTextHeldCalls.length;
+      if (totalTextHeld >= 3) {
+        this.pushToolResult(
+          "write",
+          `[batching law] ${totalTextHeld} write/edit calls were NOT executed this round (at most 2 file writes/edits run per round).\n` +
+            `NONE of these files were created or modified yet: ${textHeldPaths.join(", ")}.\n` +
+            `Work in small verified batches: issue at most 2 write/edit calls per reply, verify, then create the next batch.`,
+          false,
+        );
+      } else {
+        for (const r of rawTextHeld) this.pushToolResult(r.name, r.output, r.test, r.native);
+        for (const c of finalTextHeldCalls) this.pushToolResult(c.name, batchHeldNote(c), false);
       }
       if (executedRealTools > 0) {
         truncatedCallStreak = 0;

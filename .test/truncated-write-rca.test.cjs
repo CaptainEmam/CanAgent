@@ -164,12 +164,84 @@ fs.mkdirSync(WS, { recursive: true });
       assert(finalHtml.includes("<h1>CanAgent</h1>") && finalHtml.includes("<p>Ready</p>"), "Agent recovered from 18KB cutoff and wrote complete file via chunked append");
       assert(!warns.some((w) => /malformed tool call/i.test(w)), "Never falsely blamed 'malformed tool call' for maxTokens cutoff");
       assert(toolErrors.some((e) => /truncated by maxTokens/i.test(e)), "Surfaced honest maxTokens truncation error");
-      // History hygiene check: the 18KB broken corpse must NOT be in history
+      // History hygiene check: the 18KB broken corpse must NOT be in history,
+      // AND NO synthetic `[truncated` stub may ever appear inside role:"assistant"!
       const hist = a.visibleMessages();
-      const maxAssistantLen = Math.max(...hist.filter((m) => m.role === "assistant").map((m) => String(m.content || "").length));
+      const assistantMsgs = hist.filter((m) => m.role === "assistant").map((m) => String(m.content || ""));
+      const maxAssistantLen = Math.max(...assistantMsgs.map((c) => c.length));
       assert(maxAssistantLen < 1200, `History stayed lean (max assistant msg = ${maxAssistantLen} chars, NOT 18,000+)`);
+      assert(!assistantMsgs.some((c) => c.includes("[truncated")), "Zero synthetic '[truncated' stubs inside role:assistant (imitation-proof)");
       const protoMsg = hist.find((m) => m.role === "user" && String(m.content || "").includes("CUT OFF mid-string"));
       assert(Boolean(protoMsg && String(protoMsg.content).includes('"append": true')), "Model received explicit split + append=true guidance");
+    } finally {
+      setWorkspace(origCwd);
+      mockSrv.close();
+    }
+  }
+
+  /* ── 7b. GLM Mixed Round (5 closed writes + 1 trailing truncated write):
+   *  preserves closed blocks, strips ONLY trailing unclosed <mtool>, NEVER injects
+   *  synthetic stub into role:assistant, and collapses 3+ held text notices into ONE. ── */
+  {
+    let reqCount = 0;
+    const mockSrv = http.createServer((req, res) => {
+      let body = "";
+      req.on("data", (c) => (body += c));
+      req.on("end", () => {
+        reqCount++;
+        let reply = "All done.";
+        let finishReason = "stop";
+        if (reqCount === 1) {
+          const mkWrite = (f) => `<mtool>\n{"name":"write","args":{"path":"${f}","content":"x=1\\n"}}\n</mtool>`;
+          reply =
+            `→ Creating files…\n` +
+            mkWrite("a.py") + "\n" +
+            mkWrite("b.py") + "\n" +
+            mkWrite("c.py") + "\n" +
+            mkWrite("d.py") + "\n" +
+            mkWrite("e.py") + "\n" +
+            `<mtool>\n{"name":"write","args":{"path":"f.py","content":"` + "y=2\\n".repeat(400);
+          finishReason = "length";
+        }
+        res.writeHead(200, { "Content-Type": "text/event-stream" });
+        res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: reply }, finish_reason: null }] })}\n\n`);
+        res.write(`data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: finishReason }] })}\n\n`);
+        res.write("data: [DONE]\n\n");
+        res.end();
+      });
+    });
+    const port = await new Promise((r) => mockSrv.listen(0, "127.0.0.1", () => r(mockSrv.address().port)));
+    const ui = {
+      assistantStreamStart: () => ({ write() {}, end() {} }),
+      toolStarted() {}, toolDone() {}, toolError() {}, toolStatus() {},
+      warn() {}, approveTool: async () => true, renderMarkdown() {},
+    };
+    const origCwd = process.cwd();
+    const { setWorkspace } = require("../dist/runtime.js");
+    setWorkspace(WS);
+    try {
+      const a = new Agent({
+        model: "GLM-4.7-Flash-UD-Q4_K_XL",
+        baseURL: `http://127.0.0.1:${port}/v1`,
+        apiKey: "test",
+        maxIterations: 6,
+        requestTimeoutMs: 30_000,
+        maxTokens: 6144,
+        contextCharLimit: 65000,
+        permissions: { bash: "allow", write: "allow", edit: "allow" },
+        autoSession: false,
+        workspace: WS,
+      }, ui);
+      await a.run("Create small project");
+      const hist = a.visibleMessages();
+      const firstAsst = hist.find((m) => m.role === "assistant");
+      const asstText = String(firstAsst?.content || "");
+      assert(asstText.includes('"path":"a.py"') && asstText.includes('"path":"b.py"'), "Mixed round kept valid closed <mtool> blocks intact");
+      assert(!asstText.includes('"path":"f.py"'), "Mixed round stripped trailing unclosed <mtool> tail cleanly");
+      assert(!asstText.includes("[truncated"), "Mixed round NEVER injected synthetic '[truncated' stub into assistant history");
+      const batchMsgs = hist.filter((m) => m.role === "user" && String(m.content || "").includes("[batching law]"));
+      assert(batchMsgs.length === 1, `Collapsed 3+ held text-protocol notices into ONE concise <mresult> (got ${batchMsgs.length})`);
+      assert(String(batchMsgs[0]?.content || "").includes("NONE of these files were created or modified yet"), "Collapsed batch notice explicitly states files were NOT created yet");
     } finally {
       setWorkspace(origCwd);
       mockSrv.close();
