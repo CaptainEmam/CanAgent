@@ -945,9 +945,12 @@
         `<button type="button" class="ct-bento-toggle ${isRun ? "ct-st-running" : "ct-st-idle"}${this.expanded ? " open" : ""}">` +
           `<span class="ct-m-ico">${icon}</span>` +
           `<span class="ct-m-text">${escHtml(headline)}</span>` +
-          `<span class="ct-m-sep">·</span>` +
-          `<span class="ct-elapsed mono tabular" dir="ltr">${formatSec(this.elapsedMs)}</span>` +
-          SVG_ICONS.chev +
+          `<span class="ct-m-meta">` +
+            `<span class="ct-m-cnt mono tabular" dir="ltr">${count}</span>` +
+            `<span class="ct-elapsed mono tabular" dir="ltr">${formatSec(this.elapsedMs)}</span>` +
+            `<span class="ct-m-act">${escHtml(this.expanded ? t("إخفاء", "Hide") : t("عرض", "Show"))}</span>` +
+            SVG_ICONS.chev +
+          `</span>` +
         `</button>`;
       top.querySelector(".ct-bento-toggle").addEventListener("click", () => {
         this.expanded = !this.expanded;
@@ -965,6 +968,7 @@
         const btn = document.createElement("button");
         btn.type = "button";
         btn.className = `ct-bento-card${idx === this.bentoIdx ? " selected" : ""}${c.status === "running" ? " is-running" : ""}`;
+        btn.title = c.title || "";
         const badgeHtml = this._renderBadgeHtml(c, formatSec(c.durationMs || c.totalMs || 0), true);
         btn.innerHTML =
           (c.status === "running" ? `<div class="ct-sweep"></div>` : "") +
