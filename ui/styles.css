@@ -498,12 +498,28 @@ body.no-chrome .tb-win { display: none; }
   flex: none;
 }
 .top-mode-badge.plan { color: var(--warn); border-color: var(--warn-soft); background: var(--warn-soft); }
-.top-right { display: flex; align-items: center; gap: 6px; flex: none; }
-.top-meta-chip {
-  font-size: 11px; color: var(--text-faint); padding: 2px 8px;
-  border-radius: var(--r-sm); border: 1px solid var(--border);
+.top-right { display: flex; align-items: center; gap: 7px; flex: none; }
+.top-style-btn {
+  display: inline-flex; align-items: center; gap: 6px;
+  height: 29px; padding-block: 0; padding-inline: 9px 11px;
+  border-radius: var(--r-pill);
+  border: 1px solid var(--border);
   background: var(--surface-1);
+  color: var(--text-dim);
+  font: inherit; font-size: var(--fs-xs); font-weight: 500;
+  cursor: pointer; white-space: nowrap;
+  transition: background var(--t-fast) var(--ease), border-color var(--t-fast) var(--ease), color var(--t-fast) var(--ease), box-shadow var(--t-fast) var(--ease);
 }
+.top-style-btn:hover {
+  background: var(--surface-2);
+  border-color: var(--border-strong);
+  color: var(--text);
+  box-shadow: var(--shadow-sm);
+}
+.top-style-btn:active { transform: scale(0.98); }
+.top-style-btn .ts-ico { color: var(--accent); display: inline-grid; place-items: center; flex: none; }
+.top-style-btn .ts-sep { color: var(--text-faint); opacity: 0.55; }
+.top-style-btn .ts-mode { color: var(--text); font-weight: 600; }
 .top-quick-btn { width: 28px; height: 28px; border: 1px solid transparent; }
 .top-quick-btn:hover { border-color: var(--border); }
 
@@ -1567,9 +1583,12 @@ html[data-lang="en"] .ct-deck { direction: ltr; }
 #panel-resizer { position: absolute; inset-inline-start: -3px; top: 0; bottom: 0; width: 6px; cursor: col-resize; z-index: 30; }
 body.panel-resizing { cursor: col-resize; user-select: none; }
 .panel-expand {
-  position: fixed; top: 44px; inset-inline-end: 10px; z-index: 30;
-  background: var(--surface-2); border: 1px solid var(--border); border-radius: var(--r-sm);
+  width: 29px; height: 29px; flex: none;
+  background: var(--surface-1); border: 1px solid var(--border); border-radius: var(--r-sm);
+  color: var(--text-dim);
+  transition: background var(--t-fast) var(--ease), border-color var(--t-fast) var(--ease), color var(--t-fast) var(--ease);
 }
+.panel-expand:hover { background: var(--surface-2); border-color: var(--border-strong); color: var(--text); }
 
 /* ─── 14. Settings 2.0 (Architectural Preferences — Zero Wasteland!) ────── */
 .overlay {

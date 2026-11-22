@@ -786,15 +786,15 @@ function bindUI() {
   void syncUndoState(); // initial disabled-when-nothing-to-undo pass
   if ($("btn-lang")) $("btn-lang").onclick = () => { const nl = S.lang === "ar" ? "en" : "ar"; applyLang(nl); store.set("ca-lang", nl); void quickSave({ lang: nl }); };
   if ($("btn-theme")) $("btn-theme").onclick = () => { const nt = S.theme === "dark" ? "light" : "dark"; applyTheme(nt); store.set("ca-theme", nt); void quickSave({ theme: nt }); };
-  if ($("btn-theme-quick")) {
-    $("btn-theme-quick").onclick = () => {
-      const order = ["dark", "light", "system"];
-      const nt = order[(order.indexOf(S.theme) + 1) % order.length];
-      applyTheme(nt);
-      store.set("ca-theme", nt);
-      void quickSave({ theme: nt });
-    };
-  }
+  const cycleThemeMode = () => {
+    const order = ["dark", "light", "system"];
+    const nt = order[(order.indexOf(S.theme) + 1) % order.length];
+    applyTheme(nt);
+    store.set("ca-theme", nt);
+    void quickSave({ theme: nt });
+  };
+  if ($("top-style-pill")) $("top-style-pill").onclick = cycleThemeMode;
+  if ($("btn-theme-quick")) $("btn-theme-quick").onclick = cycleThemeMode;
   const sessSearch = $("session-search");
   if (sessSearch) {
     sessSearch.addEventListener("input", () => {
@@ -1019,13 +1019,30 @@ function bindSystemThemeWatcher() {
   if (typeof mq.addEventListener === "function") mq.addEventListener("change", onChange);
   else if (typeof mq.addListener === "function") mq.addListener(onChange);
 }
+function topModeIcon(modeKey) {
+  if (modeKey === "light") {
+    return '<svg viewBox="0 0 16 16" width="13.5" height="13.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><circle cx="8" cy="8" r="3"/><path d="M8 1.6v1.5M8 12.9v1.5M1.6 8h1.5M12.9 8h1.5M3.5 3.5l1 1M11.5 11.5l1 1M12.5 3.5l-1 1M4.5 11.5l-1 1"/></svg>';
+  }
+  if (modeKey === "dark") {
+    return '<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12.8 10.2A5.3 5.3 0 0 1 5.8 3.2a5.4 5.4 0 1 0 7 7z"/></svg>';
+  }
+  return '<svg viewBox="0 0 16 16" width="13.5" height="13.5" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="8" cy="8" r="5.5"/><path d="M8 2.5v11A5.5 5.5 0 0 1 8 2.5z" fill="currentColor"/></svg>';
+}
+
 function syncTopMeta() {
   const pill = $("top-style-pill");
   if (pill) {
     const tName = { monolith: "Monolith", editorial: "Editorial", mission: "Mission" }[S.themeStyle] || "Monolith";
     const tlName = { rail: "Rail", stack: "Stack", bento: "Bento", story: "Story" }[S.timelineStyle] || "Rail";
-    const modeTag = S.theme === "system" ? "Auto" : (S.theme === "light" ? "Light" : "Dark");
-    pill.textContent = `${tName} · ${modeTag} · ${tlName}`;
+    const modeKey = S.theme === "system" ? "system" : (S.theme === "light" ? "light" : "dark");
+    const modeTag = modeKey === "system" ? "Auto" : (modeKey === "light" ? "Light" : "Dark");
+    pill.innerHTML =
+      `<span class="ts-ico">${topModeIcon(modeKey)}</span>` +
+      `<span>${esc(tName)}</span>` +
+      `<span class="ts-sep">·</span>` +
+      `<span class="ts-mode">${esc(modeTag)}</span>` +
+      `<span class="ts-sep">·</span>` +
+      `<span>${esc(tlName)}</span>`;
   }
   const mb = $("top-mode-badge");
   if (mb) {
@@ -6791,26 +6808,26 @@ function rpPause() {
 })();
 
 /* ─── UX 2.0 — modern top-center toasts + styled confirm ────────────── */
-const TOAST_ICONS = {
-  success: '<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 8.5 6.5 11.5 12.5 5"/></svg>',
-  error: '<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4.5 4.5l7 7M11.5 4.5l-7 7"/></svg>',
-  warn: '<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2.5 14 13H2L8 2.5z"/><path d="M8 6.5v3M8 11.2h.01"/></svg>',
-  info: '<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="8" cy="8" r="5.5"/><path d="M8 7.5v3.2M8 5.3h.01"/></svg>',
-  close: '<svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4.5 4.5l7 7M11.5 4.5l-7 7"/></svg>',
-};
+function toastIcon(kind) {
+  if (kind === "success") return '<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 8.5 6.5 11.5 12.5 5"/></svg>';
+  if (kind === "error") return '<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4.5 4.5l7 7M11.5 4.5l-7 7"/></svg>';
+  if (kind === "warn") return '<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2.5 14 13H2L8 2.5z"/><path d="M8 6.5v3M8 11.2h.01"/></svg>';
+  if (kind === "close") return '<svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4.5 4.5l7 7M11.5 4.5l-7 7"/></svg>';
+  return '<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="8" cy="8" r="5.5"/><path d="M8 7.5v3.2M8 5.3h.01"/></svg>';
+}
 
 function toast(msg, kind = "info", ms = 4500, opts = null) {
   let root = document.getElementById("toast-root");
   if (!root) { root = document.createElement("div"); root.id = "toast-root"; document.body.appendChild(root); }
   const t = document.createElement("div");
-  const safeKind = TOAST_ICONS[kind] ? kind : "info";
+  const safeKind = (kind === "success" || kind === "error" || kind === "warn" || kind === "info") ? kind : "info";
   t.className = "toast " + safeKind;
   if (ms > 0) t.style.setProperty("--toast-ms", `${ms}ms`);
   t.innerHTML =
-    `<span class="t-ico">${TOAST_ICONS[safeKind]}</span>` +
+    `<span class="t-ico">${toastIcon(safeKind)}</span>` +
     `<span class="t-msg">${esc(msg)}</span>` +
     (opts?.actionLabel ? `<button type="button" class="t-action">${esc(opts.actionLabel)}</button>` : "") +
-    `<button type="button" class="t-close" aria-label="Close">${TOAST_ICONS.close}</button>` +
+    `<button type="button" class="t-close" aria-label="Close">${toastIcon("close")}</button>` +
     (ms > 0 ? `<div class="t-bar"></div>` : "");
   let timer = null;
   const dismiss = () => {
