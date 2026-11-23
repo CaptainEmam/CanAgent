@@ -5793,13 +5793,13 @@ const PROVIDERS = [
   { id: "novita",    label: "Novita AI",              base: "https://api.novita.ai/v3/openai",           key: true },
   { id: "nvidia",    label: "NVIDIA (NIM)",           base: "https://integrate.api.nvidia.com/v1",       key: true },
   { id: "github",    label: "GitHub Models",          base: "https://models.github.ai/inference",        key: true },
-  { id: "ollama",    label: "Ollama (محلي/local)",    base: "http://localhost:11434/v1",                 key: false },
-  { id: "lmstudio",  label: "LM Studio (محلي/local)", base: "http://localhost:1234/v1",                  key: false },
-  { id: "koboldcpp", label: "KoboldCpp (محلي/local)", base: "http://127.0.0.1:5001/v1",                  key: false },
-  { id: "vllm",      label: "vLLM (محلي/local)",      base: "http://localhost:8000/v1",                  key: false },
-  { id: "llamacpp",  label: "llama.cpp (محلي/local)", base: "http://localhost:8080/v1",                  key: false },
-  { id: "jan",       label: "Jan (محلي/local)",       base: "http://localhost:1337/v1",                  key: false },
-  { id: "custom",    label: S.lang === "ar" ? "مخصص (سيرفر آخر)" : "Custom (other server)", base: "",     key: false },
+  { id: "ollama",    label: "Ollama",                 base: "http://localhost:11434/v1",                 key: false },
+  { id: "lmstudio",  label: "LM Studio",              base: "http://localhost:1234/v1",                  key: false },
+  { id: "koboldcpp", label: "KoboldCpp",              base: "http://127.0.0.1:5001/v1",                  key: false },
+  { id: "vllm",      label: "vLLM",                   base: "http://localhost:8000/v1",                  key: false },
+  { id: "llamacpp",  label: "llama.cpp",              base: "http://localhost:8080/v1",                  key: false },
+  { id: "jan",       label: "Jan",                    base: "http://localhost:1337/v1",                  key: false },
+  { id: "custom",    label: "Custom",                 base: "",                                          key: false },
 ];
 
 /** Fill the provider dropdown for the current config. */
