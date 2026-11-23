@@ -239,6 +239,111 @@ const baseCfg = {
     }
   }
 
+  /* ── 8. Reflection Gate Opens When Paired With Read/Bash Diagnostic ── */
+  {
+    const prevCwd = getCwd();
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "canagent-refl-diag-"));
+    setWorkspace(tmp);
+    try {
+      fs.writeFileSync(path.join(tmp, "calc.py"), "x = 1\n", "utf8");
+      const ui = mkUi();
+      const a = new Agent({ ...baseCfg, maxIterations: 10 }, ui);
+      let idx = 0;
+      const editFail = (n) => `<mtool>\n{"name":"edit","args":{"path":"calc.py","oldString":"NOPE_${n}","newString":"y"}}\n</mtool>`;
+      const script = [
+        editFail(1),
+        editFail(2),
+        editFail(3), // arms reflectionPending
+        // Complete REFLECTION + read diagnostic in the SAME round (the exact calculator.py trap!):
+        "REFLECTION:\n1. HYPOTHESIS: my previous edits guessed lines.\n2. ROOT CAUSE: I need to read calc.py.\n3. PLAN: read calc.py then edit x = 1 to x = 2.\n<mtool>\n{\"name\":\"read\",\"args\":{\"path\":\"calc.py\"}}\n</mtool>",
+        // Next round issues the plain edit WITHOUT repeating REFLECTION — must succeed!
+        "<mtool>\n{\"name\":\"edit\",\"args\":{\"path\":\"calc.py\",\"oldString\":\"x = 1\",\"newString\":\"x = 2\"}}\n</mtool>",
+        "Done.",
+      ];
+      a.provider = {
+        chatAuto: async (_m, onDelta) => {
+          const t = script[Math.min(idx++, script.length - 1)];
+          onDelta(t);
+          return { content: t, finishReason: "stop" };
+        },
+      };
+      await a.run("Update calc.py");
+      assert(fs.readFileSync(path.join(tmp, "calc.py"), "utf8") === "x = 2\n", "reflection+read: REFLECTION paired with read opens gate so next edit lands");
+      assert(!ui.toolErrors.some((e) => e.includes("reflection gate")), "reflection+read: next edit was NOT blocked by reflection gate");
+    } finally {
+      setWorkspace(prevCwd);
+    }
+  }
+
+  /* ── 9. compactPin Survives tokCorrection EMA Budget Jitter ── */
+  {
+    const agent = new Agent({ ...baseCfg }, mkUi());
+    agent.serverCtxTokens = 16384;
+    const budget0 = agent.tokenBudget();
+    const big = "line of payload for kv jitter stability test.\n".repeat(120);
+    const history = [
+      { role: "system", content: "SYSTEM PROMPT" },
+      { role: "user", content: "Build scientific calculator." },
+    ];
+    for (let k = 0; k < 22; k++) {
+      history.push({ role: "assistant", content: `step ${k}` });
+      history.push({ role: "user", content: `<mresult tool="read">\n${big}\n</mresult>` });
+    }
+    const out1 = await agent.fitToBudget(history, budget0);
+    const prefixLen = out1.length;
+    // Simulate EMA jitter (±12 tokens each round) while appending new messages
+    let stableAcrossJitter = true;
+    for (const delta of [-7, +5, -11, +9, -3]) {
+      history.push({ role: "assistant", content: `step jitter ${delta}` });
+      history.push({ role: "user", content: `<mresult tool="edit">\nEdited calc.py\n</mresult>` });
+      const outN = await agent.fitToBudget(history, budget0 + delta);
+      if (JSON.stringify(outN.slice(0, prefixLen)) !== JSON.stringify(out1)) stableAcrossJitter = false;
+    }
+    assert(stableAcrossJitter, "kv-cache(EMA jitter): compactPin keeps prefix byte-identical despite ±token budget drift");
+  }
+
+  /* ── 10. bashguard Cache Cleanup (__pycache__ / *.pyc) Without Weakening Project Protection ── */
+  {
+    const { classifyBashCommand } = require("../dist/tools/bashguard.js");
+    const cwd = "C:\\Users\\Dev\\Desktop\\Can_project";
+    assert(classifyBashCommand("if exist __pycache__ rmdir /s /q __pycache__ && echo Cache deleted", cwd).verdict === "allow",
+      "bashguard: allows `if exist __pycache__ rmdir /s /q __pycache__`");
+    assert(classifyBashCommand("del /s /q *.pyc 2>nul && echo .pyc files deleted", cwd).verdict === "allow",
+      "bashguard: allows `del /s /q *.pyc 2>nul`");
+    assert(classifyBashCommand("del /s /q *.py 2>nul", cwd).verdict === "deny",
+      "bashguard: STILL denies `del /s /q *.py 2>nul` (source files protected)");
+    assert(classifyBashCommand("if exist src rmdir /s /q src", cwd).verdict === "deny",
+      "bashguard: STILL denies `if exist src rmdir /s /q src` (project dirs protected)");
+    assert(classifyBashCommand("del /s /q ..\\*.pyc", cwd).verdict !== "allow",
+      "bashguard: STILL blocks `del /s /q ..\\*.pyc` escaping workspace");
+  }
+
+  /* ── 11. unittest Targeted Dotted Selector Does Not Trigger FULL-Suite Warning ── */
+  {
+    const prevCwd = getCwd();
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "canagent-unittest-target-"));
+    setWorkspace(tmp);
+    try {
+      const ui = mkUi();
+      const a = new Agent({ ...baseCfg, maxIterations: 6 }, ui);
+      let idx = 0;
+      const runTargeted = '<mtool>\n{"name":"bash","args":{"command":"python -m unittest tests.test_calculator.TestCalculator.test_calculate_sqrt -v"}}\n</mtool>';
+      const script = [runTargeted, runTargeted, "Done."];
+      a.provider = {
+        chatAuto: async (_m, onDelta) => {
+          const t = script[Math.min(idx++, script.length - 1)];
+          onDelta(t);
+          return { content: t, finishReason: "stop" };
+        },
+      };
+      await a.run("Run targeted unittest");
+      const anyFullSuiteNote = a.visibleMessages().some((m) => String(m.content).includes("NOTE: FULL-suite run"));
+      assert(!anyFullSuiteNote, "unittest-throttle: targeted dotted unittest selector never emits false FULL-suite warning");
+    } finally {
+      setWorkspace(prevCwd);
+    }
+  }
+
   console.log(fail === 0 ? `\nRCA REGRESSION TESTS: ${pass} PASS / 0 FAIL` : `\nRCA REGRESSION TESTS: ${pass} PASS / ${fail} FAIL`);
   process.exit(fail ? 1 : 0);
 })().catch((e) => { console.error("HARNESS ERROR:", e.stack); process.exit(1); });

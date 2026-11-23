@@ -109,7 +109,12 @@ function isSafeCacheDeleteSegment(seg: string, cwd: string): boolean {
   } else {
     const stripped = seg
       .trim()
+      // Unwrap Windows conditional cache-cleanup prefix (`if exist __pycache__ rmdir /s /q __pycache__`)
+      .replace(/^if\s+(?:not\s+)?exist\s+(?:"[^"]+"|'[^']+'|\S+)\s+/i, "")
       .replace(/^(?:rm|rmdir|rd|del|erase|remove-item)\b/i, "")
+      // Strip harmless null-device redirections (`2>nul`, `>nul`, `2>/dev/null`, `2>&1`)
+      .replace(/(?:^|\s)[12]?>>?\s*(?:nul|\/dev\/null)\b/gi, " ")
+      .replace(/(?:^|\s)2>&1(?=\s|$)/g, " ")
       .trim();
     for (const tok of stripped.match(/(?:"[^"]+"|'[^']+'|\S+)/g) ?? []) {
       const clean = tok.replace(/^['"]|['"]$/g, "").trim();
@@ -124,7 +129,10 @@ function isSafeCacheDeleteSegment(seg: string, cwd: string): boolean {
     try { resolved = path.resolve(rootAbs, t); } catch { return false; }
     const rel = path.relative(rootAbs, resolved).replace(/\\/g, "/");
     if (!rel || rel === "." || rel.startsWith("..") || path.isAbsolute(rel)) return false;
-    return rel.split("/").some((part) => CACHE_SEGMENT_RE.test(part));
+    const parts = rel.split("/");
+    const base = parts[parts.length - 1] ?? "";
+    // Allow genuine cache directories OR compiled bytecode cache globs (*.pyc / *.pyo) inside cwd
+    return parts.some((part) => CACHE_SEGMENT_RE.test(part)) || /^\*\.py[co]$/i.test(base);
   });
 }
 /* ── VERB-TEXT NORMALIZATION (final-audit 4 P1) ─────────────────────────

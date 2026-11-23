@@ -2048,6 +2048,9 @@ export class Agent {
       const { collect, failedBlocks, roundCalls, roundOutputs } = scan;
       activeScan = scan;
       this.activeScanRef = scan;
+      // Snapshot whether the reflection gate was already armed BEFORE this round ran,
+      // so a REFLECTION: in a round that newly triggers armReflection() cannot disarm itself.
+      const reflectionWasPendingAtRoundStart = this.reflectionPending;
 
       let choice: Awaited<ReturnType<typeof this.provider.chatAuto>> | undefined;
       try {
@@ -2817,6 +2820,16 @@ export class Agent {
       // feeds its <mresult> back and the model CONTINUES automatically —
       // the user must never have to write "continue" between steps.
       if (toolsExecuted) {
+        // STRUCTURED REFLECTION WITH DIAGNOSTIC TOOL (RCA 2026-11-23):
+        // REFLECTION_REQUIRED explicitly tells the model "Reads and bash
+        // diagnostics stay allowed — ground the analysis in their real output."
+        // Previously only plain-text rounds (roundCalls.length === 0) or inline
+        // write/edit opened the gate, trapping any model that wrote a complete
+        // REFLECTION: alongside a read/bash call in a permanent edit-block loop.
+        if (reflectionWasPendingAtRoundStart && this.reflectionPending && isReflectionDeposit(visible)) {
+          this.reflectionPending = false;
+          this.ui.warn("✓ reflection deposit accepted — write/edit gate open");
+        }
         malformedGuard.noteValid(); // valid protocol → reset the safety cap + same-body tracker
         advisoryGuard.noteProgress(); // real tools executed → reset advisory redirect budget
         echoBreaker.reset(); // real work between replies → a similar reply is NOT an echo
@@ -3050,6 +3063,12 @@ export class Agent {
       // tool call at finish_reason="length" (Deep RCA 22/11: do NOT blame
       // "malformed protocol" when the real cause is maxTokens truncation!).
       if (looksLikeMalformedToolCall(text) || failedBlocks.length > 0) {
+        // Even if the trailing tool block had a JSON typo, a complete REFLECTION:
+        // written above it still satisfies the analysis requirement.
+        if (reflectionWasPendingAtRoundStart && this.reflectionPending && isReflectionDeposit(visible)) {
+          this.reflectionPending = false;
+          this.ui.warn("✓ reflection deposit accepted — write/edit gate open");
+        }
         if (choice?.finishReason === "length" && /<mtool\b/i.test(text) && !/<\/mtool>\s*$/i.test(text.trim())) {
           truncatedCallStreak++;
           const capNote = this.cfg.maxTokens ? ` (maxTokens=${this.cfg.maxTokens})` : "";
@@ -3513,7 +3532,7 @@ export class Agent {
     // from the 2nd run the result carries the targeted-iteration economy.
     const fullSuiteCmd =
       testMode &&
-      !/(tests?[/\\]|::|-k\s|-x\s|--lf|[-\w]+\.(py|spec|test)\b)/i.test(
+      !/(tests?[/\\]|::|-k\s|-x\s|--lf|[-\w]+\.(?:py|spec|test)\b|\btests?\.\w+|\bunittest\s+(?:-\w+\s+)*[a-zA-Z_]\w*\.[a-zA-Z_]\w*)/i.test(
         String(call.args.command ?? ""),
       );
     if (fullSuiteCmd) this.fullSuiteRuns++;
@@ -4114,7 +4133,6 @@ export class Agent {
    *  byte-identical and preserving llama.cpp / vLLM / cloud KV cache hits
    *  (eliminated 50s/round re-prefill thrashing on 23k-token contexts). */
   private compactPin: {
-    budget: number;
     pinAt: number;
     cutAt: number;
     ledgerText: string | null;
@@ -4164,10 +4182,13 @@ export class Agent {
     // FAST-PATH KV-CACHE REUSE: if a previous compaction pinned a prefix that
     // still fits with the newly appended tail messages, reuse it VERBATIM so
     // cutAt never shifts round-to-round and the backend keeps 95-100% KV cache.
+    // NOTE (RCA 2026-11-23): do NOT compare exact `budget === pin.budget` —
+    // tokCorrection EMA drifts `budget` by ±1-15 tokens every round, which used
+    // to throw away compactPin on almost every single turn. The real invariant
+    // is simply `sysLen + prefixTokens + tailTokens <= effBudget` below.
     const curLedgerText = this.compactSummary?.text ?? null;
     if (
       this.compactPin &&
-      this.compactPin.budget === budget &&
       this.compactPin.pinAt === pinAt &&
       this.compactPin.ledgerText === curLedgerText &&
       this.compactPin.cutAt <= rest.length
@@ -4243,7 +4264,7 @@ export class Agent {
       const prefixTokens = estimateMessagesTokens(prefix);
       // Only pin when the compacted result leaves real headroom (< 92% of effBudget)
       if (sysLen + prefixTokens + keptLen <= Math.floor(effBudget * 0.92)) {
-        this.compactPin = { budget, pinAt, cutAt: pinCutAt, ledgerText: curLedgerText, prefix, prefixTokens };
+        this.compactPin = { pinAt, cutAt: pinCutAt, ledgerText: curLedgerText, prefix, prefixTokens };
       }
       return [...system, ...prefix, ...kept];
     };
