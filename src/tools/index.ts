@@ -296,8 +296,6 @@ export function warmUnixToolProbe(): Promise<void> {
 /** Pure, testable core: `avail` answers "is this binary on PATH?". */
 export function lintWindowsCommandWith(avail: (name: string) => boolean, command: string): string | null {
   if (process.platform !== "win32") return null;
-  // strip double-quoted regions first so legitimate quoted text never trips
-  const stripped = command.replace(/"(?:[^"\\]|\\.)*"/g, '""');
   const reject = (why: string) => {
     const toolHint = /Unix binary/.test(why)
       ? "\nUse the NATIVE tools instead: read/grep/list/walk/glob (faster, safer, no shell needed)."
@@ -309,6 +307,20 @@ export function lintWindowsCommandWith(avail: (name: string) => boolean, command
       toolHint
     );
   };
+  // Multiline quoted argument check (Deep RCA 2026-11-23): Windows cmd.exe treats
+  // every newline as a hard command terminator — an open quote crossing `\n`
+  // silently truncates line 1 and drops lines 2..N, returning `(no output) exit code: 0`.
+  if (/[\r\n]/.test(command)) {
+    const lines = command.split(/\r?\n/);
+    for (let li = 0; li < lines.length - 1; li++) {
+      const unescapedDQuotes = (lines[li].replace(/\\"/g, "").match(/"/g) ?? []).length;
+      if (unescapedDQuotes % 2 === 1) {
+        return reject("a multiline quoted argument (newline inside double quotes — cmd.exe silently truncates at line 1 and drops the rest)");
+      }
+    }
+  }
+  // strip double-quoted regions first so legitimate quoted text never trips
+  const stripped = command.replace(/"(?:[^"\\]|\\.)*"/g, '""');
   // (1) unconditional syntax checks — cmd.exe breaks on these no matter what
   const syntax: Array<[RegExp, string]> = [
     [/\$\((?:[^()]*|\([^()]*\))*\)/, "command substitution $(...)"],
@@ -338,6 +350,80 @@ export function lintWindowsCommand(command: string): string | null {
   // cold cache = "not available" = the old safe reject; the session probe
   // (warmUnixToolProbe) fills the cache before the first real command.
   return lintWindowsCommandWith((n) => unixToolCache.get(n) === true, command);
+}
+
+/** Extract Python source from a Windows-hostile multiline `python -c "..."`
+ *  (or `python -c '...'` or `python - << 'EOF'`) command so it executes cleanly
+ *  via `pyrunTool` instead of being silently truncated at line 1 by Windows cmd.exe
+ *  (Deep RCA 2026-11-23: 28/28 multiline `python -c` diagnostics returned silent
+ *  `(no output) exit code: 0`, blinding the model for 14 minutes).
+ *
+ *  Security invariants:
+ *  - Leading `cd [/d] <dir> &&` is unwrapped ONLY when `<dir>` resolves strictly
+ *    inside `cwd` (outside-workspace or %VAR% paths return null → bashguard).
+ *  - Any trailing chained shell command after the closing quote (other than
+ *    harmless `2>&1`) returns null → bashguard scans the full chain.
+ *  - Single-line `python -c "..."` returns null → stays on normal bashTool.
+ *  - Lifted Python code STILL passes through `pyrunTool` → `classifyPythonCode`. */
+export function extractMultilinePythonBody(command: string, cwd: string): string | null {
+  if (!command || !command.includes("\n")) return null;
+  let rest = command.trim();
+  let chdirPrefix = "";
+  const rootAbs = path.resolve(cwd);
+
+  const cdMatch = /^cd(?:\s+\/d)?\s+(?:"([^"]+)"|'([^']+)'|([^\s&|;]+))\s*&&\s*([\s\S]+)$/i.exec(rest);
+  if (cdMatch) {
+    const rawDir = (cdMatch[1] ?? cdMatch[2] ?? cdMatch[3] ?? "").trim();
+    if (!rawDir || /^%[a-z0-9_]+%/i.test(rawDir)) return null;
+    let resolved: string;
+    try { resolved = path.resolve(rootAbs, rawDir); } catch { return null; }
+    const rel = path.relative(rootAbs, resolved);
+    if (rel.startsWith("..") || path.isAbsolute(rel)) return null;
+    if (rel && rel !== ".") {
+      chdirPrefix = `import os as _can_os; _can_os.chdir(${JSON.stringify(resolved)})\n`;
+    }
+    rest = cdMatch[4].trim();
+  }
+
+  // Case 1: POSIX heredoc (`python - << 'EOF'\n...\nEOF`)
+  const nl = rest.indexOf("\n");
+  if (nl >= 0) {
+    const first = rest.slice(0, nl).trim();
+    const hd = /^(?:python3?|py)(?:\.exe)?(?:\s+-[uEOBs])*\s+-\s*<<\s*-?\s*'?([A-Za-z_]\w*)'?[ \t]*$/.exec(first);
+    if (hd) {
+      const bodyLines = rest.slice(nl + 1).split(/\r?\n/);
+      const end = bodyLines.findIndex((l) => l.trim() === hd[1]);
+      if (end >= 0 && bodyLines.slice(end + 1).some((l) => l.trim().length > 0)) return null;
+      const body = (end >= 0 ? bodyLines.slice(0, end) : bodyLines).join("\n").trim();
+      return body ? chdirPrefix + body : null;
+    }
+  }
+
+  // Case 2: Multiline `python [-u] -c "..."` or `python [-u] -c '...'`
+  const pyHead = /^(?:python3?|py)(?:\.exe)?(?:\s+-[uEOBs])*\s+-c\s+(['"])([\s\S]+)$/.exec(rest);
+  if (!pyHead) return null;
+  const quote = pyHead[1];
+  const afterOpen = pyHead[2];
+  let closeIdx = -1;
+  for (let i = 0; i < afterOpen.length; i++) {
+    const ch = afterOpen[i];
+    if (quote === '"' && ch === "\\" && i + 1 < afterOpen.length && afterOpen[i + 1] === '"') {
+      i++;
+      continue;
+    }
+    if (ch === quote) {
+      closeIdx = i;
+      break;
+    }
+  }
+  if (closeIdx < 0) return null;
+  const trailing = afterOpen.slice(closeIdx + 1).trim();
+  if (trailing && !/^2>&1$/.test(trailing)) return null;
+
+  const innerRaw = afterOpen.slice(0, closeIdx);
+  if (!innerRaw.includes("\n")) return null;
+  const code = quote === '"' ? innerRaw.replace(/\\"/g, '"') : innerRaw;
+  return code.trim() ? chdirPrefix + code.trim() : null;
 }
 
 /* ── 2) Traceback Pruner: framework-frame collapse ───────────────────────── */
@@ -1471,6 +1557,16 @@ const bashTool: Tool = {
     const timeout = ctx.bashTimeoutOverrideMs
       ? Math.max(10_000, Math.min(normalized, ctx.bashTimeoutOverrideMs))
       : normalized;
+
+    // Windows multiline `python -c "\n..."` / heredoc auto-lift (Deep RCA 2026-11-23):
+    // cmd.exe silently truncates at the first `\n`, returning `(no output) exit code: 0`.
+    // Lift safely to pyrunTool (which still enforces classifyPythonCode + bash approval).
+    if (process.platform === "win32") {
+      const liftedPy = extractMultilinePythonBody(command, ctx.cwd);
+      if (liftedPy) {
+        return pyrunTool.run({ code: liftedPy }, ctx);
+      }
+    }
 
     // Pre-execution lint: POSIX syntax at cmd.exe is rejected BEFORE running,
     // returning the fix hint in the same round instead of a mangled failure.

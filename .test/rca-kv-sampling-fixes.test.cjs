@@ -432,6 +432,62 @@ const baseCfg = {
     }
   }
 
+  /* ── 13. Windows Multiline `python -c` Auto-Lift to pyrun + Multiline Quote Lint ── */
+  {
+    const { extractMultilinePythonBody, lintWindowsCommand, TOOLS } = require("../dist/tools/index.js");
+    const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "canagent-pylift-"));
+    try {
+      // (13a) Extracts multiline python -c with leading in-cwd `cd "..." &&` and escaped \"
+      const glmCmd =
+        `cd "${cwd}" && python -c "\n` +
+        `import math\n` +
+        `label = \\"LOG10_OK\\"\n` +
+        `print(label, math.log10(10))\n` +
+        `"`;
+      const extracted = extractMultilinePythonBody(glmCmd, cwd);
+      assert(extracted && extracted.includes('label = "LOG10_OK"') && extracted.includes("math.log10(10)"),
+        "pylift: extracts multiline python -c with leading in-cwd cd and unescapes \\\"");
+
+      // (13b) Single-line python -c stays untouched (returns null)
+      assert(extractMultilinePythonBody('python -c "print(123)"', cwd) === null,
+        "pylift: single-line python -c stays on normal bash");
+
+      // (13c) Security: outside-workspace cd or trailing chained command is NOT lifted
+      assert(extractMultilinePythonBody('cd "C:\\Windows" && python -c "\nprint(1)\n"', cwd) === null,
+        "pylift security: outside-workspace cd is NEVER lifted");
+      assert(extractMultilinePythonBody('python -c "\nprint(1)\n" && del /s /q *.py', cwd) === null,
+        "pylift security: trailing chained command is NEVER lifted");
+
+      // (13d) Live execution via bashTool actually prints real stdout (not silent `(no output)`)
+      const bashTool = TOOLS.find((t) => t.spec.name === "bash");
+      const res = await bashTool.run(
+        { command: glmCmd },
+        { cwd, approve: async () => true, status: () => {} },
+      );
+      assert(res.output.includes("LOG10_OK 1.0") && res.output.includes("exit code: 0 (success)"),
+        "pylift live: multiline python -c executes via pyrun and prints real stdout");
+
+      // (13e) Security: malicious multiline python -c STILL blocked by classifyPythonCode
+      let denied = false;
+      try {
+        await bashTool.run(
+          { command: 'python -c "\nimport shutil\nshutil.rmtree(\'src\')\n"' },
+          { cwd, approve: async () => true, status: () => {} },
+        );
+      } catch (e) {
+        denied = /safety|refused|blocked|delete|rmtree/i.test(String(e.message || e));
+      }
+      assert(denied, "pylift security: shutil.rmtree inside multiline python -c is DENIED");
+
+      // (13f) lintWindowsCommand catches non-Python multiline quoted commands (prevents silent cmd.exe truncation)
+      const lintMsg = lintWindowsCommand('node -e "\nconsole.log(1)\n"');
+      assert(lintMsg !== null && lintMsg.includes("multiline quoted argument"),
+        "lint: rejects non-Python multiline quoted command on Windows instead of silent truncation");
+    } finally {
+      try { fs.rmSync(cwd, { recursive: true, force: true }); } catch { /* ignore */ }
+    }
+  }
+
   console.log(fail === 0 ? `\nRCA REGRESSION TESTS: ${pass} PASS / 0 FAIL` : `\nRCA REGRESSION TESTS: ${pass} PASS / ${fail} FAIL`);
   process.exit(fail ? 1 : 0);
 })().catch((e) => { console.error("HARNESS ERROR:", e.stack); process.exit(1); });

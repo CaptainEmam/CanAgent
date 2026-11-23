@@ -1,4 +1,4 @@
-import { TOOLS, pyrunTool, errorHintFor } from "../tools";
+import { TOOLS, pyrunTool, errorHintFor, extractMultilinePythonBody } from "../tools";
 import { PluginHost } from "../plugins";
 import { skillTrust, skillContentHash, skillAutoLoadDecision } from "../plugins/skills";
 import { configPath, saveConfigPartial, endpointPort } from "../config";
@@ -3506,15 +3506,16 @@ export class Agent {
         if (detail.trim()) this.turnGuardEvents.push({ kind, detail });
       }
     }
-    // BASH HEREDOC LIFT (harmony): a well-formed bash call whose command is a
-    // POSIX python heredoc can NEVER run under cmd.exe (and the Windows lint
-    // rejects its single quotes) — lift the body to the internal pyrun tool
-    // instead of burning a rejected round (live 29/10 19:04 + 19:07: two full
-    // rounds lost to lint rejections of exactly this shape).
-    if (this.harmonyFamily && call.name === "bash" && typeof call.args.command === "string") {
-      const heredoc = pythonHeredocBody(call.args.command);
-      if (heredoc) {
-        call = { name: "pyrun", args: { code: heredoc } };
+    // BASH MULTILINE PYTHON / HEREDOC LIFT (universal — all models on Windows):
+    // A POSIX python heredoc or multiline `python -c "\n..."` can NEVER run cleanly
+    // under cmd.exe (cmd.exe silently truncates at `\n`, returning `(no output) exit 0`).
+    // Lift the body to the internal pyrun tool (which still runs classifyPythonCode).
+    if (call.name === "bash" && typeof call.args.command === "string") {
+      const liftedPy =
+        (this.harmonyFamily ? pythonHeredocBody(call.args.command) : null) ??
+        (process.platform === "win32" ? extractMultilinePythonBody(call.args.command, getCwd()) : null);
+      if (liftedPy) {
+        call = { name: "pyrun", args: { code: liftedPy } };
       }
     }
     // HARMONY-ONLY pre-dispatch lifts (live 18:42: the model called
