@@ -1,0 +1,195 @@
+/* Deep RCA 2026-11-23 regression suite — covers all 6 universal agent fixes
+ * + Sampling Mode (server default vs manual override):
+ *   1. KV-cache-preserving hysteresis compaction (byte-identical prefix across rounds)
+ *   2. Sampling mode: "server" omits all samplers; "manual" sends explicit overrides only
+ *   3. Long-paragraph & multi-sentence repetition loop detection (O(N))
+ *   4. Piped failing verification (`pytest ... | findstr FAILED` exit 0) rejected in backend & UI
+ *   5. Explicit user stop (`outcome: "stopped"`) never falsely reports Verified
+ *   6. Inline REFLECTION: + mutating tool call in the same round opens the gate cleanly */
+const fs = require("node:fs");
+const path = require("node:path");
+const os = require("node:os");
+const { Agent } = require("../dist/agent/agent.js");
+const { OpenAIProvider, hasStreamRepetitionLoop } = require("../dist/providers/openai.js");
+const { verificationOutputOk } = require("../dist/agent/evidence.js");
+const { EvidenceTracker } = require("../ui/evidence-card.js");
+const { setWorkspace, getCwd } = require("../dist/runtime.js");
+
+let pass = 0, fail = 0;
+const assert = (c, m) => { if (c) { pass++; console.log("PASS  " + m); } else { fail++; console.log("FAIL  " + m); } };
+
+const mkUi = () => ({
+  assistantStreamStart() { return { onDelta() {}, end() {} }; },
+  toolStarted() {}, toolStatus() {}, toolDone() {},
+  toolError(n, e) { this.toolErrors.push(String(e)); },
+  toolErrors: [], warns: [], warn(m) { this.warns.push(m); },
+  approveTool: async () => true, renderMarkdown() {},
+});
+
+const baseCfg = {
+  model: "GLM-4.7-Flash-UD-Q4_K_XL.gguf",
+  baseURL: "http://127.0.0.1:8080/v1",
+  apiKey: "",
+  maxIterations: 10,
+  requestTimeoutMs: 60_000,
+  maxTokens: 4096,
+  contextCharLimit: 65_000,
+  permissions: { bash: "allow", write: "allow", edit: "allow" },
+};
+
+(async () => {
+  /* ── 1. KV-Cache Hysteresis Compaction ── */
+  {
+    const agent = new Agent({ ...baseCfg }, mkUi());
+    agent.serverCtxTokens = 16384;
+    const budget = agent.tokenBudget();
+    const big = "line of tool output payload for kv cache hysteresis test.\n".repeat(120);
+    const history = [
+      { role: "system", content: "SYSTEM PROMPT" },
+      { role: "user", content: "Build team_tracker_final FastAPI app with async SQLAlchemy." },
+    ];
+    for (let k = 0; k < 22; k++) {
+      history.push({ role: "assistant", content: `round ${k} action` });
+      history.push({ role: "user", content: `<mresult tool="read">\n${big}\n</mresult>` });
+    }
+    const out1 = await agent.fitToBudget(history, budget);
+    // Append 5 new normal rounds — the compacted prefix must remain BYTE-IDENTICAL!
+    const prefixLen = out1.length;
+    let allPrefixesIdentical = true;
+    for (let r = 0; r < 5; r++) {
+      history.push({ role: "assistant", content: `follow-up edit ${r}` });
+      history.push({ role: "user", content: `<mresult tool="edit">\nEdited file.py (${r})\n</mresult>` });
+      const outN = await agent.fitToBudget(history, budget);
+      const same = JSON.stringify(outN.slice(0, prefixLen)) === JSON.stringify(out1);
+      if (!same) allPrefixesIdentical = false;
+    }
+    assert(allPrefixesIdentical, "kv-cache: compacted prefix stays byte-identical across 5 subsequent rounds (zero KV thrash)");
+    assert(agent.compactPin !== null, "kv-cache: hysteresis pin active while tail grows inside headroom");
+  }
+
+  /* ── 2. Sampling Mode (server vs manual vs one-shot) ── */
+  {
+    const pServer = new OpenAIProvider({
+      ...baseCfg,
+      samplingMode: "server",
+      temperature: 0.2,
+      topP: 0.9,
+      minP: 0,
+      repeatPenalty: 1.0,
+    });
+    const bSrv = JSON.parse(pServer.body([{ role: "user", content: "hi" }], false));
+    assert(bSrv.temperature === undefined, "sampling(server): omits temperature so server --temp applies");
+    assert(bSrv.top_p === undefined, "sampling(server): omits top_p so server --top-p applies");
+    assert(bSrv.min_p === undefined, "sampling(server): omits min_p so server --min-p applies");
+    assert(bSrv.rep_pen === undefined, "sampling(server): omits rep_pen so server --repeat-penalty applies");
+
+    // One-shot collapse temperature override still works once, then reverts to omitted
+    pServer.setTemperatureForNextRequest(0.5);
+    const bOnce = JSON.parse(pServer.body([{ role: "user", content: "hi" }], false));
+    const bAfter = JSON.parse(pServer.body([{ role: "user", content: "hi" }], false));
+    assert(bOnce.temperature === 0.5, "sampling(server): one-shot collapse temperature override still fires");
+    assert(bAfter.temperature === undefined, "sampling(server): returns to omitting temperature after one-shot");
+
+    // Manual mode sends explicit fields and omits unset fields (including blank temperature)
+    const pMan = new OpenAIProvider({
+      ...baseCfg,
+      samplingMode: "manual",
+      temperature: 0.7,
+      minP: 0.01,
+    });
+    const bMan = JSON.parse(pMan.body([{ role: "user", content: "hi" }], false));
+    assert(bMan.temperature === 0.7 && bMan.min_p === 0.01, "sampling(manual): sends explicitly configured temperature + min_p");
+    assert(bMan.top_p === undefined && bMan.rep_pen === undefined, "sampling(manual): omits unconfigured fields");
+
+    const pManBlankTemp = new OpenAIProvider({ ...baseCfg, samplingMode: "manual" });
+    const bManBlank = JSON.parse(pManBlankTemp.body([{ role: "user", content: "hi" }], false));
+    assert(bManBlank.temperature === undefined, "sampling(manual): blank temperature is omitted instead of forcing 0.2");
+  }
+
+  /* ── 3. Paragraph & Multi-Sentence Repetition Loop Detection ── */
+  {
+    const para315 =
+      'I need to check if the fixtures are being rolled back properly. The fixtures are creating users with `scope="function"`, ' +
+      'but the fixtures are not being rolled back after each test run. The fixtures are committing the users to the database, ' +
+      'and then the test is trying to create a new user with the same username.';
+    assert(hasStreamRepetitionLoop([para315, para315, para315].join("\n\n")), "loop-detect: catches 3× repeated 315-char paragraph (GLM r34 case)");
+
+    const cycleA = 'Looking at the fixtures, I do not see a fixture that creates a user with username "newuser". So why is the test getting a 400 error?';
+    const cycleB = 'The test is trying to register a user with username "newuser", password "password123", and role "user". The endpoint checks if the user already exists.';
+    assert(hasStreamRepetitionLoop([cycleA, cycleB, cycleA, cycleB, cycleA, cycleB].join("\n\n")), "loop-detect: catches alternating A/B paragraph cycle (GLM r10 case)");
+
+    const normal = [
+      "First, let's check tests/conftest.py line 8 where the async SQLite engine is created against ./test.db on disk.",
+      "Second, because fixtures and endpoints call await db.commit(), calling await session.rollback() afterwards does not remove committed rows.",
+      "Third, switching the test database URL to sqlite+aiosqlite:///:memory: or dropping tables per test will give each test a clean state.",
+    ].join("\n\n");
+    assert(!hasStreamRepetitionLoop(normal), "loop-detect: normal multi-paragraph reasoning passes cleanly");
+  }
+
+  /* ── 4. Piped Failing Verification (`pytest ... | findstr FAILED` exit 0) ── */
+  {
+    const pipedFailOut =
+      "stdout:\ntests/test_auth.py::TestAuth::test_register_new_user Response status: 400\n" +
+      "Response body: {'detail': 'Username already exists'}\nFAILED\n" +
+      "FAILED tests/test_auth.py::TestAuth::test_register_new_user - assert 400 == 201\nexit code: 0 (success)";
+    assert(!verificationOutputOk(pipedFailOut), "backend verificationOutputOk: rejects piped pytest containing FAILED despite exit code 0");
+    assert(verificationOutputOk("stdout:\n12 passed in 0.42s\nexit code: 0 (success)"), "backend verificationOutputOk: accepts clean passing pytest");
+
+    const t = new EvidenceTracker();
+    t.feed({ type: "tool-start", id: "e1", name: "edit", args: { path: "tests/conftest.py" } });
+    t.feed({ type: "tool-done", id: "e1", seq: 2, meta: { addedLines: 2, removedLines: 2 } });
+    t.feed({ type: "tool-start", id: "b1", name: "bash", args: { command: 'python -m pytest tests/test_auth.py -xvs 2>&1 | findstr /C:"FAILED"' } });
+    t.feed({ type: "tool-done", id: "b1", seq: 4, meta: { outputPreview: pipedFailOut } });
+    t.feed({ type: "done", outcome: "stream-error" });
+    const snap = t.snapshot();
+    assert(snap.kind !== "verified" && snap.greenLive === false, "UI EvidenceTracker: piped FAILED pytest NEVER shows green Verified (even on stream-error)");
+  }
+
+  /* ── 5. Explicit User Stop Outcome ── */
+  {
+    const t = new EvidenceTracker();
+    t.feed({ type: "tool-start", id: "e1", name: "edit", args: { path: "app.py" } });
+    t.feed({ type: "tool-done", id: "e1", seq: 2, meta: { addedLines: 1, removedLines: 1 } });
+    t.feed({ type: "done", outcome: "stopped" });
+    const snap = t.snapshot();
+    assert(snap.status === "Stopped by user" && snap.kind !== "verified", "UI EvidenceTracker: explicit user stop shows honest 'Stopped by user'");
+  }
+
+  /* ── 6. Inline REFLECTION: + Edit in Same Round ── */
+  {
+    const prevCwd = getCwd();
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "canagent-inline-refl-"));
+    setWorkspace(tmp);
+    try {
+      fs.writeFileSync(path.join(tmp, "sample.py"), "x = 1\n", "utf8");
+      const ui = mkUi();
+      const a = new Agent({ ...baseCfg, maxIterations: 8 }, ui);
+      let idx = 0;
+      const editFail = (n) => `<mtool>\n{"name":"edit","args":{"path":"sample.py","oldString":"MISSING_${n}","newString":"y"}}\n</mtool>`;
+      const script = [
+        editFail(1),
+        editFail(2),
+        editFail(3), // arms reflectionPending
+        // Inline REFLECTION + edit in the SAME round:
+        "REFLECTION:\n1. HYPOTHESIS: I guessed oldString without reading sample.py.\n2. ROOT CAUSE: sample.py actually contains x = 1, not MISSING.\n3. PLAN: replace x = 1 with x = 2.\n<mtool>\n{\"name\":\"edit\",\"args\":{\"path\":\"sample.py\",\"oldString\":\"x = 1\",\"newString\":\"x = 2\"}}\n</mtool>",
+        "Done updating sample.py.",
+      ];
+      a.provider = {
+        chatAuto: async (_m, onDelta) => {
+          const t = script[Math.min(idx++, script.length - 1)];
+          onDelta(t);
+          return { content: t, finishReason: "stop" };
+        },
+      };
+      await a.run("Update sample.py x from 1 to 2");
+      assert(fs.readFileSync(path.join(tmp, "sample.py"), "utf8") === "x = 2\n", "inline-reflection: REFLECTION + edit in SAME round opens gate and lands on disk");
+      assert(ui.warns.some((w) => w.includes("reflection deposit accepted (inline)")), "inline-reflection: logged inline acceptance");
+      assert(!ui.toolErrors.some((e) => e.includes("reflection gate")), "inline-reflection: did NOT falsely block the compliant edit");
+    } finally {
+      setWorkspace(prevCwd);
+    }
+  }
+
+  console.log(fail === 0 ? `\nRCA REGRESSION TESTS: ${pass} PASS / 0 FAIL` : `\nRCA REGRESSION TESTS: ${pass} PASS / ${fail} FAIL`);
+  process.exit(fail ? 1 : 0);
+})().catch((e) => { console.error("HARNESS ERROR:", e.stack); process.exit(1); });

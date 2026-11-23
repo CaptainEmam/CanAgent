@@ -9,7 +9,7 @@
  * pendingVerification} and syncs the fields back — every other use site in
  * run() is untouched. New verification-economics rules go HERE. */
 import type { ParsedToolCall } from "./toolparse";
-import { exitOk } from "./evidence"; // Phase 2: the ONE success stamp
+import { exitOk, verificationOutputOk } from "./evidence"; // Phase 2: the ONE success stamp
 
 export interface VerificationState {
   lastRoundHadError: boolean;
@@ -106,11 +106,7 @@ export function reconcileVerificationSuccess(
       !isImportOnly &&
       !isSyntaxCheck &&
       roundCalls.some((c) => c.name === "bash") &&
-      roundOutputs.some(
-        (o) =>
-          exitOk(o) &&
-          !/(===+ FAILURES ===+|\bFAILED\s*\(|\bFAILED\b|\bAssertionError\b)/.test(o),
-      );
+      roundOutputs.some(verificationOutputOk);
     if (success && state.pendingVerification) {
       return {
         success,

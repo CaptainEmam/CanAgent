@@ -213,6 +213,12 @@ const I18N = {
     fBaseURL: "عنوان الـ API (مع /v1)", fApiKey: "مفتاح API (للسحابة فقط)", fModel: "اسم الموديل",
     fContext: "حجم السياق (أحرف)", fMaxTokens: "أقصى توليد (0 = بلا حد)",
     fIterations: "أقصى خطوات الأدوات", fTimeout: "مهلة الطلب (ثانية)",
+    fSampling: "معاملات التوليد (Sampling)",
+    fSamplingDesc: "استخدم إعدادات السيرفر الافتراضية أو عدّلها يدويًا لكل طلب",
+    samplingServer: "افتراضي السيرفر",
+    samplingManual: "تعديل يدوي",
+    samplingServerHint: "لا يرسل CanAgent أي قيم sampling — فيُطبّق السيرفر إعدادات تشغيل النموذج كما هي (مثل --temp و --min-p و --top-p).",
+    fTemp: "Temperature", fTopP: "Top P", fMinP: "Min P", fRepPen: "Repeat penalty",
     permBash: "أوامر الشل (bash)", permWrite: "إنشاء ملفات (write)", permEdit: "تعديل ملفات (edit)",
     pAllow: "تلقائي", pAsk: "أسألني", pDeny: "ممنوع",
     chooseFolder2: "📂 اختر مجلدًا",
@@ -376,6 +382,12 @@ const I18N = {
     fBaseURL: "API endpoint (with /v1)", fApiKey: "API key (cloud only)", fModel: "Model name",
     fContext: "Context size (chars)", fMaxTokens: "Max generation (0 = unlimited)",
     fIterations: "Max tool iterations", fTimeout: "Request timeout (seconds)",
+    fSampling: "Sampling overrides",
+    fSamplingDesc: "Let the model server apply its own CLI/UI flags, or override them manually per request",
+    samplingServer: "Server default",
+    samplingManual: "Manual",
+    samplingServerHint: "CanAgent omits all sampling fields so your server's own flags (e.g. llama-server --temp, --min-p, --top-p, --repeat-penalty) take effect unchanged.",
+    fTemp: "Temperature", fTopP: "Top P", fMinP: "Min P", fRepPen: "Repeat penalty",
     permBash: "Shell commands (bash)", permWrite: "Create files (write)", permEdit: "Edit files (edit)",
     pAllow: "Auto", pAsk: "Ask me", pDeny: "Deny",
     chooseFolder2: "📂 Choose folder",
@@ -829,8 +841,12 @@ function bindUI() {
   // UNIFIED ACTION BUTTON: send (idle) ⇄ stop (running) — one button, no pill
   $("btn-send").onclick = async () => {
     if (S.busy) {
-      await baseFetch("/api/stop", { method: "POST" });
-      chatAbort?.abort();
+      userStoppedTurn = true;
+      await baseFetch("/api/stop", { method: "POST" }).catch(() => {});
+      // Let the server SSE stream deliver its honest `done` event (stopped:true)
+      // before forcing a client-side abort; avoids fake "stream broke" cards.
+      const abortRef = chatAbort;
+      setTimeout(() => { if (chatAbort === abortRef) abortRef?.abort(); }, 1800);
       setTimeout(() => void refreshTree({ force: true }), 450);
       return;
     }
@@ -1441,10 +1457,12 @@ function bindDragDrop() {
 }
 
 let chatAbort = null; // aborts the live /api/chat stream on stop / new chat
+let userStoppedTurn = false; // distinguishes an explicit Stop click from an unexpected stream drop
 
 async function runChat(message, attachments) {
   assistantBuf = null;
   assistantPending = "";
+  userStoppedTurn = false;
   chatAbort = new AbortController();
   const ctrl = chatAbort;
   try {
@@ -1506,20 +1524,29 @@ async function runChat(message, attachments) {
     // TIMER LEAK FIX: a stream that broke mid-thinking never hit stopThinking —
     // freeze the live 🧠 card honestly instead of leaving the timer running.
     if (thinkTimer) stopThinking();
-    // EVIDENCE CARD RESILIENCE (deep dive 2026-11-15): the card rendered only
-    // on the done event — a stream that broke mid-run (network drop, malformed
-    // done payload, stop) silently discarded the whole turn's evidence. If
-    // done never arrived, synthesize the card so a dead turn still shows
-    // WHAT it did instead of vanishing.
+    // Seal any still-spinning timeline phase card if the stream ended/aborted before `done`
+    if (window.CanTimeline && window.CanTimeline.getActive && window.CanTimeline.getActive()) {
+      try { window.CanTimeline.sealActive(); } catch { /* best-effort */ }
+    }
+    // EVIDENCE CARD RESILIENCE (deep dive 2026-11-15 + stop fix 2026-11-23):
+    // if `done` never arrived, distinguish an explicit Stop click ("stopped")
+    // from an unexpected SSE drop ("stream-error").
     if (evidenceTracker) {
-      addActivity("warn", "⚠ stream interrupted — turn ended without a final report");
-      evidenceTracker.finalTextNote(lastAssistantText || "");
-      evidenceTracker.feed({ type: "done", outcome: "stream-error" });
+      if (userStoppedTurn) {
+        addDim("⏹ stopped");
+        evidenceTracker.finalTextNote(lastAssistantText || "");
+        evidenceTracker.feed({ type: "done", outcome: "stopped" });
+      } else {
+        addActivity("warn", "⚠ stream interrupted — turn ended without a final report");
+        evidenceTracker.finalTextNote(lastAssistantText || "");
+        evidenceTracker.feed({ type: "done", outcome: "stream-error" });
+      }
       try { appendEvidenceCard(evidenceTracker.snapshot()); } catch { /* card is best-effort */ }
       evidenceTracker = null;
       document.querySelectorAll(".pending-card").forEach((el) => el.remove());
       prunePendingDock();
     }
+    userStoppedTurn = false;
   }
 }
 
@@ -4331,7 +4358,7 @@ function handleEvent(ev) {
       // The final model text arms the badge ONLY (never evidence).
       if (evidenceTracker) {
         evidenceTracker.finalTextNote(lastAssistantText || "");
-        evidenceTracker.feed({ type: "done", outcome: ev.outcome });
+        evidenceTracker.feed({ type: "done", outcome: ev.stopped ? "stopped" : ev.outcome });
         try { appendEvidenceCard(evidenceTracker.snapshot()); } catch { /* card is best-effort */ }
         evidenceTracker = null;
       }
@@ -5855,6 +5882,25 @@ function openSettings() {
   $("cfg-maxTokens").value = c.maxTokens ?? 0;
   $("cfg-iterations").value = c.maxIterations;
   $("cfg-timeout").value = Math.round(c.requestTimeoutMs / 1000);
+  // SAMPLING MODE (server default vs manual override)
+  const sMode = c.samplingMode === "server" ? "server" : "manual";
+  const syncSamplingUI = (mode) => {
+    document.querySelectorAll("#cfg-sampling-mode button").forEach((b) => {
+      b.className = b.getAttribute("data-v") === mode ? "active" : "";
+    });
+    const srvHint = $("cfg-sampling-server-hint");
+    const manGrid = $("cfg-sampling-manual-fields");
+    if (srvHint) srvHint.classList.toggle("hidden", mode !== "server");
+    if (manGrid) manGrid.classList.toggle("hidden", mode !== "manual");
+  };
+  syncSamplingUI(sMode);
+  document.querySelectorAll("#cfg-sampling-mode button").forEach((b) => {
+    b.onclick = () => syncSamplingUI(b.getAttribute("data-v") === "server" ? "server" : "manual");
+  });
+  if ($("cfg-temperature")) $("cfg-temperature").value = typeof c.temperature === "number" ? String(c.temperature) : "";
+  if ($("cfg-topP")) $("cfg-topP").value = typeof c.topP === "number" ? String(c.topP) : "";
+  if ($("cfg-minP")) $("cfg-minP").value = typeof c.minP === "number" ? String(c.minP) : "";
+  if ($("cfg-repeatPenalty")) $("cfg-repeatPenalty").value = typeof c.repeatPenalty === "number" ? String(c.repeatPenalty) : "";
   document.querySelectorAll(".perm-seg[data-key]").forEach((seg) => {
     const key = seg.getAttribute("data-key");
     seg.querySelectorAll("button").forEach((b) => {
@@ -6055,6 +6101,25 @@ async function saveSettings() {
   const mt = Number($("cfg-maxTokens").value); patch.maxTokens = mt > 0 ? mt : null;
   const it = Number($("cfg-iterations").value); if (it) patch.maxIterations = it;
   const to = Number($("cfg-timeout").value); if (to) patch.requestTimeoutMs = to * 1000;
+  const smActive = document.querySelector("#cfg-sampling-mode button.active");
+  if (smActive) {
+    const sm = smActive.getAttribute("data-v") === "server" ? "server" : "manual";
+    patch.samplingMode = sm;
+    if (sm === "manual") {
+      const readOptNum = (id) => {
+        const el = $(id);
+        if (!el) return undefined;
+        const raw = el.value.trim();
+        if (raw === "") return null;
+        const n = Number(raw);
+        return Number.isFinite(n) ? n : undefined;
+      };
+      const tVal = readOptNum("cfg-temperature"); if (tVal !== undefined) patch.temperature = tVal;
+      const tpVal = readOptNum("cfg-topP"); if (tpVal !== undefined) patch.topP = tpVal;
+      const mpVal = readOptNum("cfg-minP"); if (mpVal !== undefined) patch.minP = mpVal;
+      const rpVal = readOptNum("cfg-repeatPenalty"); if (rpVal !== undefined) patch.repeatPenalty = rpVal;
+    }
+  }
   patch.lang = S.lang;
   patch.theme = S.theme;
   patch.themeStyle = S.themeStyle;

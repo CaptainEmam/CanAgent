@@ -331,6 +331,23 @@ function patchConfig(patch: Record<string, unknown>): { ok: boolean; error?: str
   if (typeof patch.contextCharLimit === "number" && patch.contextCharLimit >= 5_000 && patch.contextCharLimit <= 4_000_000) {
     next.contextCharLimit = Math.floor(patch.contextCharLimit);
   }
+  if (patch.samplingMode === "server" || patch.samplingMode === "manual") {
+    next.samplingMode = patch.samplingMode;
+  }
+  // Manual sampling overrides: numeric sets the value; null clears/deletes so
+  // server defaults apply for that field.
+  const patchSampler = (key: string, min: number, max: number) => {
+    const v = patch[key];
+    if (v === null) {
+      delete next[key];
+    } else if (typeof v === "number" && Number.isFinite(v) && v >= min && v <= max) {
+      next[key] = v;
+    }
+  };
+  patchSampler("temperature", 0, 2);
+  patchSampler("topP", 0, 1);
+  patchSampler("minP", 0, 1);
+  patchSampler("repeatPenalty", 0.5, 2);
   if (typeof patch.telemetry === "boolean") next.telemetry = patch.telemetry;
   if (patch.lang === "ar" || patch.lang === "en") next.lang = patch.lang;
   if (patch.theme === "dark" || patch.theme === "light" || patch.theme === "system") next.theme = patch.theme;

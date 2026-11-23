@@ -1805,6 +1805,10 @@ body.no-chrome .settings-page { top: 0; }
   background: var(--surface-2); border: 1px solid var(--border); color: var(--text-faint);
 }
 .gen-card .input { width: 100%; }
+.sampling-card { margin-top: 14px; }
+.sampling-hint { padding: 10px 14px 12px; font-size: 12px; color: var(--text-dim); line-height: 1.5; }
+.sampling-manual-grid { padding: 12px 14px 14px; }
+.sampling-manual-grid.hidden, .sampling-hint.hidden { display: none; }
 
 /* Cloud Rescue dependent dimming when disabled */
 .st-fallback-card:has(#cfg-fallback-on:not(:checked)) .fb-dep { opacity: 0.52; }

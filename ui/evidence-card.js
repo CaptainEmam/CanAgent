@@ -16,6 +16,10 @@
   // Tightened word-aware claim detector: never fires on substrings like "متكامل" or "abandoned"
   const SUCCESS_WORDS_RE = /(?:^|[\s،.:\-!()[\]])(?:تم\s+(?:إنجاز|إنشاء|تنفيذ|إصلاح|البناء|التعديل|التحقق|العمل|بناء|كتابة|إضافة)|تمت\s+بنجاح|بنجاح|انتهت|إنجاز|نجاح|اكتمل|اكتملت)(?:$|[\s،.:\-!()[\]])|\b(?:done|passed|successfully)\b/i;
   const EXIT_OK_RE = /exit code: 0 \(success\)/;
+  // Piped verification commands (e.g. `pytest ... 2>&1 | findstr FAILED`) exit 0
+  // because the pipe's final filter matched! Reject any output bearing real test
+  // or runtime failure markers so a red run can NEVER show a green Verified card.
+  const FAIL_OUTPUT_RE = /(?:===+\s*(?:FAILURES|ERRORS)\s*===+|\bFAILED\s*\(|\bFAILED\b|\bAssertionError\b|Traceback \(most recent call last\):|\b[1-9]\d*\s+failed\b|\b[1-9]\d*\s+errors?\b)/;
   const SUMMARY_RE = /(\d+ passed(?:, \d+ failed)?|\d+ failed|\d+ errors?)/;
 
   /** Inspect real curl/HTTP tool stdout so a dead server (000) or 4xx/5xx
@@ -122,11 +126,12 @@
           if (!httpRes.ok) this.lastFailPreview = out || httpRes.summary;
           return;
         }
-        const ok = EXIT_OK_RE.test(out);
+        const ok = EXIT_OK_RE.test(out) && !FAIL_OUTPUT_RE.test(out);
+        const failFallback = !ok && EXIT_OK_RE.test(out) ? "FAILED (piped exit 0)" : "";
         this.verifications.push({
           cmd: cmd.length > 90 ? cmd.slice(0, 90) + "…" : cmd,
           exitOk: ok,
-          summary: (SUMMARY_RE.exec(out) || [""])[0] || (out.match(/exit code: \d+[^\n]*/) || [""])[0].trim(),
+          summary: (SUMMARY_RE.exec(out) || [""])[0] || failFallback || (out.match(/exit code: \d+[^\n]*/) || [""])[0].trim(),
           seq: ev.seq ?? 0,
         });
         if (!ok) this.lastFailPreview = out; // the REAL failure output (tail)
@@ -163,6 +168,7 @@
     };
     if (kind === "failed") return clip(this.lastFailPreview) || "verification exited non-zero (no captured output).";
     if (kind === "error") return clip(this.lastFatal) || "fatal runtime error.";
+    if (this.outcome === "stopped") return this.lastFailPreview ? clip(this.lastFailPreview) : "Turn was stopped by the user.";
     if (kind === "none") return "Files were changed, but no automated test, build, or HTTP check ran afterwards.";
     return null;
   };
@@ -174,6 +180,10 @@
     const stale = !!last && this.lastMutSeq > last.seq;
     let status, kind;
     if (this.outcome === "fatal" || this.lastFatal) { status = "Error: " + (this.lastFatal.slice(0, 160) || "runtime error"); kind = "error"; }
+    else if (this.outcome === "stopped") {
+      status = "Stopped by user";
+      kind = last && !last.exitOk ? "failed" : "none";
+    }
     else if (this.outcome === "stream-error") { // synthesized card — the SSE stream broke before done arrived
       const greenLive = !!(last && last.exitOk && !stale);
       status = greenLive ? "Verified before the stream broke · exit 0" : "Interrupted: the stream broke before the turn ended";

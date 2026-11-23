@@ -32,6 +32,7 @@ import {
   VERIFICATION_CMD_RE,
   DIAGNOSTIC_CMD_RE,
   exitOk,
+  verificationOutputOk,
   outputFailed,
   roundHasFailureSig,
   currentRoundFailedSig,
@@ -1181,6 +1182,15 @@ export class Agent {
    * verification lands. Reads/diagnostics stay open. ── */
   private reflectionPending = false;
   private reflectionBlocks = 0;
+  /** Active round's live scanner (used by execToolCall to accept an inline
+   *  REFLECTION: deposit written right before a mutating tool call in the SAME round). */
+  private activeScanRef: RoundScanner | null = null;
+  /** KV-cache hygiene (RCA 2026-11-23): only rebuild the system prompt's
+   *  workspace map on turn start or after structural file creation/compaction
+   *  so pure read/bash/in-place edit rounds never invalidate history[0]'s prefix. */
+  private wmapDirty = true;
+  /** Multi-round thinking suppression after repeated length-cut loops in one turn. */
+  private suppressThinkingRounds = 0;
   /** FULL-SUITE THROTTLE (T4): untargeted test-suite bash runs this turn —
    *  the 2nd+ run appends a targeted-iteration economy note to the result. */
   private fullSuiteRuns = 0;
@@ -1621,7 +1631,9 @@ export class Agent {
     // conversation that built it — carrying it into a fresh/restored session
     // would inject the PREVIOUS task's summary as this session's own history.
     this.compactSummary = null;
+    this.compactPin = null;
     this.ledgerPending = null;
+    this.wmapDirty = true;
     this.history = [{ role: "system", content: this.buildSystemPrompt() }];
   }
 
@@ -1640,7 +1652,9 @@ export class Agent {
     // compaction ledger and anchor state so a restored session starts clean
     // (asymmetric with resetHistory before the 2026-11-15 fix).
     this.compactSummary = null;
+    this.compactPin = null;
     this.ledgerPending = null;
+    this.wmapDirty = true;
     this.goalAnchorState = { ...INITIAL_GOAL_STATE };
     // NB: only PLAIN user rows are marked — prefixing <mresult rows would
     // break the restored-timeline parsers; the marker on the surrounding
@@ -1826,6 +1840,7 @@ export class Agent {
     // consecutive generation-cut rounds (finish_reason "length" + nothing
     // produced) — reset the moment the model produces anything at all
     let lengthStreak = 0;
+    let turnLengthCuts = 0;
     // consecutive truncated tool-call rounds (cut mid-<mtool> by maxTokens) —
     // bounded separately from MalformedGuard so honest split feedback runs first
     let truncatedCallStreak = 0;
@@ -1889,6 +1904,8 @@ export class Agent {
     this.planGateOpen = false;
     this.reflectionPending = false;
     this.reflectionBlocks = 0;
+    this.suppressThinkingRounds = 0;
+    this.wmapDirty = true;
     this.turnUserText = userText;
     // ABORT-DRAIN (deep dive 2026-11-15): the abort returns below leave the
     // round's tool-execution queue in flight — the finally must wait for it,
@@ -1937,11 +1954,18 @@ export class Agent {
           this.ui.warn('⚠ ' + (this.roundCounter - this.lastToolRound) + ' rounds without any tool execution — force-action sent (' + this.w2Escalations + ')');
         }
       }
-      // WORKSPACE MAP refresh (ROADMAP 1.4): rebuild the system prompt every
-      // round — files the model just created appear in its own map instantly.
-      // A2 — sysprobe lands before the rebuild so round 1 already carries it.
+      // WORKSPACE MAP refresh (ROADMAP 1.4 + KV-cache hygiene RCA 2026-11-23):
+      // rebuild on turn start or when new files were created so pure read/bash/
+      // in-place edit rounds keep history[0] byte-identical for KV cache hits.
       await this.ensureSysEnv();
-      if (this.history[0]?.role === "system") this.history[0].content = this.buildSystemPrompt();
+      if (this.history[0]?.role === "system" && (step === 0 || this.wmapDirty)) {
+        this.history[0].content = this.buildSystemPrompt();
+        this.wmapDirty = false;
+      }
+      if (this.suppressThinkingRounds > 0) {
+        this.suppressThinkingRounds--;
+        this.provider.suppressThinkingForNextRequest?.();
+      }
       await this.flushPendingSnapshot(); // ROADMAP 0.1: land last round's batch as one snapshot
       // Phase 1a: the prompt-window construction (emergency tier, compaction,
       // task-state/session-files/plan-required anchors) moved VERBATIM to
@@ -1973,6 +1997,7 @@ export class Agent {
       });
       const { collect, failedBlocks, roundCalls, roundOutputs } = scan;
       activeScan = scan;
+      this.activeScanRef = scan;
 
       let choice: Awaited<ReturnType<typeof this.provider.chatAuto>> | undefined;
       try {
@@ -2072,6 +2097,7 @@ export class Agent {
           ctxShrinks = 3;
           emergencyWindow = true;
           this.compactSummary = null; // force a fresh Tier-2 ledger
+          this.compactPin = null;
           this.serverCtxTokens = Math.max(4096, Math.floor((this.serverCtxTokens ?? 12288) * 0.65));
           this.ui.warn("⚠ context still overflowing after compaction — emergency truncation applied, task continues");
           continue;
@@ -2550,7 +2576,7 @@ export class Agent {
             typeof c.args.command === "string" &&
             VERIFICATION_CMD_RE.test(c.args.command) &&
             roundOutputs[i] !== undefined &&
-            exitOk(roundOutputs[i]),
+            verificationOutputOk(roundOutputs[i]),
         );
         const rfVerdict = guards.roundFailure.observe(sig, allFailed, verifiedThisRound);
         for (const ev of rfVerdict.events) {
@@ -2609,7 +2635,7 @@ export class Agent {
           typeof c.args.command === "string" &&
           VERIFICATION_CMD_RE.test(c.args.command) &&
           roundOutputs[i] !== undefined &&
-          !exitOk(roundOutputs[i]),
+          !verificationOutputOk(roundOutputs[i]),
       );
       if (redVerifyThisRound) guards.armRed(); // R7: lone-red rounds arm too (guard-sim S3b)
       if (roundHasFailure) {
@@ -2630,12 +2656,12 @@ export class Agent {
             typeof c.args.command === "string" &&
             VERIFICATION_CMD_RE.test(c.args.command) &&
             roundOutputs[i] !== undefined &&
-            !exitOk(roundOutputs[i]),
+            !verificationOutputOk(roundOutputs[i]),
         );
         if (failedVerify) {
           try { markVerdict(getCwd(), "red"); } catch { /* ledger best-effort */ }
         }
-        if (verifyRan) {
+        if (verifyRan && !failedVerify) {
           for (const f of this.filesWrittenTurn) this.verifiedFiles.add(f);
           // reality-anchor: a PASSING verification re-bases the disk state
           this.lastGreenVerificationStep = this.roundCounter;
@@ -2643,6 +2669,7 @@ export class Agent {
           // a green verification proves the current state — the reflection
           // gate's whole purpose is served; open it without a deposit.
           this.reflectionPending = false;
+          this.suppressThinkingRounds = 0;
           // R5: a green verification proves the current state — lift freezes
           guards.liftFreezes();
           // R4: files written this turn just passed verification → mark them
@@ -2898,19 +2925,23 @@ export class Agent {
         if (choice?.finishReason === "length" && nativeCalls.length === 0 && calls.length === 0 && collect.length === 0) {
           this.probeGenerationCap(); // once: measure the server's real cap
           lengthStreak++;
+          turnLengthCuts++;
           if (lengthStreak >= 5) {
             this.ui.warn("⚠ generation cap cut the analysis 5 rounds in a row — stopped. Raise Max generation in Settings (or Max Length in Kobold).");
             this.turnOutcome = "empty-response";
             return;
           }
-          // TEXT-PROTOCOL path (session RCA 06/11: 13 of 133 rounds were the
-          // Qwen reasoning channel eating the whole max_tokens pool — the old
-          // harmony-only gate left every Qwen empty round to the generic
-          // nudge, which re-sends the FULL context and re-pays the burn).
-          // Retries 1-2: suppress thinking for the next request instead —
-          // same prompt, no context growth, the answer channel finally ships.
+          // TEXT-PROTOCOL path (session RCA 06/11 + 23/11):
+          // Retry 1-2 suppresses thinking so the answer/tool channel ships.
+          // If the same turn already hit 2+ length-cut thinking loops, keep
+          // thinking suppressed for 2 rounds (instead of 1) so the model does
+          // not immediately ping-pong back into another 4-minute thinking loop.
           if (!this.harmonyFamily && lengthStreak <= 2) {
-            this.provider.suppressThinkingForNextRequest?.();
+            if (turnLengthCuts >= 2) {
+              this.suppressThinkingRounds = 2;
+            } else {
+              this.provider.suppressThinkingForNextRequest?.();
+            }
             this.ui.warn(`⚠ generation cap cut the analysis (round ${lengthStreak}/5) — retrying with thinking disabled`);
             continue;
           }
@@ -3303,6 +3334,7 @@ export class Agent {
       // ABORT-DRAIN: settle any in-flight tool execution BEFORE teardown
       // flushes the snapshot ledger (a late write must land inside it).
       try { await activeScan?.drain(); } catch { /* aborted mid-drain — teardown still proceeds */ }
+      this.activeScanRef = null;
       await this.runTeardown();
     }
   }
@@ -3487,10 +3519,20 @@ export class Agent {
       // ToolError at this level (it would escape the executor's try).
       const gateMutating = call.name === "write" || call.name === "edit";
       if (this.reflectionPending && gateMutating) {
-        this.reflectionBlocks++;
-        putResult(REFLECTION_REQUIRED);
-        this.ui.toolError(call.name, "reflection gate: analysis required before write/edit");
-        return;
+        // INLINE REFLECTION ACCEPTANCE (RCA 2026-11-23): if the model already
+        // wrote a qualifying REFLECTION: (HYPOTHESIS + ROOT CAUSE + PLAN) right
+        // before emitting <mtool>edit/write</mtool> in this SAME round, accept
+        // the deposit and open the gate instead of rejecting and burning a round.
+        const roundProse = (this.activeScanRef?.acc ?? "").replace(TOOL_BLOCK_RE, "").trim();
+        if (roundProse && isReflectionDeposit(roundProse)) {
+          this.reflectionPending = false;
+          this.ui.warn("✓ reflection deposit accepted (inline) — write/edit gate open");
+        } else {
+          this.reflectionBlocks++;
+          putResult(REFLECTION_REQUIRED);
+          this.ui.toolError(call.name, "reflection gate: analysis required before write/edit");
+          return;
+        }
       }
 
       // PLAN GATE (ROADMAP 1.1 — live 31/10: gpt-oss ignored the plan-first
@@ -3852,6 +3894,7 @@ export class Agent {
           const np = normPath(call.args.path);
           if (np) {
             const isCreated = /^Created\s/.test(result.output) || this.sessionFiles.get(np) === "created";
+            if (/^Created\s/.test(result.output) || !this.sessionFiles.has(np)) this.wmapDirty = true;
             this.sessionFiles.set(np, isCreated ? "created" : "edited");
             this.filesWrittenTurn.add(np);
           }
@@ -4015,6 +4058,19 @@ export class Agent {
    *  teardown) — the request path NEVER waits for an LLM summarization call
    *  (a live round once stalled its slot behind its own ledger build). */
   private compactSummary: { sigChars: number; text: string } | null = null;
+  /** KV-CACHE HYSTERESIS PIN (RCA 2026-11-23): once compaction fires, pin the
+   *  compacted prefix + cutAt boundary down to ~65% of effBudget so the next
+   *  ~15-25 rounds append ONLY to the tail — keeping the prompt prefix
+   *  byte-identical and preserving llama.cpp / vLLM / cloud KV cache hits
+   *  (eliminated 50s/round re-prefill thrashing on 23k-token contexts). */
+  private compactPin: {
+    budget: number;
+    pinAt: number;
+    cutAt: number;
+    ledgerText: string | null;
+    prefix: ChatMessage[];
+    prefixTokens: number;
+  } | null = null;
   /** pending ledger input captured by fitToBudget, built at turn end */
   private ledgerPending: { sig: number; transcript: string } | null = null;
   private ledgerBuilding = false;
@@ -4055,6 +4111,27 @@ export class Agent {
       pinned = { ...pinned, content: pinned.content + "\n\n" + [completedNote, unfinishedNote].filter(Boolean).join("\n") };
     const pinLen = pinned ? estimateTokens(pinned.content) + 4 : 0;
 
+    // FAST-PATH KV-CACHE REUSE: if a previous compaction pinned a prefix that
+    // still fits with the newly appended tail messages, reuse it VERBATIM so
+    // cutAt never shifts round-to-round and the backend keeps 95-100% KV cache.
+    const curLedgerText = this.compactSummary?.text ?? null;
+    if (
+      this.compactPin &&
+      this.compactPin.budget === budget &&
+      this.compactPin.pinAt === pinAt &&
+      this.compactPin.ledgerText === curLedgerText &&
+      this.compactPin.cutAt <= rest.length
+    ) {
+      const tail: ChatMessage[] = [];
+      for (let i = this.compactPin.cutAt; i < rest.length; i++) {
+        if (i !== pinAt) tail.push(rest[i]);
+      }
+      if (tail.length >= 2 && sysLen + this.compactPin.prefixTokens + estimateMessagesTokens(tail) <= effBudget) {
+        return [...system, ...this.compactPin.prefix, ...tail];
+      }
+      this.compactPin = null;
+    }
+
     // verbatim window: newest-first, keep while it fits. ATOMIC GROUPS
     // (live 31/10): an assistant carrying tool_calls and its role:"tool"
     // results are ONE unit — severing the pair crashes llama.cpp's harmony
@@ -4072,6 +4149,20 @@ export class Agent {
         i++;
       }
     }
+    // Check first whether the ENTIRE conversation fits without compaction.
+    const totalNonPinned = groups.reduce((s, g) => s + (g.start === pinAt ? 0 : g.tokens), 0);
+    if (sysLen + pinLen + totalNonPinned <= effBudget) {
+      const head: ChatMessage[] = pinned ? [pinned] : [];
+      const kept = rest.filter((_, i) => i !== pinAt);
+      return [...system, ...head, ...kept];
+    }
+
+    // Over budget → compact with HYSTERESIS: target ~65% of effBudget so the
+    // pinned compacted prefix has ~35% headroom for future rounds without
+    // re-shifting cutAt on every single turn (KV cache preservation).
+    const hysteresisTarget = Math.max(sysLen + pinLen + 1200, Math.floor(effBudget * 0.65));
+    const windowCeiling = Math.min(effBudget, hysteresisTarget);
+
     const keptIdx: number[] = [];
     let cutAt = 0;
     let keptLen = 0;
@@ -4080,7 +4171,7 @@ export class Agent {
       if (g.start === pinAt) { cutAt = g.start; continue; } // pinned → served as head
       // STRICT budget floor (radical 30/10 15:0x): only 2 newest MESSAGES are
       // guaranteed verbatim, everything else must fit.
-      if (sysLen + pinLen + keptLen + g.tokens > effBudget && keptIdx.length >= 2) { cutAt = g.start; break; }
+      if (sysLen + pinLen + keptLen + g.tokens > windowCeiling && keptIdx.length >= 2) { cutAt = g.start; break; }
       for (let k = g.end - 1; k >= g.start; k--) keptIdx.unshift(k);
       keptLen += g.tokens;
       cutAt = g.start;
@@ -4097,8 +4188,17 @@ export class Agent {
       m.role === "tool" || (m.role === "user" && m.content.startsWith("<mresult"));
     const tier1 = dropped.map((m) => (isToolResult(m) ? { ...m, content: compressToolMsg(m.content) } : m));
     const tier1Len = estimateMessagesTokens(tier1);
-    if (sysLen + pinLen + tier1Len + keptLen <= effBudget) {
-      return [...system, ...head, ...tier1, ...kept];
+    const pinCutAt = keptIdx.length ? keptIdx[0] : rest.length;
+    const pinAndReturn = (prefix: ChatMessage[]): ChatMessage[] => {
+      const prefixTokens = estimateMessagesTokens(prefix);
+      // Only pin when the compacted result leaves real headroom (< 92% of effBudget)
+      if (sysLen + prefixTokens + keptLen <= Math.floor(effBudget * 0.92)) {
+        this.compactPin = { budget, pinAt, cutAt: pinCutAt, ledgerText: curLedgerText, prefix, prefixTokens };
+      }
+      return [...system, ...prefix, ...kept];
+    };
+    if (sysLen + pinLen + tier1Len + keptLen <= windowCeiling) {
+      return pinAndReturn([...head, ...tier1]);
     }
 
     // TIER 2 (ROADMAP 0.5): the state ledger is built AFTER the turn —
@@ -4108,9 +4208,9 @@ export class Agent {
     const cacheFresh = this.compactSummary && sigChars <= this.compactSummary.sigChars * 1.4;
     if (!cacheFresh) this.ledgerPending = { sig: sigChars, transcript: droppedTranscript(dropped) };
     // remaining room after the verbatim window — the newest dropped messages
-    // stay available in compressed form up to that much (30% cap)
-    const remain = effBudget - (sysLen + pinLen + keptLen);
-    const tailBudget = Math.max(0, Math.min(Math.max(500, Math.floor(effBudget * 0.3)), remain));
+    // stay available in compressed form up to that much (30% cap inside windowCeiling)
+    const remain = Math.max(0, windowCeiling - (sysLen + pinLen + keptLen));
+    const tailBudget = Math.max(0, Math.min(Math.max(400, Math.floor(windowCeiling * 0.25)), remain));
     const tier1Tail: ChatMessage[] = [];
     let tailLen = 0;
     for (let i = tier1.length - 1; i >= 0; i--) {
@@ -4126,7 +4226,7 @@ export class Agent {
           "[compacted context ledger — the earlier part of this conversation was compacted into this summary]\n" +
           this.compactSummary.text,
       };
-      return [...system, ...head, ledger, ...tier1Tail, ...kept];
+      return pinAndReturn([...head, ledger, ...tier1Tail]);
     }
     // no ledger YET (first overflow, builder queued for teardown) — build a
     // fast deterministic mini-summary of dropped follow-up user requests and
@@ -4146,10 +4246,10 @@ export class Agent {
         (touchedSummary ? `Session files: ${touchedSummary}` : "");
       const miniTokens = estimateTokens(miniText) + 4;
       if (sysLen + pinLen + tailLen + keptLen + miniTokens <= effBudget) {
-        return [...system, ...head, { role: "user", content: miniText.trim() }, ...tier1Tail, ...kept];
+        return pinAndReturn([...head, { role: "user", content: miniText.trim() }, ...tier1Tail]);
       }
     }
-    return [...system, ...head, ...tier1Tail, ...kept];
+    return pinAndReturn([...head, ...tier1Tail]);
   }
 
   /** Never let a compaction slice sever an assistant↔tool pair: the harmony
@@ -4176,7 +4276,10 @@ export class Agent {
         () => {},
       );
       const text = (choice?.content ?? "").trim();
-      if (text) this.compactSummary = { sigChars: pend.sig, text };
+      if (text) {
+        this.compactSummary = { sigChars: pend.sig, text };
+        this.compactPin = null; // next round incorporates the freshly built ledger
+      }
     } catch { /* offline/abort — deterministic path keeps working */ }
     finally {
       this.ledgerBuilding = false;

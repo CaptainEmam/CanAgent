@@ -100,11 +100,46 @@ export function resetUsage(): void {
  *  saves 60–90s per stuck round and lets the agent rotate immediately. */
 export function hasStreamRepetitionLoop(text: string): boolean {
   if (text.length < 160) return false;
-  const tail = text.slice(-650);
+  const shortTail = text.slice(-650);
   // 1. Degenerate punctuation/symbol stutter (e.g. `..??..??..` × 25+)
-  if (/([.?…!_=\-*#~]{1,6})\1{24,}/.test(tail)) return true;
-  // 2. Consecutive sentence/phrase repetition (20–140 chars repeated ≥4× in a row)
-  if (tail.length >= 120 && /(\S[\s\S]{19,140}?)\1{3,}/.test(tail)) return true;
+  if (/([.?…!_=\-*#~]{1,6})\1{24,}/.test(shortTail)) return true;
+  // 2. Consecutive short/medium phrase repetition (20–140 chars repeated ≥4× in a row)
+  if (shortTail.length >= 120 && /(\S[\s\S]{19,140}?)\1{3,}/.test(shortTail)) return true;
+  // 3. Long-block / paragraph repetition (O(N), zero regex backtracking):
+  //    live RCA (2026-11-23 GLM-4.7-Flash) showed 300-400 char paragraphs looping
+  //    12+ times until burning all 6,144 tokens (~4 min/round) because the 140-char
+  //    span cap and 650-char tail could never see them.
+  if (text.length >= 300) {
+    const tail = text.slice(-3200);
+    // 3a. Identical paragraph/line (≥50 chars) occurring ≥3× in the last 3.2k chars
+    const paras = tail
+      .split(/\r?\n+/)
+      .map((p) => p.replace(/\s+/g, " ").trim())
+      .filter((p) => p.length >= 50);
+    if (paras.length >= 3) {
+      const counts = new Map<string, number>();
+      for (const p of paras) {
+        const n = (counts.get(p) ?? 0) + 1;
+        if (n >= 3) return true;
+        counts.set(p, n);
+      }
+    }
+    // 3b. Identical sentence (≥40 chars) occurring ≥4× in the last 3.2k chars
+    //     (catches alternating A→B→A→B→A→B cycles across paragraphs)
+    const sentences = tail
+      .replace(/\s+/g, " ")
+      .split(/(?<=[.!?؟])\s+/)
+      .map((s) => s.trim())
+      .filter((s) => s.length >= 40);
+    if (sentences.length >= 4) {
+      const sCounts = new Map<string, number>();
+      for (const s of sentences) {
+        const n = (sCounts.get(s) ?? 0) + 1;
+        if (n >= 4) return true;
+        sCounts.set(s, n);
+      }
+    }
+  }
   return false;
 }
 
@@ -142,10 +177,21 @@ function hasOpenToolBlock(text: string): boolean {
 
 /** Trim the repeated tail off a reasoning string after a loop break. */
 function trimReasoningLoopTail(text: string): string {
-  return text
+  const cleaned = text
     .replace(/([.?…!_=\-*#~]{1,6})\1{10,}[\s\S]*$/, "$1")
-    .replace(/(\S[\s\S]{19,140}?)\1{2,}[\s\S]*$/, "$1")
-    .trim();
+    .replace(/(\S[\s\S]{19,140}?)\1{2,}[\s\S]*$/, "$1");
+  // Also deduplicate repeated paragraphs (≥50 chars) left from long-block loop breaks
+  const seen = new Set<string>();
+  const kept: string[] = [];
+  for (const para of cleaned.split(/\r?\n\r?\n/)) {
+    const norm = para.replace(/\s+/g, " ").trim();
+    if (norm.length >= 50) {
+      if (seen.has(norm)) continue;
+      seen.add(norm);
+    }
+    kept.push(para);
+  }
+  return kept.join("\n\n").trim();
 }
 
 /* ── TRAILING-ASSISTANT SHIELD (production RCA, 2026-11-14) ──────────────
@@ -296,24 +342,41 @@ export class OpenAIProvider {
     // here, then the configured value returns for every later request.
     const tempOnce = this.temperatureOnce;
     this.temperatureOnce = null;
-    const sampling: Record<string, unknown> = { temperature: tempOnce ?? this.cfg.temperature ?? 0.2 };
-
-    if (typeof this.cfg.topP === "number") sampling.top_p = this.cfg.topP;
-    if (!isGoogle) {
-      if (typeof this.cfg.frequencyPenalty === "number") sampling.frequency_penalty = this.cfg.frequencyPenalty;
-      if (typeof this.cfg.presencePenalty === "number") sampling.presence_penalty = this.cfg.presencePenalty;
+    // SAMPLING MODE (RCA 2026-11-23): "server" omits all sampling fields so
+    // the backend's own CLI/UI flags (e.g. llama-server --temp / --min-p /
+    // --top-p / --repeat-penalty) are never silently overridden by CanAgent.
+    // "manual" sends only the explicitly configured fields; undefined preserves
+    // the legacy default (temperature: 0.2 + any configured overrides).
+    const serverSampling = this.cfg.samplingMode === "server";
+    const sampling: Record<string, unknown> = {};
+    if (tempOnce !== null) {
+      sampling.temperature = tempOnce;
+    } else if (!serverSampling) {
+      if (typeof this.cfg.temperature === "number") {
+        sampling.temperature = this.cfg.temperature;
+      } else if (this.cfg.samplingMode !== "manual") {
+        sampling.temperature = 0.2;
+      }
     }
-    if (!isGoogle && !isOpenAI) {
-      if (typeof this.cfg.topK === "number") sampling.top_k = this.cfg.topK;
-      // DEEP AUDIT P2-3: neutral values (min_p:0, rep_pen:1) are INTENT — the
-      // user is disabling the server-UI samplers. The old >0 / >1.0 guards
-      // dropped them and Kobold quietly re-applied its own.
-      if (typeof this.cfg.minP === "number") sampling.min_p = this.cfg.minP;
-      // rep_pen is a Kobold/llama.cpp-ism — NO cloud API accepts it (live RCA:
-      // NVIDIA NIM → 400 "Unsupported parameter(s): `rep_pen`"), so it rides
-      // ONLY on local endpoints; clouds get the remaining samplers and the
-      // reactive 400 self-heal below strips anything else they reject.
-      if (typeof this.cfg.repeatPenalty === "number" && this.isLocalEndpoint()) sampling.rep_pen = this.cfg.repeatPenalty;
+
+    if (!serverSampling) {
+      if (typeof this.cfg.topP === "number") sampling.top_p = this.cfg.topP;
+      if (!isGoogle) {
+        if (typeof this.cfg.frequencyPenalty === "number") sampling.frequency_penalty = this.cfg.frequencyPenalty;
+        if (typeof this.cfg.presencePenalty === "number") sampling.presence_penalty = this.cfg.presencePenalty;
+      }
+      if (!isGoogle && !isOpenAI) {
+        if (typeof this.cfg.topK === "number") sampling.top_k = this.cfg.topK;
+        // DEEP AUDIT P2-3: neutral values (min_p:0, rep_pen:1) are INTENT — the
+        // user is disabling the server-UI samplers. The old >0 / >1.0 guards
+        // dropped them and Kobold quietly re-applied its own.
+        if (typeof this.cfg.minP === "number") sampling.min_p = this.cfg.minP;
+        // rep_pen is a Kobold/llama.cpp-ism — NO cloud API accepts it (live RCA:
+        // NVIDIA NIM → 400 "Unsupported parameter(s): `rep_pen`"), so it rides
+        // ONLY on local endpoints; clouds get the remaining samplers and the
+        // reactive 400 self-heal below strips anything else they reject.
+        if (typeof this.cfg.repeatPenalty === "number" && this.isLocalEndpoint()) sampling.rep_pen = this.cfg.repeatPenalty;
+      }
     }
     // REASONING CONTROLLER (model-agnostic, 4 levels off/low/medium/high):
     //  1. STANDARD FIELD: reasoning_effort rides every request (OpenAI,

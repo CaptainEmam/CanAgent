@@ -64,6 +64,11 @@ export interface AgentConfig {
    *  (KoboldCpp applies whatever its UI sampler section has). temperature
    *  defaults to 0.2 (coding wants low variance). repeatPenalty maps to the
    *  Kobold alias "rep_pen". */
+  /** Sampling control mode: "server" omits all sampling fields so the backend's
+   *  own CLI/UI defaults (e.g. llama-server --temp / --min-p / --top-p) win;
+   *  "manual" sends explicitly configured numeric overrides below. Absent = legacy
+   *  behavior (temperature defaults to 0.2 + any set overrides). */
+  samplingMode?: "server" | "manual";
   temperature?: number;
   topP?: number;
   topK?: number;
@@ -138,6 +143,11 @@ export interface Config {
   /** Per-round generation ceiling for NATIVE-tools requests. See AgentConfig. */
   nativeMaxTokens?: number;
   /** Sampling overrides — see AgentConfig for wire semantics. */
+  /** Sampling control mode: "server" omits all sampling fields so the backend's
+   *  own CLI/UI defaults (e.g. llama-server --temp / --min-p / --top-p) win;
+   *  "manual" sends explicitly configured numeric overrides below. Absent = legacy
+   *  behavior (temperature defaults to 0.2 + any set overrides). */
+  samplingMode?: "server" | "manual";
   temperature?: number;
   topP?: number;
   topK?: number;

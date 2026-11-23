@@ -51,6 +51,18 @@ export function exitOk(output: string): boolean {
   return output.includes("exit code: 0 (success)");
 }
 
+/** True ONLY when a verification command both exited 0 AND shows no test/error
+ *  failure signatures (guards against `pytest ... | findstr FAILED` where the
+ *  pipe's last command exits 0 while pytest actually failed). */
+export function verificationOutputOk(output: string): boolean {
+  return (
+    exitOk(output) &&
+    !/(?:===+\s*(?:FAILURES|ERRORS)\s*===+|\bFAILED\s*\(|\bFAILED\b|\bAssertionError\b|Traceback \(most recent call last\):)/.test(
+      output,
+    )
+  );
+}
+
 /** VERBATIM from run()'s anti-repetition `failed` helper: a hard ERROR
  *  marker or a non-zero exit code. NOTE: "ERROR:" inside a NO-OP-WRITE
  *  notice still counts here — the NO-OP exclusion lives only in the

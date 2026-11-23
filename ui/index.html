@@ -626,6 +626,37 @@
               <input id="cfg-timeout" class="input mono" dir="ltr" type="number" min="5" max="3600" />
             </label>
           </div>
+          <div class="st-card sampling-card">
+            <div class="perm-row">
+              <div class="perm-meta">
+                <span class="perm-name" data-i18n="fSampling">معاملات التوليد (Sampling)</span>
+                <span class="perm-desc" data-i18n="fSamplingDesc">استخدم إعدادات السيرفر الافتراضية أو حدّدها يدويًا لكل طلب</span>
+              </div>
+              <div class="perm-seg" id="cfg-sampling-mode">
+                <button type="button" data-v="server" data-i18n="samplingServer">افتراضي السيرفر</button>
+                <button type="button" data-v="manual" data-i18n="samplingManual">تعديل يدوي</button>
+              </div>
+            </div>
+            <div class="sampling-hint" id="cfg-sampling-server-hint" data-i18n="samplingServerHint">لا يرسل CanAgent أي قيم sampling — فيُطبِّق السيرفر إعدادات تشغيل النموذج كما هي (مثل --temp و --min-p و --top-p).</div>
+            <div class="gen-cards-grid sampling-manual-grid hidden" id="cfg-sampling-manual-fields">
+              <label class="gen-card">
+                <span class="gen-card-top"><span class="perm-name" data-i18n="fTemp">Temperature</span><span class="gen-unit mono">0–2</span></span>
+                <input id="cfg-temperature" class="input mono" dir="ltr" type="number" min="0" max="2" step="0.05" placeholder="server" />
+              </label>
+              <label class="gen-card">
+                <span class="gen-card-top"><span class="perm-name" data-i18n="fTopP">Top P</span><span class="gen-unit mono">0–1</span></span>
+                <input id="cfg-topP" class="input mono" dir="ltr" type="number" min="0" max="1" step="0.05" placeholder="server" />
+              </label>
+              <label class="gen-card">
+                <span class="gen-card-top"><span class="perm-name" data-i18n="fMinP">Min P</span><span class="gen-unit mono">0–1</span></span>
+                <input id="cfg-minP" class="input mono" dir="ltr" type="number" min="0" max="1" step="0.01" placeholder="server" />
+              </label>
+              <label class="gen-card">
+                <span class="gen-card-top"><span class="perm-name" data-i18n="fRepPen">Repeat penalty</span><span class="gen-unit mono">0.5–2</span></span>
+                <input id="cfg-repeatPenalty" class="input mono" dir="ltr" type="number" min="0.5" max="2" step="0.05" placeholder="server" />
+              </label>
+            </div>
+          </div>
         </section>
 
         <!-- 5. Permissions -->
