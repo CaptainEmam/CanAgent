@@ -328,6 +328,10 @@ function patchConfig(patch: Record<string, unknown>): { ok: boolean; error?: str
   if (typeof patch.maxTokens === "number" && patch.maxTokens >= 64 && patch.maxTokens <= 1_000_000) {
     next.maxTokens = Math.floor(patch.maxTokens);
   }
+  if (patch.contextTokens === null) next.contextTokens = null;
+  if (typeof patch.contextTokens === "number" && patch.contextTokens >= 1024 && patch.contextTokens <= 2_000_000) {
+    next.contextTokens = Math.floor(patch.contextTokens);
+  }
   if (typeof patch.contextCharLimit === "number" && patch.contextCharLimit >= 5_000 && patch.contextCharLimit <= 4_000_000) {
     next.contextCharLimit = Math.floor(patch.contextCharLimit);
   }
@@ -437,9 +441,11 @@ function patchConfig(patch: Record<string, unknown>): { ok: boolean; error?: str
     patch.reasoning = merged;
   }
 
+  const endpointChanged = cfg.baseURL !== next.baseURL || cfg.model !== next.model;
   cfg = next as unknown as Config;
   saveConfigPartial(patch as Partial<Config>);
   agent.setConfig(cfg);
+  if (endpointChanged) agent.probeServerContext(true);
   if (pluginsChanged) void agent.reloadPlugins().catch(() => { /* next run() re-ensures */ });
   return { ok: true };
 }
@@ -781,6 +787,7 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
         envOverride: describeEnvOverrides(),
         // F9: the at-rest sealing hint (Settings shows "stored encrypted").
         apiKeySealed: storedApiKeyIsSealed(),
+        serverCtxTokens: agent.getServerCtxTokens(),
         queue: steerQueue, // pending steering notes — the UI re-renders chips after refresh
       });
     }
@@ -1495,6 +1502,12 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
               "Your FIRST action this round: call the plan tool with the objective, per-file statuses, next step and open issue you can derive from the restored transcript. " +
               "Then execute that next step. Do not re-explore what is already known.";
           }
+        }
+        // If CanAgent booted before the user started their local llama-server (.bat),
+        // run a fast localhost-only /props probe now so round 1 budgets against the
+        // server's real n_ctx instead of falling back to the legacy char estimate.
+        if (!agent.getServerCtxTokens()) {
+          await agent.probeServerContextLocal(1200);
         }
         await agent.run(message, abortController.signal, chatImages.length ? chatImages : undefined);
         // STEERING DRAIN: after the turn settles, queued user notes are

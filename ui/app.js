@@ -211,7 +211,7 @@ const I18N = {
     themeDark: "ليلي", themeLight: "نهاري", renameSession: "تسمية الجلسة",
     secConnection: "الاتصال", secGen: "التوليد والسياق", secPermissions: "الصلاحيات", secWorkspace: "مجلد العمل",
     fBaseURL: "عنوان الـ API (مع /v1)", fApiKey: "مفتاح API (للسحابة فقط)", fModel: "اسم الموديل",
-    fContext: "حجم السياق (أحرف)", fMaxTokens: "أقصى توليد (0 = بلا حد)",
+    fContext: "حجم السياق (0 = تلقائي)", fMaxTokens: "أقصى توليد (0 = بلا حد)",
     fIterations: "أقصى خطوات الأدوات", fTimeout: "مهلة الطلب (ثانية)",
     fSampling: "معاملات التوليد (Sampling)",
     fSamplingDesc: "استخدم إعدادات السيرفر الافتراضية أو عدّلها يدويًا لكل طلب",
@@ -380,7 +380,7 @@ const I18N = {
     themeDark: "Dark", themeLight: "Light", renameSession: "Rename session",
     secConnection: "Connection", secGen: "Generation & context", secPermissions: "Permissions", secWorkspace: "Workspace",
     fBaseURL: "API endpoint (with /v1)", fApiKey: "API key (cloud only)", fModel: "Model name",
-    fContext: "Context size (chars)", fMaxTokens: "Max generation (0 = unlimited)",
+    fContext: "Context size (0 = auto)", fMaxTokens: "Max generation (0 = unlimited)",
     fIterations: "Max tool iterations", fTimeout: "Request timeout (seconds)",
     fSampling: "Sampling overrides",
     fSamplingDesc: "Let the model server apply its own CLI/UI flags, or override them manually per request",
@@ -666,6 +666,7 @@ async function refreshState() {
     S.stateFlags = {
       hasApiKey: st.hasApiKey === true,
       hasFallbackApiKey: st.hasFallbackApiKey === true,
+      serverCtxTokens: typeof st.serverCtxTokens === "number" ? st.serverCtxTokens : null,
     };
     // F5: environment overrides silently beat the config file — surface ONCE
     // per unique notice (a warn line in the activity feed).
@@ -5850,7 +5851,14 @@ function openSettings() {
   void (async () => {
     try {
       const st = await (await baseFetch("/api/state")).json();
-      S.stateFlags = { hasApiKey: st.hasApiKey === true, hasFallbackApiKey: st.hasFallbackApiKey === true };
+      S.stateFlags = {
+        hasApiKey: st.hasApiKey === true,
+        hasFallbackApiKey: st.hasFallbackApiKey === true,
+        apiKeySealed: st.apiKeySealed === true,
+        serverCtxTokens: typeof st.serverCtxTokens === "number" ? st.serverCtxTokens : null,
+      };
+      const cu = $("cfg-context-unit");
+      if (cu) cu.textContent = S.stateFlags.serverCtxTokens ? `tokens · auto ${S.stateFlags.serverCtxTokens.toLocaleString("en")}` : "tokens";
       const ak = $("cfg-apiKey");
       if (ak && ak.value === "") ak.placeholder = S.stateFlags.hasApiKey ? "••• stored — leave blank to keep" : "";
       const fk = $("cfg-fallback-key");
@@ -5878,7 +5886,12 @@ function openSettings() {
   // on the next save/connection change replaces in place)
   // the datalist was removed — the ▾ browse button + model picker are the
   // single model surface in Settings (user spec: ONE control, autosave)
-  $("cfg-context").value = c.contextCharLimit;
+  $("cfg-context").value = typeof c.contextTokens === "number" && c.contextTokens >= 1024 ? c.contextTokens : 0;
+  const ctxUnit = $("cfg-context-unit");
+  if (ctxUnit) {
+    const detected = S.stateFlags?.serverCtxTokens;
+    ctxUnit.textContent = detected ? `tokens · auto ${detected.toLocaleString("en")}` : "tokens";
+  }
   $("cfg-maxTokens").value = c.maxTokens ?? 0;
   $("cfg-iterations").value = c.maxIterations;
   $("cfg-timeout").value = Math.round(c.requestTimeoutMs / 1000);
@@ -6097,7 +6110,8 @@ async function saveSettings() {
   const baseURL = $("cfg-baseURL").value.trim(); if (baseURL) patch.baseURL = baseURL;
   patch.apiKey = $("cfg-apiKey").value.trim();
   const model = $("cfg-model").value.trim(); if (model) patch.model = model;
-  const ctx = Number($("cfg-context").value); if (ctx) patch.contextCharLimit = ctx;
+  const ctxTok = Number($("cfg-context").value);
+  patch.contextTokens = Number.isFinite(ctxTok) && ctxTok >= 1024 ? Math.floor(ctxTok) : null;
   const mt = Number($("cfg-maxTokens").value); patch.maxTokens = mt > 0 ? mt : null;
   const it = Number($("cfg-iterations").value); if (it) patch.maxIterations = it;
   const to = Number($("cfg-timeout").value); if (to) patch.requestTimeoutMs = to * 1000;

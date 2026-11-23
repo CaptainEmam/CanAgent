@@ -1213,9 +1213,21 @@ export class Agent {
     // (AGENT_CTX_TOKENS, test-only) replaces the probed n_ctx — the agent
     // BUDGETS as if the window were tiny while the real server keeps its full
     // context, forcing Tier1/Tier2 compaction to fire deterministically.
-    const effectiveCtx = this.cfg.ctxTokensOverride ?? this.serverCtxTokens;
+    // CONTEXT TOKENS (2026-11-23): user-configured contextTokens (total window
+    // in tokens) uses the SAME reserve formula as probed n_ctx. When BOTH a
+    // local server's probed n_ctx and a manual contextTokens exist, clamp with
+    // Math.min so a leftover 128k cloud setting never 400-crashes a 32k local
+    // server while still letting the user cap a local server lower.
+    const userCtx =
+      typeof this.cfg.contextTokens === "number" && Number.isFinite(this.cfg.contextTokens) && this.cfg.contextTokens >= 1024
+        ? Math.floor(this.cfg.contextTokens)
+        : null;
+    const probedCtx = this.serverCtxTokens;
+    const effectiveCtx =
+      this.cfg.ctxTokensOverride ??
+      (probedCtx && userCtx ? Math.min(probedCtx, userCtx) : (probedCtx ?? userCtx));
     if (!effectiveCtx) {
-      // no ctx knowledge yet → approximate the config char limit (latinish 4)
+      // no ctx knowledge yet → approximate the legacy config char limit (latinish 4)
       return Math.max(1024, Math.floor(this.cfg.contextCharLimit / 4));
     }
     // static margin: the chat-template framing + native tools schema are NOT
@@ -1237,47 +1249,76 @@ export class Agent {
     return Math.max(1024, Math.floor((effectiveCtx - reserve) / this.tokCorrection));
   }
 
-  /** Boot probe (llama.cpp `/props` + KoboldCpp `/api/extra/true_max_context_length`):
-   *  discovers the server's real `n_ctx` at boot so token budgeting is accurate
-   *  from round 1 without waiting for a 400 context-exceed error. */
-  probeServerContext(): void {
-    void (async () => {
-      const base = this.cfg.baseURL.replace(/\/+$/, "");
-      const root = base.replace(/\/v1$/i, "");
-      const applyCtx = (nctx: number) => {
-        if (nctx >= 1024 && !this.serverCtxTokens) {
-          this.serverCtxTokens = nctx;
-          if (nctx < 20000)
-            this.ui.warn(`⚠ server context = ${nctx} tokens — prompts are auto-budgeted to fit (compaction active). For large projects raise the server's context size (-c).`);
-          return true;
+  getServerCtxTokens(): number | null {
+    return this.serverCtxTokens;
+  }
+
+  /** Boot & reconnect probe (llama.cpp `/props` + KoboldCpp `/api/extra/true_max_context_length`):
+   *  discovers the server's real `n_ctx` so token budgeting is accurate from
+   *  round 1 without waiting for a 400 context-exceed error.
+   *  `force=true` refreshes the cached value (e.g. after baseURL/model change). */
+  probeServerContext(force = false): void {
+    void this.probeServerContextAsync(8000, force);
+  }
+
+  /** Fast localhost-only probe awaited before the first chat round when boot
+   *  probe ran before the user launched their local model server (.bat).
+   *  Skips remote cloud hosts immediately (0ms overhead on cloud APIs). */
+  async probeServerContextLocal(timeoutMs = 1200): Promise<number | null> {
+    if (this.serverCtxTokens) return this.serverCtxTokens;
+    try {
+      const h = new URL(this.cfg.baseURL).hostname.toLowerCase();
+      const local =
+        h === "localhost" || h === "::1" || h.endsWith(".local") ||
+        /^127\./.test(h) || /^10\./.test(h) || /^192\.168\./.test(h) || /^172\.(1[6-9]|2\d|3[01])\./.test(h) ||
+        !h.includes(".");
+      if (!local) return null;
+    } catch {
+      return null;
+    }
+    return this.probeServerContextAsync(timeoutMs, false);
+  }
+
+  private async probeServerContextAsync(timeoutMs: number, force: boolean): Promise<number | null> {
+    const base = this.cfg.baseURL.replace(/\/+$/, "");
+    const root = base.replace(/\/v1$/i, "");
+    const applyCtx = (nctx: number) => {
+      if (nctx >= 1024 && (force || !this.serverCtxTokens)) {
+        if (this.serverCtxTokens !== nctx) this.compactPin = null;
+        this.serverCtxTokens = nctx;
+        if (nctx < 20000 && !this.ctxBudgetWarned) {
+          this.ctxBudgetWarned = true;
+          this.ui.warn(`⚠ server context = ${nctx} tokens — prompts are auto-budgeted to fit (compaction active). For large projects raise the server's context size (-c).`);
         }
-        return false;
-      };
-      // 1. Try KoboldCpp's `/api/extra/true_max_context_length`
+        return true;
+      }
+      return false;
+    };
+    // 1. Try KoboldCpp's `/api/extra/true_max_context_length`
+    try {
+      const ctl = new AbortController();
+      const timer = setTimeout(() => ctl.abort(), timeoutMs);
+      const r = await fetch(root + "/api/extra/true_max_context_length", { signal: ctl.signal });
+      clearTimeout(timer);
+      if (r.ok) {
+        const j = (await r.json()) as { value?: number };
+        if (applyCtx(Number(j?.value) || 0)) return this.serverCtxTokens;
+      }
+    } catch { /* not KoboldCpp — try llama.cpp /props */ }
+    // 2. Try llama.cpp `/props` (both root and /v1-prefixed)
+    for (const url of [root + "/props", base + "/props"]) {
       try {
         const ctl = new AbortController();
-        const timer = setTimeout(() => ctl.abort(), 8000);
-        const r = await fetch(root + "/api/extra/true_max_context_length", { signal: ctl.signal });
+        const timer = setTimeout(() => ctl.abort(), timeoutMs);
+        const r = await fetch(url, { signal: ctl.signal });
         clearTimeout(timer);
-        if (r.ok) {
-          const j = (await r.json()) as { value?: number };
-          if (applyCtx(Number(j?.value) || 0)) return;
-        }
-      } catch { /* not KoboldCpp — try llama.cpp /props */ }
-      // 2. Try llama.cpp `/props` (both root and /v1-prefixed)
-      for (const url of [root + "/props", base + "/props"]) {
-        try {
-          const ctl = new AbortController();
-          const timer = setTimeout(() => ctl.abort(), 8000);
-          const r = await fetch(url, { signal: ctl.signal });
-          clearTimeout(timer);
-          if (!r.ok) continue;
-          const j = (await r.json()) as { default_generation_settings?: { n_ctx?: number }; model?: { n_ctx_train?: number } };
-          const nctx = Number(j?.default_generation_settings?.n_ctx) || Number(j?.model?.n_ctx_train) || 0;
-          if (applyCtx(nctx)) return;
-        } catch { /* unreachable — budget falls back to config */ }
-      }
-    })();
+        if (!r.ok) continue;
+        const j = (await r.json()) as { default_generation_settings?: { n_ctx?: number }; model?: { n_ctx_train?: number } };
+        const nctx = Number(j?.default_generation_settings?.n_ctx) || Number(j?.model?.n_ctx_train) || 0;
+        if (applyCtx(nctx)) return this.serverCtxTokens;
+      } catch { /* unreachable — budget falls back to config */ }
+    }
+    return this.serverCtxTokens;
   }
 
   /** Generation-cap probe (radical RCA, live-proven 29/10 21:5x): KoboldCpp's
@@ -1459,8 +1500,17 @@ export class Agent {
   }
 
   setConfig(cfg: Config) {
+    const endpointOrModelChanged = this.cfg.baseURL !== cfg.baseURL || this.cfg.model !== cfg.model;
+    const ctxChanged = this.cfg.contextTokens !== cfg.contextTokens || this.cfg.contextCharLimit !== cfg.contextCharLimit;
     this.cfg = cfg;
     this.provider = new OpenAIProvider(cfg);
+    if (endpointOrModelChanged) {
+      this.serverCtxTokens = null;
+      this.ctxBudgetWarned = false;
+      this.compactPin = null;
+    } else if (ctxChanged) {
+      this.compactPin = null;
+    }
     const wasNative = this.nativeTools;
     this.harmonyModel = /\b(gpt-oss|harmony)\b/i.test(cfg.model);
     this.gemmaModel = isGemmaModel(cfg.model);

@@ -610,8 +610,8 @@
           </div>
           <div class="gen-cards-grid">
             <label class="gen-card">
-              <span class="gen-card-top"><span class="perm-name" data-i18n="fContext">حجم السياق (أحرف)</span><span class="gen-unit mono">chars</span></span>
-              <input id="cfg-context" class="input mono" dir="ltr" type="number" min="5000" step="1000" />
+              <span class="gen-card-top"><span class="perm-name" data-i18n="fContext">حجم السياق (0 = تلقائي)</span><span class="gen-unit mono" id="cfg-context-unit">tokens</span></span>
+              <input id="cfg-context" class="input mono" dir="ltr" type="number" min="0" step="1024" placeholder="0 (auto)" />
             </label>
             <label class="gen-card">
               <span class="gen-card-top"><span class="perm-name" data-i18n="fMaxTokens">أقصى توليد (0 = بلا حد)</span><span class="gen-unit mono">tokens</span></span>

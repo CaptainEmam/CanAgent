@@ -97,6 +97,9 @@ export interface AgentConfig {
   maxIterations: number;
   requestTimeoutMs: number;
   maxTokens: number | null;
+  /** Optional explicit context window in TOKENS (null/absent = Auto: uses
+   *  probed server n_ctx on local backends, falls back to contextCharLimit/4). */
+  contextTokens?: number | null;
   contextCharLimit: number;
   permissions: Permissions;
   autoSession: boolean;
@@ -213,6 +216,9 @@ export interface Config {
   maxIterations: number;
   requestTimeoutMs: number;
   maxTokens: number | null;
+  /** Optional explicit context window in TOKENS (null/absent = Auto: uses
+   *  probed server n_ctx on local backends, falls back to contextCharLimit/4). */
+  contextTokens?: number | null;
   contextCharLimit: number;
   /** F8: wall-clock cap for one workflow run (resume/amend restart it). */
   workflowRunTimeoutMs: number;
@@ -338,7 +344,7 @@ export function loadConfig(): Config {
   }
   // DEEP AUDIT P2-4: hand-edited numeric fields as strings ("4096") were
   // serialized verbatim into the wire body. Coerce the known numerics.
-  for (const k of ["maxTokens", "nativeMaxTokens", "maxIterations", "requestTimeoutMs", "contextCharLimit", "workflowRunTimeoutMs", "retryAttempts", "retryBaseMs"] as const) {
+  for (const k of ["maxTokens", "nativeMaxTokens", "maxIterations", "requestTimeoutMs", "contextTokens", "contextCharLimit", "workflowRunTimeoutMs", "retryAttempts", "retryBaseMs"] as const) {
     const v = (raw as Record<string, unknown>)[k];
     if (typeof v === "string" && v.trim() !== "" && Number.isFinite(Number(v))) {
       (raw as Record<string, unknown>)[k] = Number(v);

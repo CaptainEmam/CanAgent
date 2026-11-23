@@ -190,6 +190,55 @@ const baseCfg = {
     }
   }
 
+  /* ── 7. Context Size in Tokens (Auto / Cloud / Local Clamp / Endpoint Reset / Re-probe) ── */
+  {
+    const http = require("node:http");
+    // 7a. Cloud / unprobed with explicit contextTokens=128000 subtracts reserve cleanly
+    const aCloud = new Agent({ ...baseCfg, contextTokens: 128000, maxTokens: 6144 }, mkUi());
+    const cloudBudget = aCloud.tokenBudget();
+    assert(cloudBudget > 80000 && cloudBudget < 120000, `contextTokens(cloud 128k): subtracts reserve + calibration (got ${cloudBudget})`);
+
+    // 7b. Local server probed at 32768 + leftover cloud contextTokens=128000 → clamped safely to 32768!
+    const aClamp = new Agent({ ...baseCfg, contextTokens: 128000, maxTokens: 6144 }, mkUi());
+    aClamp.serverCtxTokens = 32768;
+    const clampBudget = aClamp.tokenBudget();
+    const aAuto32k = new Agent({ ...baseCfg, contextTokens: null, maxTokens: 6144 }, mkUi());
+    aAuto32k.serverCtxTokens = 32768;
+    assert(clampBudget === aAuto32k.tokenBudget(), `contextTokens(local clamp): 128k setting safely clamped to probed 32k (${clampBudget})`);
+
+    // 7c. Local server probed at 32768 + smaller user cap 16384 → respects user's tighter cap
+    const aCap = new Agent({ ...baseCfg, contextTokens: 16384, maxTokens: 4096 }, mkUi());
+    aCap.serverCtxTokens = 32768;
+    assert(aCap.tokenBudget() < aAuto32k.tokenBudget(), "contextTokens(user cap): smaller manual cap than server n_ctx is honored");
+
+    // 7d. setConfig changing baseURL/model resets stale serverCtxTokens
+    aCap.setConfig({ ...baseCfg, baseURL: "https://api.openai.com/v1", model: "gpt-4o", contextTokens: 128000 });
+    assert(aCap.getServerCtxTokens() === null, "contextTokens(setConfig): changing endpoint resets stale serverCtxTokens");
+    assert(aCap.tokenBudget() > 80000, "contextTokens(setConfig): cloud budget immediately uses 128k after switch");
+
+    // 7e. Legacy config (no contextTokens, no probed n_ctx) still uses contextCharLimit / 4
+    const aLegacy = new Agent({ ...baseCfg, contextCharLimit: 64000 }, mkUi());
+    assert(aLegacy.tokenBudget() === 16000, `contextTokens(legacy fallback): 64000 chars → 16000 tokens (got ${aLegacy.tokenBudget()})`);
+
+    // 7f. probeServerContextLocal discovers n_ctx from mock /props when server starts late
+    const srv = http.createServer((req, res) => {
+      if (req.url === "/props") {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ default_generation_settings: { n_ctx: 32768 } }));
+        return;
+      }
+      res.writeHead(404); res.end();
+    });
+    const port = await new Promise((r) => srv.listen(0, "127.0.0.1", () => r(srv.address().port)));
+    try {
+      const aLate = new Agent({ ...baseCfg, baseURL: `http://127.0.0.1:${port}/v1`, contextTokens: null }, mkUi());
+      const found = await aLate.probeServerContextLocal(1200);
+      assert(found === 32768 && aLate.getServerCtxTokens() === 32768, `contextTokens(late-boot probe): discovered 32768 from /props (got ${found})`);
+    } finally {
+      srv.close();
+    }
+  }
+
   console.log(fail === 0 ? `\nRCA REGRESSION TESTS: ${pass} PASS / 0 FAIL` : `\nRCA REGRESSION TESTS: ${pass} PASS / ${fail} FAIL`);
   process.exit(fail ? 1 : 0);
 })().catch((e) => { console.error("HARNESS ERROR:", e.stack); process.exit(1); });
