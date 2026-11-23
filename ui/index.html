@@ -61,32 +61,34 @@
       </div>
 
       <div class="side-bottom">
-        <div class="side-group">
+        <div class="side-dock">
           <button class="ws-switch" id="btn-workspace" data-i18n-title="chooseFolder">
-            <span class="side-ico"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M1.8 4.1c0-.7.6-1.3 1.3-1.3h2.9l1.4 1.5h5.5c.7 0 1.3.6 1.3 1.3v6.2c0 .7-.6 1.3-1.3 1.3H3.1c-.7 0-1.3-.6-1.3-1.3V4.1z"/></svg></span>
-            <span class="ws-label" data-i18n="workspaceLabel">Workspace</span>
-            <span id="workspace-path" class="workspace-path" title="">—</span>
-            <span class="ws-chev"><svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M4 6.5L8 10.5l4-4"/></svg></span>
+            <span class="ws-ico-box"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round"><path d="M1.8 4.1c0-.7.6-1.3 1.3-1.3h2.9l1.4 1.5h5.5c.7 0 1.3.6 1.3 1.3v6.2c0 .7-.6 1.3-1.3 1.3H3.1c-.7 0-1.3-.6-1.3-1.3V4.1z"/></svg></span>
+            <span class="ws-meta">
+              <span class="ws-label" data-i18n="workspaceLabel">Workspace</span>
+              <span id="workspace-path" class="workspace-path" title="">—</span>
+            </span>
+            <span class="ws-chev"><svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M5 6l3-3 3 3M5 10l3 3 3-3"/></svg></span>
           </button>
           <div class="side-actions">
-            <button class="btn btn-ghost btn-sm" id="btn-undo" data-i18n-title="undoTitle">
-              <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6.5h6.5a3.5 3.5 0 010 7H6"/><path d="M5.5 4L3 6.5 5.5 9"/></svg>
+            <button class="side-dock-act" id="btn-undo" data-i18n-title="undoTitle">
+              <svg viewBox="0 0 16 16" width="13.5" height="13.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6.5h6.5a3.5 3.5 0 010 7H6"/><path d="M5.5 4L3 6.5 5.5 9"/></svg>
               <span data-i18n="undoBtn">تراجع</span>
             </button>
-            <button class="btn btn-ghost btn-sm" id="btn-workflows" data-i18n-title="workflowsTitle">
-              <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="2" width="5" height="5" rx="1"/><rect x="9" y="2" width="5" height="5" rx="1"/><rect x="2" y="9" width="5" height="5" rx="1"/><rect x="9" y="9" width="5" height="5" rx="1"/></svg>
+            <button class="side-dock-act" id="btn-workflows" data-i18n-title="workflowsTitle">
+              <svg viewBox="0 0 16 16" width="13.5" height="13.5" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="2" width="5" height="5" rx="1"/><rect x="9" y="2" width="5" height="5" rx="1"/><rect x="2" y="9" width="5" height="5" rx="1"/><rect x="9" y="9" width="5" height="5" rx="1"/></svg>
               <span data-i18n="workflows">سير العمل</span>
             </button>
           </div>
         </div>
 
-        <div class="sidebar-footer side-group">
+        <div class="sidebar-footer">
           <button class="footer-status" id="btn-recheck" data-i18n-title="recheckTitle">
             <span id="conn-dot" class="dot" title=""></span>
             <span id="conn-text" class="conn-text" data-i18n="checking">جارٍ الاتصال…</span>
           </button>
-          <button class="btn btn-ghost btn-sm btn-settings-trigger" id="btn-settings" title="Settings (Ctrl+,)">
-            <svg class="side-ico" viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M6.6 1.8h2.8l.4 1.6a4.6 4.6 0 011.2.7l1.6-.4 1.4 2.4-1.2 1.1a4.7 4.7 0 010 1.4l1.2 1.1-1.4 2.4-1.6-.4a4.6 4.6 0 01-1.2.7l-.4 1.6H6.6l-.4-1.6a4.6 4.6 0 01-1.2-.7l-1.6.4-1.4-2.4 1.2-1.1a4.7 4.7 0 010-1.4L2 5.9l1.4-2.4 1.6.4a4.6 4.6 0 011.2-.7z"/><circle cx="8" cy="8" r="2"/></svg>
+          <button class="btn-settings-trigger" id="btn-settings" title="Settings (Ctrl+,)">
+            <svg class="side-ico" viewBox="0 0 16 16" width="13.5" height="13.5" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M6.6 1.8h2.8l.4 1.6a4.6 4.6 0 011.2.7l1.6-.4 1.4 2.4-1.2 1.1a4.7 4.7 0 010 1.4l1.2 1.1-1.4 2.4-1.6-.4a4.6 4.6 0 01-1.2.7l-.4 1.6H6.6l-.4-1.6a4.6 4.6 0 01-1.2-.7l-1.6.4-1.4-2.4 1.2-1.1a4.7 4.7 0 010-1.4L2 5.9l1.4-2.4 1.6.4a4.6 4.6 0 011.2-.7z"/><circle cx="8" cy="8" r="2"/></svg>
             <span class="side-label-el" data-i18n="settings">الإعدادات</span>
           </button>
         </div>
