@@ -87,7 +87,8 @@ allowlist.
 ```
 
 - A PRESENT `allow` array is the absolute allowlist — even `[]` means nothing loads;
-  an ABSENT array means every discovered plugin loads.
+  an ABSENT `allow` array is **default-deny** at runtime (enable plugins explicitly in Settings).
+- `plugins.allowSkills` lists local/workspace skill names opted in by the user (default-OFF when absent or empty); `plugins.workflowsEnabled: true` opts into the 11 dynamic-workflow tool schemas (default-OFF to save ~2,000 context tokens).
 - `plugins.skillMaxChars` caps rendered skill bodies (default 12000); plugin tool
   outputs are capped at 50000 chars.
 

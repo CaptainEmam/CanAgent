@@ -293,7 +293,10 @@ const I18N = {
     sendFailed: "فشل إرسال المهمة", streamBroken: "انقطع بث الجولة في نص الطريق — الوكيل غالبًا لسه شغال في الخلفية (الجلسات بتتحفظ تلقائيًا)",
     attachTooBig: "ملف كبير (>300KB)", attachTooBigExtract: "ملف كبير (>12MB)", attachUnsupported: "صيغة غير مدعومة", attachEmpty: "نص فاضي",
     copy: "نسخ", copied: "✓ اتنسخ", failed: "فشل", confirmYes: "تأكيد", undoTitle: "تراجع عن آخر دفعة للوكيل (snapshot)",
-    secPlugins: "الإضافات (Plugins)",
+    secPlugins: "الإضافات والمهارات (Plugins & Skills)",
+    secSkills: "المهارات المدمجة (Skills)",
+    skillsHint: "كل المهارات معطّلة افتراضيًا — فعّل فقط ما تحتاجه لتوفير التوكنز ومنع الحقن التلقائي غير المرغوب.",
+    skLocal: "محلية", skWorkspace: "مساحة العمل",
     secReasoning: "مستوى التفكير (Reasoning)",
     reasoningName: "جهد الاستدلال — off يطفئ التفكير للنماذج الداعمة",
     reasoningHint: "off = أسرع تنفيذ وأقل حيرة للنماذج الداعمة (Qwen عبر /no_think، vLLM مباشرة) — يُطبَّق فوراً على كل النماذج.",
@@ -468,7 +471,10 @@ const I18N = {
     sendFailed: "Failed to send the task", streamBroken: "The turn stream broke mid-way — the agent is likely still running in the background (sessions auto-save)",
     attachTooBig: "File too large (>300KB)", attachTooBigExtract: "File too large (>12MB)", attachUnsupported: "Unsupported format", attachEmpty: "Empty text",
     copy: "Copy", copied: "✓ Copied", failed: "Failed", confirmYes: "Confirm", undoTitle: "Undo the agent last batch (shadow snapshot)",
-    secPlugins: "Plugins",
+    secPlugins: "Plugins & Skills",
+    secSkills: "Built-in Skills",
+    skillsHint: "All skills are OFF by default — enable only the ones you want to save tokens and avoid unwanted auto-injection.",
+    skLocal: "built-in", skWorkspace: "workspace",
     secReasoning: "Reasoning",
     reasoningName: "Reasoning effort — off disables thinking on supporting models",
     reasoningHint: "off = faster execution, less confusion on supporting models (Qwen via /no_think, vLLM native) — applies to every model instantly.",
@@ -6086,7 +6092,16 @@ async function refreshPlugins() {
     const d = await r.json();
     list.innerHTML = "";
     const t = I18N[S.lang];
-    const pluginsArr = d.plugins || [];
+    const pluginsArr = [
+      ...(d.plugins || []),
+      {
+        name: "workflows",
+        version: "1.0.0",
+        kind: "workflows",
+        tools: 11,
+        active: d.workflowsEnabled === true,
+      },
+    ];
     const syncPluginCount = () => {
       const total = pluginsArr.length;
       const active = list.querySelectorAll('input[type="checkbox"]:checked').length;
@@ -6102,14 +6117,17 @@ async function refreshPlugins() {
         p.tools ? p.tools + " " + t.plTools : "",
         p.servers ? p.servers + " MCP" : "",
         p.skills ? p.skills + " " + t.plSkills : "",
-        p.kind === "native" ? t.plNative : "",
+        (p.kind === "native" || p.kind === "workflows") ? t.plNative : "",
       ].filter(Boolean).join(" · ");
       // F10: the launch surface is visible BEFORE enabling — no checkbox hides a command
       const cmds = Array.isArray(p.commands) && p.commands.length
         ? `<span class="pcmd">${p.commands.map((c) => "▸ " + esc(c)).join("<br>")}</span>`
         : "";
+      const attr = p.kind === "workflows"
+        ? `data-workflows="1"`
+        : `data-name="${escAttr(p.name)}"`;
       el.innerHTML =
-        `<input type="checkbox" data-name="${escAttr(p.name)}" ${p.active ? "checked" : ""}/>` +
+        `<input type="checkbox" ${attr} ${p.active ? "checked" : ""}/>` +
         `<span class="pname">${esc(p.name)} <span class="pver">v${escAttr(p.version)}</span></span>` +
         `<span class="pmeta">${esc(meta)}</span>` + cmds;
       const box = el.querySelector("input");
@@ -6120,6 +6138,34 @@ async function refreshPlugins() {
       list.appendChild(el);
     }
     syncPluginCount();
+    const skList = $("cfg-skills-list");
+    if (skList) {
+      skList.innerHTML = "";
+      const skillsArr = d.skills || [];
+      const syncSkillCount = () => {
+        const total = skillsArr.length;
+        const active = skList.querySelectorAll('input[type="checkbox"]:checked').length;
+        const sHead = $("cfg-skills-count");
+        if (sHead) sHead.textContent = total ? `${active} / ${total}` : "";
+      };
+      for (const sk of skillsArr) {
+        const el = document.createElement("label");
+        el.className = "plugin-row" + (sk.active ? " on" : "");
+        const srcTag = sk.source === "workspace" ? (t.skWorkspace || "workspace") : (t.skLocal || "built-in");
+        el.title = sk.description || "";
+        el.innerHTML =
+          `<input type="checkbox" data-skill="${escAttr(sk.name)}" ${sk.active ? "checked" : ""}/>` +
+          `<span class="pname">${esc(sk.name)}</span>` +
+          `<span class="pmeta">${esc(srcTag)}</span>`;
+        const box = el.querySelector("input");
+        box.addEventListener("change", () => {
+          el.className = "plugin-row" + (box.checked ? " on" : "");
+          syncSkillCount();
+        });
+        skList.appendChild(el);
+      }
+      syncSkillCount();
+    }
     for (const s of d.skipped || []) {
       const el = document.createElement("div");
       el.className = "plugin-row disabled-row";
@@ -6194,12 +6240,16 @@ async function saveSettings() {
   // REASONING CONTROLLER — the selected level rides the config patch
   const rActive = document.querySelector("#cfg-reasoning button.active");
   if (rActive) patch.reasoning = { level: rActive.getAttribute("data-v") };
-  // PLUGIN SYSTEM — FULL explicit allow array from the per-plugin checkboxes
+  // PLUGIN SYSTEM — FULL explicit allow array + workflowsEnabled + allowSkills
   const boxes = document.querySelectorAll("#cfg-plugins-list input[type=checkbox][data-name]");
-  if (boxes.length) {
+  const wfBox = document.querySelector('#cfg-plugins-list input[type=checkbox][data-workflows="1"]');
+  const skBoxes = document.querySelectorAll("#cfg-skills-list input[type=checkbox][data-skill]");
+  if (boxes.length || wfBox || skBoxes.length) {
     patch.plugins = {
       enabled: true,
-      allow: Array.from(boxes).filter((b) => b.checked).map((b) => b.getAttribute("data-name")),
+      ...(boxes.length ? { allow: Array.from(boxes).filter((b) => b.checked).map((b) => b.getAttribute("data-name")) } : {}),
+      ...(wfBox ? { workflowsEnabled: wfBox.checked === true } : {}),
+      ...(skBoxes.length ? { allowSkills: Array.from(skBoxes).filter((b) => b.checked).map((b) => b.getAttribute("data-skill")) } : {}),
     };
   }
 

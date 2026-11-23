@@ -216,8 +216,18 @@ export function discoverSkills(
 export class SkillRegistry {
   private entries: SkillEntry[] = [];
 
-  refresh(localSkillsDir: string, plugins: DiscoveredPlugin[], workspaceSkillsDir?: string): void {
-    this.entries = discoverSkills(localSkillsDir, plugins, workspaceSkillsDir);
+  refresh(localSkillsDir: string, plugins: DiscoveredPlugin[], workspaceSkillsDir?: string, allowSkills?: readonly string[]): void {
+    const all = discoverSkills(localSkillsDir, plugins, workspaceSkillsDir);
+    if (allowSkills === undefined) {
+      this.entries = all;
+      return;
+    }
+    const allowed = new Set(allowSkills.map((s) => s.trim().toLowerCase()).filter(Boolean));
+    // Plugin-bundled skills ride their explicitly allowed plugin; local and
+    // workspace skills are strict opt-in (default-OFF unless in allowSkills).
+    this.entries = all.filter((e) =>
+      (e.source !== "local" && e.source !== "workspace") || allowed.has(e.name.toLowerCase()),
+    );
   }
 
   list(): SkillEntry[] {

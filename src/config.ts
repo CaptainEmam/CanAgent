@@ -39,6 +39,12 @@ export interface PluginsConfig {
   approvedSkills?: Array<{ name: string; hash: string }>;
   /** Cap (chars) for a skill body returned by the `skill` tool. */
   skillMaxChars?: number;
+  /** Local/workspace skill names explicitly enabled by the user in Settings
+   *  (opt-in / default-OFF when absent or empty, matching plugins.allow). */
+  allowSkills?: string[];
+  /** Include the 11 built-in dynamic-workflow tool schemas (default OFF / false
+   *  when absent; set true in Settings to opt into dynamic workflows). */
+  workflowsEnabled?: boolean;
   /** Headless-first: the managed browser runs INVISIBLE and its ONLY UI is
    *  the interactive Browser side panel (no external window). Set false to
    *  also pop a real browser window. */

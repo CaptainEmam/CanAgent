@@ -630,6 +630,47 @@ const baseCfg = {
     }
   }
 
+  /* ── 16. Plugins & Skills Toggle Control (disabledSkills + workflowsEnabled) & Skill Hygiene ── */
+  {
+    const { SkillRegistry } = require("../dist/plugins/skills.js");
+    const repoRoot = path.resolve(__dirname, "..");
+    const skillsDir = path.join(repoRoot, "skills");
+
+    // (16a) Skill hygiene: testing skill has no hardcoded FastAPI User/Project/Task model leak & mentions GUI modal mocking
+    const testingMd = fs.readFileSync(path.join(skillsDir, "testing", "SKILL.md"), "utf8");
+    assert(!testingMd.includes("from app.models import User, Project, Task"),
+      "skill-hygiene: testing/SKILL.md no longer leaks FastAPI User/Project/Task conftest onto non-FastAPI apps");
+    assert(testingMd.includes("messagebox"), "skill-hygiene: testing/SKILL.md warns to mock GUI modal dialogs in headless tests");
+    const winMd = fs.readFileSync(path.join(skillsDir, "windows-cmd", "SKILL.md"), "utf8");
+    assert(!winMd.includes("EXIST here via Git for Windows"),
+      "skill-hygiene: windows-cmd/SKILL.md no longer falsely claims Unix binaries exist on PATH");
+    const cwMd = fs.readFileSync(path.join(skillsDir, "code-writing", "SKILL.md"), "utf8");
+    assert(cwMd.includes("Call the `plan` tool FIRST"), "skill-hygiene: code-writing/SKILL.md aligns with plan-first gate");
+
+    // (16b) SkillRegistry honors allowSkills (default-OFF when []; only opted-in skills load)
+    const regOff = new SkillRegistry();
+    regOff.refresh(skillsDir, [], undefined, []);
+    assert(regOff.list().length === 0 && regOff.discoveryLine() === "",
+      "skills-toggle: empty allowSkills loads 0 local skills and empty discoveryLine()");
+    assert(regOff.matchForTask("write tests and verify calculator") === null,
+      "skills-toggle: unenabled skill never auto-injects via matchForTask()");
+
+    const regOn = new SkillRegistry();
+    regOn.refresh(skillsDir, [], undefined, ["debugging"]);
+    assert(regOn.list().length === 1 && regOn.list()[0].name === "debugging",
+      "skills-toggle: allowSkills=['debugging'] loads ONLY debugging");
+    assert(regOn.discoveryLine().includes("- debugging") && !regOn.discoveryLine().includes("- testing"),
+      "skills-toggle: discoveryLine() includes only opted-in skills");
+
+    // (16c) workflowsEnabled is default-OFF (absent/false = 0 workflow schemas; true = all 11)
+    const aWfDefault = new Agent({ ...baseCfg, nativeTools: true, plugins: { enabled: false } }, mkUi());
+    const aWfOn = new Agent({ ...baseCfg, nativeTools: true, plugins: { enabled: false, workflowsEnabled: true } }, mkUi());
+    const wfDefaultCount = aWfDefault.toolSchemas().filter((s) => s.function.name.includes("workflow")).length;
+    const wfOnCount = aWfOn.toolSchemas().filter((s) => s.function.name.includes("workflow")).length;
+    assert(wfDefaultCount === 0 && wfOnCount >= 10,
+      `workflows-toggle: default-OFF omits workflow schemas (got ${wfDefaultCount}), workflowsEnabled=true enables all ${wfOnCount}`);
+  }
+
   console.log(fail === 0 ? `\nRCA REGRESSION TESTS: ${pass} PASS / 0 FAIL` : `\nRCA REGRESSION TESTS: ${pass} PASS / ${fail} FAIL`);
   process.exit(fail ? 1 : 0);
 })().catch((e) => { console.error("HARNESS ERROR:", e.stack); process.exit(1); });

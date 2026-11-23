@@ -70,7 +70,7 @@ recorded as skipped (with a reason) when:
 - **No manifest** — none of `.canagent-plugin/plugin.json`, `.claude-plugin/plugin.json`,
   `manifest.json` exists in the version dir.
 - **`not in plugins.allow`** — a PRESENT `plugins.allow` array is the absolute
-  allowlist (even `[]` = nothing loads); an ABSENT array means everything loads. The
+  allowlist (even `[]` = nothing loads); an ABSENT array is **default-deny** at runtime. The
   native `browser` and `computer` plugins pass through the same gate.
 - **`plugins.enabled` is not `true`** — no store plugins are attempted at all.
 - **No stdio servers or skills usable** — a pure-http plugin (or one with nothing
@@ -91,8 +91,7 @@ message — and catastrophic commands are blocked in code regardless of permissi
 
 ## 6. Context trimming
 
-- `contextCharLimit` (default 200000 chars) bounds the conversation; history is
-  trimmed automatically when exceeded.
+- `contextTokens` (`0`/null = Auto, probed from local server `n_ctx`) and `contextCharLimit` (legacy fallback) bound the conversation; history is trimmed automatically when exceeded.
 - The AGENTS.md project memory and the task state survive compaction — they are
   re-injected rather than lost.
 - Plugin tool outputs are capped at 50000 chars (truncated with a notice); skill

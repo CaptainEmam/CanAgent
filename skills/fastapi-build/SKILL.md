@@ -39,3 +39,13 @@
 ## VERIFICATION RHYTHM
 models → schemas → auth → main → tests → `run_tests` (baseline) → fix → full green → teardown any spawned server.
 Write 2 files per round max; run an import check after each pair (`python -c "import app.main"`).
+
+## ASYNC TEST SCAFFOLD (pytest-asyncio + SQLAlchemy 2.0)
+- `pytest.ini` in project root:
+  ```ini
+  [pytest]
+  asyncio_mode = auto
+  asyncio_default_fixture_loop_scope = session
+  ```
+- In `tests/conftest.py`, ALWAYS import all model classes BEFORE `Base.metadata.create_all` (otherwise `Base.metadata` is empty and no tables are created), and dispose the async engine on fixture teardown.
+- Fixtures are injected as test parameters (`async def test_x(client):`), never called as `async with client()`.

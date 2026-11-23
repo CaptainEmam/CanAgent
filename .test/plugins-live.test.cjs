@@ -26,7 +26,7 @@ const cfg = { model: "koboldcpp/gpt-oss-20b-F16", baseURL: "http://127.0.0.1:999
   // is auto-approved here (the gate itself is plugin-trust's subject).
   const host = new PluginHost(FIXTURE_ROOT);
   const warns = [];
-  await host.start({ enabled: true, allow: ["fixture-host"], skillMaxChars: 12000 }, ROOT, (m) => warns.push(m), undefined, async () => true);
+  await host.start({ enabled: true, allow: ["fixture-host"], allowSkills: ["local-demo"], skillMaxChars: 12000 }, ROOT, (m) => warns.push(m), undefined, async () => true);
 
   const names = host.tools.map((t) => t.spec.name);
   assert(names.filter((n) => n.startsWith("mcp__fixture-host__")).length === 3, `host: MCP tools extracted from the live server (got ${names.filter((n) => n.startsWith("mcp__fixture-host__")).length})`);
@@ -85,12 +85,18 @@ const cfg = { model: "koboldcpp/gpt-oss-20b-F16", baseURL: "http://127.0.0.1:999
   assert(sys.includes("# AVAILABLE SKILLS") && sys.includes("canagent-config"), "agent: skill discovery line injected into the system prompt");
   await agent.pluginHost.shutdown();
 
-  // (f) enabled:false → no plugin tools, but the skill tool + local skills stay
+  // (f) enabled:false + absent allowSkills → default-OFF: no MCP tools, no local skills, no skill tool
   const agent2 = new Agent({ ...cfg, plugins: { enabled: false } }, mkUi());
   await agent2.ensurePlugins();
   assert(![...agent2.tools.keys()].some((n) => n.startsWith("mcp__")), "agent: plugins disabled → no MCP tools");
-  assert(agent2.tools.has("skill") && agent2.pluginHost.skills.list().some((s) => s.source === "local"), "agent: disabled plugins still leaves local skills + skill tool");
+  assert(!agent2.tools.has("skill") && agent2.pluginHost.skills.list().length === 0, "agent: absent allowSkills → default-OFF (0 local skills, no skill tool)");
   await agent2.pluginHost.shutdown();
+
+  // (g) enabled:false + explicit allowSkills → only the opted-in local skill loads
+  const agent3 = new Agent({ ...cfg, plugins: { enabled: false, allowSkills: ["testing"] } }, mkUi());
+  await agent3.ensurePlugins();
+  assert(agent3.tools.has("skill") && agent3.pluginHost.skills.list().length === 1 && agent3.pluginHost.skills.list()[0].name === "testing", "agent: explicit allowSkills loads ONLY the opted-in local skill");
+  await agent3.pluginHost.shutdown();
 
   setWorkspace(prevCwd);
 

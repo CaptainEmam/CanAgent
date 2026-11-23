@@ -18,6 +18,7 @@ import { Agent } from "../agent/agent";
 import { ServerUi } from "./ui";
 import { getCwd, setWorkspace } from "../runtime";
 import { loadPlugins } from "../plugins/loader";
+import { discoverSkills } from "../plugins/skills";
 import { nativePluginMetas } from "../plugins";
 import { attachPanelStream, ensureBrowserRunning, browserPanelInput, browserPanelNavigate } from "../plugins/browser/tools";
 import { OpenAIProvider, getUsage, resetUsage, type NativeToolCall } from "../providers/openai";
@@ -427,6 +428,16 @@ function patchConfig(patch: Record<string, unknown>): { ok: boolean; error?: str
     }
     if (typeof p.skillMaxChars === "number") merged.skillMaxChars = p.skillMaxChars;
     if (typeof p.browserHeadless === "boolean") merged.browserHeadless = p.browserHeadless;
+    if (Array.isArray(p.allowSkills)) {
+      const as = p.allowSkills.map((s) => String(s).trim()).filter(Boolean);
+      const prevAs = Array.isArray(prev.allowSkills) ? prev.allowSkills : [];
+      if (as.join("\u0000") !== prevAs.join("\u0000")) pluginsChanged = true;
+      merged.allowSkills = as;
+    }
+    if (typeof p.workflowsEnabled === "boolean") {
+      if ((prev.workflowsEnabled === true) !== p.workflowsEnabled) pluginsChanged = true;
+      merged.workflowsEnabled = p.workflowsEnabled;
+    }
     if ((merged.enabled !== false) !== (prev.enabled !== false)) pluginsChanged = true;
     next.plugins = merged;
     patch.plugins = merged;
@@ -915,11 +926,25 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
           active: isActive(m.name),
         })),
       ];
+      // Discover local engine skills + workspace skills (.canagent/skills) so
+      // users can explicitly opt into only the skills they want (default-OFF).
+      const allowSkills = Array.isArray(pcfg?.allowSkills) ? pcfg!.allowSkills! : [];
+      const allowSkillsSet = new Set(allowSkills.map((s) => s.trim().toLowerCase()));
+      const rawSkills = discoverSkills(path.join(root, "skills"), [], path.join(getCwd(), ".canagent", "skills"));
+      const skills = rawSkills.map((s) => ({
+        name: s.name,
+        description: s.description,
+        source: s.source,
+        active: allowSkillsSet.has(s.name.toLowerCase()),
+      }));
       return json(res, 200, {
         enabled: pcfg?.enabled === true,
         allowAll: allow === null, // F10: absent allow now means NOTHING runs — the panel reflects default-deny
         allow,
+        allowSkills,
+        workflowsEnabled: pcfg?.workflowsEnabled === true,
         plugins,
+        skills,
         skipped: discovered.skipped,
       });
     }

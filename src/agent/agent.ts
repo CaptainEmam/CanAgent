@@ -20,7 +20,7 @@ import { createSubagent } from "./subagent";
 // F1: workflow subagents must ride the SAME permission gates as this loop —
 // the engine module has no path back into agent.ts (no cycle; it lazily
 // imports toolparse only), so the gate flows outward through configure().
-import { workflowEngine } from "../workflow/engine";
+import { workflowEngine, WORKFLOW_LIFECYCLE_TOOLS } from "../workflow/engine";
 import type { WorkflowPermissionGate } from "../types";
 import { createRescuer, rescueEnabled, type RescuePayload, type Rescuer } from "./rescue";
 import { buildRoundBase, compressToolMsg, sanitizeToolPairs, estimateRoundTokens, renderSessionFiles } from "./round-context";
@@ -1581,8 +1581,9 @@ export class Agent {
         : /^(?:replaceAll|append|allow_full|full|includeHidden)$/i.test(k) || /\bboolean\b/i.test(desc)
           ? "boolean"
           : "string";
+    const hideWorkflows = this.cfg.plugins?.workflowsEnabled !== true;
     return [...this.tools.values()]
-      .filter((t) => !t.spec.internal)
+      .filter((t) => !t.spec.internal && (!hideWorkflows || !WORKFLOW_LIFECYCLE_TOOLS.has(t.spec.name)))
       .map((t) => ({
       type: "function",
       function: {

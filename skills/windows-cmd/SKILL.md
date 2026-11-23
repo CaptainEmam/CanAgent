@@ -4,7 +4,7 @@
 ## SYNTAX LAWS (the lint rejects violations BEFORE execution — read its hint, rewrite once)
 1. Double quotes ONLY. Single quotes, `$()`, `${}`, backticks are cmd.exe poison.
 2. Discard to `NUL` (never `/dev/null`). Chains with `&&`. `2>&1` redirection is valid.
-3. Unix binaries (ls/cat/rm/mv/cp/grep/head/tail/tee) EXIST here via Git for Windows — but the NATIVE tools (read/grep/list/walk/glob) are faster and output-capped. Prefer them.
+3. Do NOT assume Unix binaries (`ls`, `cat`, `rm`, `mv`, `cp`, `grep`, `head`, `tail`, `tee`, `xargs`) exist on PATH — `cmd.exe` does not ship them and the Windows linter rejects missing ones. ALWAYS prefer CanAgent's native tools (`read`, `grep`, `list`, `walk`, `glob`).
 4. Environment variables: `%VAR%` (cmd) — never `${VAR}`.
 5. Setting env for one command: `set PYTHONPATH=. && pytest tests/` (no export).
 

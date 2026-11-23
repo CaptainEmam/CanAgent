@@ -298,18 +298,25 @@ export class PluginHost {
       });
     }
 
-    tools.push(makeSkillTool(this.skills, () => this.skillCap));
+    // skills: plugin skills (from explicitly allowed plugins) + opt-in local &
+    // workspace skills (default-OFF unless explicitly listed in allowSkills)
+    const allowSkills = Array.isArray(cfg?.allowSkills) ? cfg!.allowSkills! : [];
+    this.skills.refresh(
+      path.join(this.projectRoot, "skills"),
+      this.plugins,
+      path.join(workspace, ".canagent", "skills"),
+      allowSkills,
+    );
+    if (this.skills.list().length > 0) {
+      tools.push(makeSkillTool(this.skills, () => this.skillCap));
+    }
     this.toolsList = tools;
     this.rebuildSuffixMap();
-
-    // skills: plugin skills + WORKSPACE skills (.canagent/skills/ — C5
-    // per-freezer design) + local engine skills, one registry
-    this.skills.refresh(path.join(this.projectRoot, "skills"), this.plugins, path.join(workspace, ".canagent", "skills"));
 
     installExitHook();
     liveHosts.add(this);
 
-    const toolCount = tools.length - 1; // exclude the skill tool
+    const toolCount = tools.filter((t) => t.spec.name !== "skill").length;
     const skillCount = this.skills.list().length;
     if (skipped.some((s) => s.name === "*")) {
       log(`⚠ plugins: plugins.allow missing — DEFAULT-DENY, nothing loads. Enable plugins explicitly in settings.`);
