@@ -93,7 +93,7 @@ const OK_OUT = "stdout:\nhello\nexit code: 0 (success)";
   assert(hv.warn && hv.warn.includes("30s"), "hang #1: ui warn announces the fast-fail budget");
   assert(h.suspected, "hang #1: suspected=true");
   hv = h.observe("exit code: ? (killed: TOOL TIMEOUT — the command hung 30s with no exit)");
-  assert(hv.inject && hv.inject.includes("[environment hang]") && hv.inject.includes("NOT your code"), "hang #2: diagnosis injected (shell stuck, not the code)");
+  assert(hv.inject && hv.inject.includes("[command hang]") && hv.inject.includes("messagebox"), "hang #2: diagnosis injected (guides checking blocking GUI/input/loops + shell)");
   assert(!hv.stall, "hang #2: no stall yet");
   hv = h.observe("exit code: ? (killed: TOOL TIMEOUT — the command hung 30s with no exit)");
   assert(hv.stall === true, "hang #3: STALL — turn ends honestly");

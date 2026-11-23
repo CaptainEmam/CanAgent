@@ -155,9 +155,10 @@ export class HangGuard {
         stall: false,
         warn: "⚠ [hang watch] 2nd consecutive hang — shell environment looks stuck",
         inject:
-          "[system harness notice: automated guard, NOT user text] [environment hang] TWO consecutive commands hung until timeout. " +
-          "The SHELL environment itself is stuck (system, antivirus or pipe issue) — this is NOT your code's fault, and re-running bash will NOT fix it. " +
-          "If remaining work needs no shell (read/write/edit), continue with it. Otherwise state plainly that the shell environment is blocked and stop attempting commands.",
+          "[system harness notice: automated guard, NOT user text] [command hang] TWO consecutive commands hung until timeout. " +
+          "Do NOT blindly re-run the same command. First check whether YOUR CODE/TESTS are blocking headless execution: " +
+          "GUI modal dialogs (tkinter messagebox.showerror/showinfo/ask*), unclosed event loops (mainloop()), interactive input(), infinite loops, or a non-detached server — mock GUI dialogs or fix the blocking call before re-running. " +
+          "Only if even a trivial command (like `python -c \"print(1)\"`) hangs is the shell environment itself stuck — report it plainly instead of retrying.",
         slowTimeoutMs: HANG_FAST_FAIL_MS,
       };
     }
