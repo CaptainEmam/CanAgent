@@ -314,8 +314,8 @@ function langTail(history: Array<{ role: string; content: string }>): string {
   const last = lastRealUserText(history);
   const arabic = /[\u0600-\u06FF]/.test(last);
   return arabic
-    ? "\n\n[language law] Your reply to the user must be in ARABIC — the user's last real message is Arabic. English system nudges never change your reply language."
-    : "\n\n[language law] Your reply to the user must be in ENGLISH ONLY — the user's last real message is English. Arabic replies are FORBIDDEN. Arabic system text never changes your reply language.";
+    ? "\n\n[language law] Mirror the user's language: the user's latest message is in ARABIC — write your plan fields, narration, and final reply in ARABIC. English system notices never change your reply language."
+    : "\n\n[language law] Mirror the user's language: the user's latest message is in ENGLISH — write ALL reasoning, plan fields, narration, and your final reply in ENGLISH ONLY.";
 }
 
 const CHURN_PAUSE = (file: string): string =>
@@ -4071,15 +4071,28 @@ export class Agent {
       }
       if (this.harmonyFamily && call.name === "edit" && /oldString and newString are identical/i.test(msg)) {
         const p = typeof call.args.path === "string" ? call.args.path.trim() : "";
-        if (p) this.forceWriteOnlyForFile = p;
+        // LARGE-FILE DEADLOCK FIX (RCA 2026-11-23): only force full-file `write`
+        // on SMALL files (<= 80 lines). On large files (e.g. 350+ lines), locking
+        // out `edit` directly contradicts the >100-line chunking rule and blocks
+        // genuinely different subsequent edits until the 12-round cap kills the turn.
+        let lineCount = 0;
+        if (p) {
+          try {
+            const abs = path.isAbsolute(p) ? p : path.resolve(getCwd(), p);
+            lineCount = fs.readFileSync(abs, "utf8").split("\n").length;
+          } catch { lineCount = 0; }
+        }
+        if (p && lineCount > 0 && lineCount <= 80) {
+          this.forceWriteOnlyForFile = p;
+        }
         // LIVE session 29/10 death-loop: identical edit → identical write →
         // NO-OP → analysis → identical edit again. The missing instruction was
         // WHAT must actually change: diagnose first, then a REAL difference.
         out +=
           "\n\nThe edit failed because oldString matches newString — you pasted the SAME text in both fields, so this attempt changes NOTHING. " +
           "STOP re-issuing blindly. Diagnosis BEFORE edits: run the failing test (or `python -c \"import …\"`) and read the REAL traceback, " +
-          "then run read on the exact file/line it names, then write the file with the broken construction GENUINELY replaced " +
-          "(e.g. a deprecated/removed API call swapped for the correct one). If you cannot state in one sentence WHAT the new text fixes, " +
+          "then run read on the exact file/line it names, then apply a GENUINELY DIFFERENT replacement " +
+          "(e.g. a broken expression or API call swapped for the correct one). If you cannot state in one sentence WHAT the new text fixes, " +
           "you have not diagnosed it yet — do not touch the file again until you can.";
         this.ui.warn("⚠ edit failed (oldString == newString) — model directed to real traceback + genuinely different code");
       }

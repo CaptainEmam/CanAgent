@@ -564,6 +564,72 @@ const baseCfg = {
     assert(gp.includes("call the plan tool FIRST (before your first write/edit)"), "prompt(gemma): explicitly instructs calling plan FIRST");
   }
 
+  /* ── 15. Large-File forceWriteOnly Deadlock Fix + Clean English/Arabic Language Mirroring ── */
+  {
+    const prevCwd = getCwd();
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "canagent-forcewrite-"));
+    setWorkspace(tmp);
+    try {
+      // (15a) On a large file (>80 lines), an identical edit does NOT permanently lock out genuine subsequent edits
+      const bigFile = path.join(tmp, "calculator_logic.py");
+      fs.writeFileSync(bigFile, Array.from({ length: 120 }, (_, i) => `val_${i} = ${i}`).join("\n") + "\n", "utf8");
+      const uiF = mkUi();
+      const aF = new Agent({ ...baseCfg, model: "GLM-4.7-Flash-UD-Q4_K_XL.gguf", nativeTools: true, maxIterations: 6 }, uiF);
+      aF.setTaskState({ objective: "fix calculator_logic.py", files: "calculator_logic.py: editing", nextStep: "edit" });
+      let r = 0;
+      aF.provider = {
+        chatToolsStream: async () => {
+          r++;
+          if (r === 1) {
+            return {
+              content: "",
+              finishReason: "tool_calls",
+              toolCalls: [{ id: "e1", name: "edit", args: { path: "calculator_logic.py", oldString: "val_10 = 10", newString: "val_10 = 10" } }],
+            };
+          }
+          if (r === 2) {
+            return {
+              content: "",
+              finishReason: "tool_calls",
+              toolCalls: [{ id: "e2", name: "edit", args: { path: "calculator_logic.py", oldString: "val_10 = 10", newString: "val_10 = 999" } }],
+            };
+          }
+          return { content: "Fixed val_10 cleanly.", finishReason: "stop" };
+        },
+      };
+      await aF.run("fix val_10");
+      assert(fs.readFileSync(bigFile, "utf8").includes("val_10 = 999"),
+        "forceWriteOnly: large file (>80 lines) allows genuine different edit after identical-edit error");
+      assert(!uiF.warns.some((w) => w.includes("[edit blocked]")),
+        "forceWriteOnly: large file does NOT deadlock edit tool into impossible full-file write");
+
+      // (15b) English user prompt → native system prompt has zero Arabic script priming & English langTail does not mention "Arabic"
+      const aEn = new Agent({ ...baseCfg, model: "GLM-4.7-Flash-UD-Q4_K_XL.gguf", nativeTools: true, maxIterations: 3 }, mkUi());
+      aEn.provider = {
+        chatToolsStream: async () => ({ content: "Hello!", finishReason: "stop" }),
+      };
+      await aEn.run("create a modern scientific calculator");
+      const sysEn = aEn.history[0]?.content || "";
+      assert(!/[\u0600-\u06FF]/.test(sysEn), "language(en): native system prompt contains ZERO Arabic characters on English prompt");
+      const tailEn = sysEn.slice(sysEn.lastIndexOf("[language law]"));
+      assert(tailEn.includes("ENGLISH ONLY") && !/arabic/i.test(tailEn),
+        "language(en): English langTail enforces ENGLISH ONLY without pink-elephant 'Arabic' priming");
+
+      // (15c) Arabic user prompt → Arabic langTail enforces ARABIC
+      const aAr = new Agent({ ...baseCfg, model: "GLM-4.7-Flash-UD-Q4_K_XL.gguf", nativeTools: true, maxIterations: 3 }, mkUi());
+      aAr.provider = {
+        chatToolsStream: async () => ({ content: "مرحباً!", finishReason: "stop" }),
+      };
+      await aAr.run("اعملي آلة حاسبة علمية");
+      const sysAr = aAr.history[0]?.content || "";
+      const tailAr = sysAr.slice(sysAr.lastIndexOf("[language law]"));
+      assert(tailAr.includes("ARABIC"), "language(ar): Arabic user prompt sets ARABIC language law");
+    } finally {
+      setWorkspace(prevCwd);
+      try { fs.rmSync(tmp, { recursive: true, force: true }); } catch { /* ignore */ }
+    }
+  }
+
   console.log(fail === 0 ? `\nRCA REGRESSION TESTS: ${pass} PASS / 0 FAIL` : `\nRCA REGRESSION TESTS: ${pass} PASS / ${fail} FAIL`);
   process.exit(fail ? 1 : 0);
 })().catch((e) => { console.error("HARNESS ERROR:", e.stack); process.exit(1); });
