@@ -379,12 +379,16 @@
     <div class="settings-page" role="dialog" aria-modal="true">
       <aside class="settings-nav">
         <div class="settings-nav-head">
-          <button class="nav-back-btn" id="btn-close-settings" data-i18n-title="exitBtn">
-            <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M10 3.5 5.5 8l4.5 4.5"/></svg>
+          <button type="button" class="nav-back-btn" id="btn-close-settings" data-i18n-title="exitBtn">
+            <svg viewBox="0 0 16 16" width="13.5" height="13.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M10 3.5 5.5 8l4.5 4.5"/></svg>
             <span data-i18n="backWorkspace">العودة للعمل</span>
+            <span class="nav-kbd mono">Esc</span>
           </button>
+        </div>
+
+        <div class="settings-nav-title-row">
+          <span class="settings-nav-title" data-i18n="settings">الإعدادات</span>
           <span id="save-ok" class="save-ok">✓</span>
-          <button class="nav-btn nav-save" id="btn-save-settings-top" data-i18n="saveBtn">حفظ</button>
         </div>
 
         <div class="settings-search-wrap">
@@ -393,20 +397,20 @@
         </div>
 
         <div class="snav-group-label" data-i18n="sgrpPrefs">التخصيص والمظهر</div>
-        <button class="snav active" data-sec="sec-general"><span class="snav-ico"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><circle cx="8" cy="8" r="2.3"/><path d="M8 1.6v2.2M8 12.2v2.2M1.6 8h2.2M12.2 8h2.2M3.5 3.5L5 5M11 11l1.5 1.5M12.5 3.5L11 5M5 11l-1.5 1.5"/></svg></span><span data-i18n="secGeneral">عام والمظهر</span></button>
-        <button class="snav" data-sec="sec-timeline"><span class="snav-ico"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><rect x="2.2" y="2.4" width="11.6" height="3.2" rx="1"/><rect x="2.2" y="6.8" width="11.6" height="3.2" rx="1"/><rect x="2.2" y="11.2" width="7.4" height="2.6" rx="1"/></svg></span><span data-i18n="secTimeline">التايم لاين والبطاقات</span></button>
-        <button class="snav" data-sec="sec-workspace"><span class="snav-ico"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M1.8 4.1c0-.7.6-1.3 1.3-1.3h2.9l1.4 1.5h5.5c.7 0 1.3.6 1.3 1.3v6.2c0 .7-.6 1.3-1.3 1.3H3.1c-.7 0-1.3-.6-1.3-1.3V4.1z"/></svg></span><span data-i18n="secWorkspace">مجلد العمل</span></button>
+        <button type="button" class="snav active" data-sec="sec-general"><span class="snav-ico"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><circle cx="8" cy="8" r="2.3"/><path d="M8 1.6v2.2M8 12.2v2.2M1.6 8h2.2M12.2 8h2.2M3.5 3.5L5 5M11 11l1.5 1.5M12.5 3.5L11 5M5 11l-1.5 1.5"/></svg></span><span class="snav-lbl" data-i18n="secGeneral">عام والمظهر</span></button>
+        <button type="button" class="snav" data-sec="sec-timeline"><span class="snav-ico"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><rect x="2.2" y="2.4" width="11.6" height="3.2" rx="1"/><rect x="2.2" y="6.8" width="11.6" height="3.2" rx="1"/><rect x="2.2" y="11.2" width="7.4" height="2.6" rx="1"/></svg></span><span class="snav-lbl" data-i18n="secTimeline">التايم لاين والبطاقات</span></button>
+        <button type="button" class="snav" data-sec="sec-workspace"><span class="snav-ico"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M1.8 4.1c0-.7.6-1.3 1.3-1.3h2.9l1.4 1.5h5.5c.7 0 1.3.6 1.3 1.3v6.2c0 .7-.6 1.3-1.3 1.3H3.1c-.7 0-1.3-.6-1.3-1.3V4.1z"/></svg></span><span class="snav-lbl" data-i18n="secWorkspace">مجلد العمل</span></button>
 
         <div class="snav-group-label" data-i18n="sgrpIntel">الذكاء والنماذج</div>
-        <button class="snav" data-sec="sec-connection"><span class="snav-ico"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M5.5 1.8v3M10.5 1.8v3"/><path d="M3.8 4.8h8.4v3.2a4.2 4.2 0 01-8.4 0V4.8z"/><path d="M8 12.2v2"/></svg></span><span data-i18n="secConnection">الاتصال</span></button>
-        <button class="snav" data-sec="sec-reasoning"><span class="snav-ico"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2l1.3 3.7L13 7l-3.7 1.3L8 12l-1.3-3.7L3 7l3.7-1.3z"/></svg></span><span data-i18n="secReasoning">مستوى التفكير</span></button>
-        <button class="snav" data-sec="sec-generation"><span class="snav-ico"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><path d="M2.2 5h5.6M10.6 5h3.2M2.2 11h3.2M8.2 11h5.6"/><circle cx="9.2" cy="5" r="1.7"/><circle cx="6.2" cy="11" r="1.7"/></svg></span><span data-i18n="secGen">التوليد والسياق</span></button>
+        <button type="button" class="snav" data-sec="sec-connection"><span class="snav-ico"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M5.5 1.8v3M10.5 1.8v3"/><path d="M3.8 4.8h8.4v3.2a4.2 4.2 0 01-8.4 0V4.8z"/><path d="M8 12.2v2"/></svg></span><span class="snav-lbl" data-i18n="secConnection">الاتصال</span></button>
+        <button type="button" class="snav" data-sec="sec-reasoning"><span class="snav-ico"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2l1.3 3.7L13 7l-3.7 1.3L8 12l-1.3-3.7L3 7l3.7-1.3z"/></svg></span><span class="snav-lbl" data-i18n="secReasoning">مستوى التفكير</span><span id="snav-pill-reasoning" class="snav-pill mono"></span></button>
+        <button type="button" class="snav" data-sec="sec-generation"><span class="snav-ico"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><path d="M2.2 5h5.6M10.6 5h3.2M2.2 11h3.2M8.2 11h5.6"/><circle cx="9.2" cy="5" r="1.7"/><circle cx="6.2" cy="11" r="1.7"/></svg></span><span class="snav-lbl" data-i18n="secGen">التوليد والسياق</span></button>
 
         <div class="snav-group-label" data-i18n="sgrpTools">التحكم والأدوات</div>
-        <button class="snav" data-sec="sec-permissions"><span class="snav-ico"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M8 1.7l5.2 1.9v3.5c0 3.3-2.2 5.6-5.2 7.2-3-1.6-5.2-3.9-5.2-7.2V3.6L8 1.7z"/></svg></span><span data-i18n="secPermissions">الصلاحيات</span></button>
-        <button class="snav" data-sec="sec-browser"><span class="snav-ico"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="6.2"/><path d="M1.8 8h12.4M8 1.8c1.9 1.7 2.8 3.7 2.8 6.2s-.9 4.5-2.8 6.2c-1.9-1.7-2.8-3.7-2.8-6.2s.9-4.5 2.8-6.2z"/></svg></span><span data-i18n="secBrowser">المتصفح</span></button>
-        <button class="snav" data-sec="sec-plugins"><span class="snav-ico"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><rect x="2.2" y="2.2" width="5.2" height="5.2" rx="1.1"/><rect x="8.6" y="8.6" width="5.2" height="5.2" rx="1.1"/><path d="M8.6 4.8h1.9a1.6 1.6 0 011.6 1.6v1.9M4.8 8.6v1.9a1.6 1.6 0 001.6 1.6h1.9"/></svg></span><span data-i18n="secPlugins">الإضافات</span></button>
-        <button class="snav" data-sec="sec-fallback"><span class="snav-ico"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M4.8 12.6h6.4a2.6 2.6 0 00.4-5.2 3.6 3.6 0 00-7-.9 2.8 2.8 0 00.2 6.1z"/></svg></span><span data-i18n="fFallbackShort">إنقاذ سحابي</span></button>
+        <button type="button" class="snav" data-sec="sec-permissions"><span class="snav-ico"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M8 1.7l5.2 1.9v3.5c0 3.3-2.2 5.6-5.2 7.2-3-1.6-5.2-3.9-5.2-7.2V3.6L8 1.7z"/></svg></span><span class="snav-lbl" data-i18n="secPermissions">الصلاحيات</span></button>
+        <button type="button" class="snav" data-sec="sec-browser"><span class="snav-ico"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="6.2"/><path d="M1.8 8h12.4M8 1.8c1.9 1.7 2.8 3.7 2.8 6.2s-.9 4.5-2.8 6.2c-1.9-1.7-2.8-3.7-2.8-6.2s.9-4.5 2.8-6.2z"/></svg></span><span class="snav-lbl" data-i18n="secBrowser">المتصفح</span></button>
+        <button type="button" class="snav" data-sec="sec-plugins"><span class="snav-ico"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><rect x="2.2" y="2.2" width="5.2" height="5.2" rx="1.1"/><rect x="8.6" y="8.6" width="5.2" height="5.2" rx="1.1"/><path d="M8.6 4.8h1.9a1.6 1.6 0 011.6 1.6v1.9M4.8 8.6v1.9a1.6 1.6 0 001.6 1.6h1.9"/></svg></span><span class="snav-lbl" data-i18n="secPlugins">الإضافات</span><span id="snav-pill-plugins" class="snav-pill mono"></span></button>
+        <button type="button" class="snav" data-sec="sec-fallback"><span class="snav-ico"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M4.8 12.6h6.4a2.6 2.6 0 00.4-5.2 3.6 3.6 0 00-7-.9 2.8 2.8 0 00.2 6.1z"/></svg></span><span class="snav-lbl" data-i18n="fFallbackShort">إنقاذ سحابي</span><span id="snav-pill-fallback" class="snav-pill mono"></span></button>
       </aside>
 
       <div class="settings-content" id="settings-content">
@@ -562,53 +566,63 @@
 
         <!-- 3. Connection -->
         <section class="settings-group hidden" data-sec-group="sec-connection">
-          <div class="sg-head">
-            <h3 data-i18n="secConnection">الاتصال</h3>
-          </div>
-          <label class="field">
-            <span data-i18n="fProvider">مزود الخدمة</span>
-            <select id="cfg-provider" class="select"></select>
-          </label>
-          <label class="field">
-            <span data-i18n="fBaseURL">عنوان الـ API (مع /v1)</span>
-            <input id="cfg-baseURL" class="input mono" dir="ltr" spellcheck="false" />
-          </label>
-          <label class="field">
-            <span data-i18n="fApiKey">مفتاح API (للسحابة)</span>
-            <input id="cfg-apiKey" class="input mono" dir="ltr" type="password" spellcheck="false" />
-            <span id="cfg-apikey-state" class="field-hint" dir="auto"></span>
-          </label>
-          <label class="field">
-            <span data-i18n="fModel">اسم الموديل</span>
-            <div class="model-field-row">
-              <input id="cfg-model" class="input mono" dir="ltr" spellcheck="false" />
-              <button class="icon-btn" id="cfg-model-browse" title="All available models">▾</button>
+          <div class="sg-head sg-head-flex">
+            <span class="sg-head-ico"><svg viewBox="0 0 16 16" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round"><path d="M5.5 1.8v3M10.5 1.8v3"/><path d="M3.8 4.8h8.4v3.2a4.2 4.2 0 01-8.4 0V4.8z"/><path d="M8 12.2v2"/></svg></span>
+            <div class="sg-head-text">
+              <h3 data-i18n="secConnection">الاتصال</h3>
+              <p class="sg-sub" data-i18n="secConnectionSub">إعداد السيرفر المحلي (llama.cpp / LM Studio / Ollama) أو أي API سحابي متوافق مع OpenAI.</p>
             </div>
-          </label>
+          </div>
+          <div class="st-card">
+            <label class="field">
+              <span class="st-row-meta"><span class="perm-name" data-i18n="fProvider">مزود الخدمة</span></span>
+              <select id="cfg-provider" class="select"></select>
+            </label>
+            <label class="field">
+              <span class="st-row-meta"><span class="perm-name" data-i18n="fBaseURL">عنوان الـ API (مع /v1)</span></span>
+              <input id="cfg-baseURL" class="input mono" dir="ltr" spellcheck="false" />
+            </label>
+            <label class="field">
+              <span class="st-row-meta">
+                <span class="perm-name" data-i18n="fApiKey">مفتاح API (للسحابة)</span>
+                <span id="cfg-apikey-state" class="field-hint" dir="auto"></span>
+              </span>
+              <input id="cfg-apiKey" class="input mono" dir="ltr" type="password" spellcheck="false" />
+            </label>
+            <label class="field">
+              <span class="st-row-meta"><span class="perm-name" data-i18n="fModel">اسم الموديل</span></span>
+              <div class="model-field-row">
+                <input id="cfg-model" class="input mono" dir="ltr" spellcheck="false" />
+                <button type="button" class="icon-btn" id="cfg-model-browse" title="All available models">▾</button>
+              </div>
+            </label>
+          </div>
         </section>
 
         <!-- 4. Generation & Context -->
         <section class="settings-group hidden" data-sec-group="sec-generation">
-          <div class="sg-head">
-            <h3 data-i18n="secGen">التوليد والسياق</h3>
+          <div class="sg-head sg-head-flex">
+            <span class="sg-head-ico"><svg viewBox="0 0 16 16" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round"><path d="M2.2 5h5.6M10.6 5h3.2M2.2 11h3.2M8.2 11h5.6"/><circle cx="9.2" cy="5" r="1.7"/><circle cx="6.2" cy="11" r="1.7"/></svg></span>
+            <div class="sg-head-text">
+              <h3 data-i18n="secGen">التوليد والسياق</h3>
+              <p class="sg-sub" data-i18n="secGenSub">ضبط سعة الذاكرة وحدود التوليد وعدد خطوات التنفيذ التلقائي في كل جولة.</p>
+            </div>
           </div>
-          <div class="field-row">
-            <label class="field">
-              <span data-i18n="fContext">حجم السياق (أحرف)</span>
+          <div class="gen-cards-grid">
+            <label class="gen-card">
+              <span class="gen-card-top"><span class="perm-name" data-i18n="fContext">حجم السياق (أحرف)</span><span class="gen-unit mono">chars</span></span>
               <input id="cfg-context" class="input mono" dir="ltr" type="number" min="5000" step="1000" />
             </label>
-            <label class="field">
-              <span data-i18n="fMaxTokens">أقصى توليد (0 = بلا حد)</span>
+            <label class="gen-card">
+              <span class="gen-card-top"><span class="perm-name" data-i18n="fMaxTokens">أقصى توليد (0 = بلا حد)</span><span class="gen-unit mono">tokens</span></span>
               <input id="cfg-maxTokens" class="input mono" dir="ltr" type="number" min="0" step="128" />
             </label>
-          </div>
-          <div class="field-row">
-            <label class="field">
-              <span data-i18n="fIterations">أقصى خطوات الأدوات</span>
+            <label class="gen-card">
+              <span class="gen-card-top"><span class="perm-name" data-i18n="fIterations">أقصى خطوات الأدوات</span><span class="gen-unit mono">steps</span></span>
               <input id="cfg-iterations" class="input mono" dir="ltr" type="number" min="1" max="1000" />
             </label>
-            <label class="field">
-              <span data-i18n="fTimeout">مهلة الطلب (ثانية)</span>
+            <label class="gen-card">
+              <span class="gen-card-top"><span class="perm-name" data-i18n="fTimeout">مهلة الطلب (ثانية)</span><span class="gen-unit mono">sec</span></span>
               <input id="cfg-timeout" class="input mono" dir="ltr" type="number" min="5" max="3600" />
             </label>
           </div>
@@ -616,132 +630,186 @@
 
         <!-- 5. Permissions -->
         <section class="settings-group hidden" data-sec-group="sec-permissions">
-          <div class="sg-head">
-            <h3 data-i18n="secPermissions">الصلاحيات</h3>
-          </div>
-          <div class="perm-row" data-perm="bash">
-            <span class="perm-name" data-i18n="permBash">أوامر الشل (bash)</span>
-            <div class="perm-seg" data-key="bash">
-              <button data-v="allow" data-i18n="pAllow">تلقائي</button>
-              <button data-v="ask" data-i18n="pAsk">أسألني</button>
-              <button data-v="deny" data-i18n="pDeny">ممنوع</button>
+          <div class="sg-head sg-head-flex">
+            <span class="sg-head-ico"><svg viewBox="0 0 16 16" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round"><path d="M8 1.7l5.2 1.9v3.5c0 3.3-2.2 5.6-5.2 7.2-3-1.6-5.2-3.9-5.2-7.2V3.6L8 1.7z"/></svg></span>
+            <div class="sg-head-text">
+              <h3 data-i18n="secPermissions">الصلاحيات</h3>
+              <p class="sg-sub" data-i18n="secPermissionsSub">تحكم في الأدوات التي تُنفَّذ تلقائيًا مقابل الأدوات التي تطلب موافقتك أولاً.</p>
             </div>
           </div>
-          <div class="perm-row" data-perm="write">
-            <span class="perm-name" data-i18n="permWrite">إنشاء ملفات (write)</span>
-            <div class="perm-seg" data-key="write">
-              <button data-v="allow" data-i18n="pAllow">تلقائي</button>
-              <button data-v="ask" data-i18n="pAsk">أسألني</button>
-              <button data-v="deny" data-i18n="pDeny">ممنوع</button>
+          <div class="st-card">
+            <div class="perm-row" data-perm="bash">
+              <span class="st-row-ico"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round"><rect x="2" y="3" width="12" height="10" rx="1.8"/><path d="M4.5 6.5 7 8.5 4.5 10.5M8.5 10.5h3"/></svg></span>
+              <div class="perm-meta"><span class="perm-name" data-i18n="permBash">أوامر الشل (bash)</span></div>
+              <div class="perm-seg" data-key="bash">
+                <button type="button" data-v="allow" data-i18n="pAllow">تلقائي</button>
+                <button type="button" data-v="ask" data-i18n="pAsk">أسألني</button>
+                <button type="button" data-v="deny" data-i18n="pDeny">ممنوع</button>
+              </div>
             </div>
-          </div>
-          <div class="perm-row" data-perm="edit">
-            <span class="perm-name" data-i18n="permEdit">تعديل ملفات (edit)</span>
-            <div class="perm-seg" data-key="edit">
-              <button data-v="allow" data-i18n="pAllow">تلقائي</button>
-              <button data-v="ask" data-i18n="pAsk">أسألني</button>
-              <button data-v="deny" data-i18n="pDeny">ممنوع</button>
+            <div class="perm-row" data-perm="write">
+              <span class="st-row-ico"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 2h5.5L12.5 5.5V14h-9V2z"/><path d="M8 7.5v4M6 9.5h4"/></svg></span>
+              <div class="perm-meta"><span class="perm-name" data-i18n="permWrite">إنشاء ملفات (write)</span></div>
+              <div class="perm-seg" data-key="write">
+                <button type="button" data-v="allow" data-i18n="pAllow">تلقائي</button>
+                <button type="button" data-v="ask" data-i18n="pAsk">أسألني</button>
+                <button type="button" data-v="deny" data-i18n="pDeny">ممنوع</button>
+              </div>
             </div>
-          </div>
-          <div class="perm-row" data-perm="mcp">
-            <span class="perm-name" data-i18n="permMcp">أدوات البلوجنات الخارجية (MCP)</span>
-            <div class="perm-seg" data-key="mcp">
-              <button data-v="allow" data-i18n="pAllow">تلقائي</button>
-              <button data-v="ask" data-i18n="pAsk">أسألني</button>
-              <button data-v="deny" data-i18n="pDeny">ممنوع</button>
+            <div class="perm-row" data-perm="edit">
+              <span class="st-row-ico"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round"><path d="M11.3 2.7l2 2L5.5 12.5H3.5v-2l7.8-7.8z"/></svg></span>
+              <div class="perm-meta"><span class="perm-name" data-i18n="permEdit">تعديل ملفات (edit)</span></div>
+              <div class="perm-seg" data-key="edit">
+                <button type="button" data-v="allow" data-i18n="pAllow">تلقائي</button>
+                <button type="button" data-v="ask" data-i18n="pAsk">أسألني</button>
+                <button type="button" data-v="deny" data-i18n="pDeny">ممنوع</button>
+              </div>
+            </div>
+            <div class="perm-row" data-perm="mcp">
+              <span class="st-row-ico"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round"><rect x="2.2" y="2.2" width="5.2" height="5.2" rx="1.1"/><rect x="8.6" y="8.6" width="5.2" height="5.2" rx="1.1"/><path d="M8.6 4.8h1.9a1.6 1.6 0 011.6 1.6v1.9M4.8 8.6v1.9a1.6 1.6 0 001.6 1.6h1.9"/></svg></span>
+              <div class="perm-meta"><span class="perm-name" data-i18n="permMcp">أدوات البلوجنات الخارجية (MCP)</span></div>
+              <div class="perm-seg" data-key="mcp">
+                <button type="button" data-v="allow" data-i18n="pAllow">تلقائي</button>
+                <button type="button" data-v="ask" data-i18n="pAsk">أسألني</button>
+                <button type="button" data-v="deny" data-i18n="pDeny">ممنوع</button>
+              </div>
             </div>
           </div>
         </section>
 
         <!-- 6. Workspace -->
         <section class="settings-group hidden" data-sec-group="sec-workspace">
-          <div class="sg-head">
-            <h3 data-i18n="secWorkspace">مجلد العمل (Workspace)</h3>
+          <div class="sg-head sg-head-flex">
+            <span class="sg-head-ico"><svg viewBox="0 0 16 16" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round"><path d="M1.8 4.1c0-.7.6-1.3 1.3-1.3h2.9l1.4 1.5h5.5c.7 0 1.3.6 1.3 1.3v6.2c0 .7-.6 1.3-1.3 1.3H3.1c-.7 0-1.3-.6-1.3-1.3V4.1z"/></svg></span>
+            <div class="sg-head-text">
+              <h3 data-i18n="secWorkspace">مجلد العمل (Workspace)</h3>
+              <p class="sg-sub" data-i18n="secWorkspaceSub">مجلد المشروع النشط الذي يقرأ منه الوكيل الملفات وينفّذ فيه التعديلات والأوامر.</p>
+            </div>
           </div>
-          <div class="ws-row">
-            <code id="settings-cwd" class="mono ws-path"></code>
-            <button class="btn btn-ghost" id="btn-workspace-2" data-i18n="chooseFolder2">اختر مجلدًا</button>
+          <div class="st-card">
+            <div class="ws-row">
+              <div class="st-row-meta">
+                <span class="perm-name" data-i18n="workspaceLabel">Workspace</span>
+                <code id="settings-cwd" class="mono ws-path"></code>
+              </div>
+              <button type="button" class="btn btn-accent btn-sm" id="btn-workspace-2" data-i18n="chooseFolder2">اختر مجلدًا</button>
+            </div>
           </div>
-          <p class="hint" data-i18n="wsHint">كل قراءة/كتابة/تنفيذ مقيّد داخل هذا المجلد حصريًا.</p>
+          <div class="st-callout">
+            <span class="st-callout-ico ok"><svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round"><path d="M8 1.7l5.2 1.9v3.5c0 3.3-2.2 5.6-5.2 7.2-3-1.6-5.2-3.9-5.2-7.2V3.6L8 1.7z"/></svg></span>
+            <p class="hint" data-i18n="wsHint">كل قراءة/كتابة/تنفيذ مقيّد داخل هذا المجلد حصريًا.</p>
+          </div>
         </section>
 
         <!-- 7. Reasoning -->
         <section class="settings-group hidden" data-sec-group="sec-reasoning">
-          <div class="sg-head">
-            <h3 data-i18n="secReasoning">مستوى التفكير (Reasoning)</h3>
-          </div>
-          <div class="perm-row">
-            <span class="perm-name" data-i18n="reasoningName">جهد الاستدلال — off يطفئ التفكير للنماذج الداعمة</span>
-            <div class="perm-seg" id="cfg-reasoning">
-              <button data-v="off">off</button>
-              <button data-v="low">low</button>
-              <button data-v="medium">medium</button>
-              <button data-v="high">high</button>
+          <div class="sg-head sg-head-flex">
+            <span class="sg-head-ico"><svg viewBox="0 0 16 16" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2l1.3 3.7L13 7l-3.7 1.3L8 12l-1.3-3.7L3 7l3.7-1.3z"/></svg></span>
+            <div class="sg-head-text">
+              <h3 data-i18n="secReasoning">مستوى التفكير (Reasoning)</h3>
+              <p class="sg-sub" data-i18n="reasoningName">جهد الاستدلال — off يطفئ التفكير للنماذج الداعمة</p>
             </div>
           </div>
-          <p class="hint" data-i18n="reasoningHint">off = أسرع تنفيذ وأقل حيرة للنماذج الداعمة (Qwen عبر /no_think، vLLM مباشرة) — يُطبَّق فوراً على كل النماذج.</p>
+          <div class="reasoning-cards-grid" id="cfg-reasoning">
+            <button type="button" data-v="off">
+              <span class="rc-top"><span class="rc-title">Off</span><span class="rc-bars"><i style="height:5px"></i><i style="height:9px"></i><i style="height:13px"></i></span></span>
+              <span class="rc-desc" data-i18n="rDescOff">أسرع تنفيذ مباشر بدون توكنز تفكير للنماذج الداعمة.</span>
+            </button>
+            <button type="button" data-v="low">
+              <span class="rc-top"><span class="rc-title">Low</span><span class="rc-bars"><i class="on" style="height:5px"></i><i style="height:9px"></i><i style="height:13px"></i></span></span>
+              <span class="rc-desc" data-i18n="rDescLow">تفكير خفيف وسريع للتعديلات والمهام اليومية.</span>
+            </button>
+            <button type="button" data-v="medium">
+              <span class="rc-top"><span class="rc-title">Medium</span><span class="rc-bars"><i class="on" style="height:5px"></i><i class="on" style="height:9px"></i><i style="height:13px"></i></span></span>
+              <span class="rc-desc" data-i18n="rDescMedium">توازن مثالي بين السرعة والعمق للمشاريع متعددة الملفات.</span>
+            </button>
+            <button type="button" data-v="high">
+              <span class="rc-top"><span class="rc-title">High</span><span class="rc-bars"><i class="on" style="height:5px"></i><i class="on" style="height:9px"></i><i class="on" style="height:13px"></i></span></span>
+              <span class="rc-desc" data-i18n="rDescHigh">أقصى عمق للتخطيط الهندسي وحل الأعطال المعقدة.</span>
+            </button>
+          </div>
+          <div class="st-callout">
+            <span class="st-callout-ico"><svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2l1.3 3.7L13 7l-3.7 1.3L8 12l-1.3-3.7L3 7l3.7-1.3z"/></svg></span>
+            <p class="hint" data-i18n="reasoningHint">off = أسرع تنفيذ وأقل حيرة للنماذج الداعمة (Qwen عبر /no_think، vLLM مباشرة) — يُطبَّق فوراً على كل النماذج.</p>
+          </div>
         </section>
 
         <!-- 8. Browser -->
         <section class="settings-group hidden" data-sec-group="sec-browser">
-          <div class="sg-head">
-            <h3 data-i18n="secBrowser">المتصفح (Browser)</h3>
+          <div class="sg-head sg-head-flex">
+            <span class="sg-head-ico"><svg viewBox="0 0 16 16" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="6.2"/><path d="M1.8 8h12.4M8 1.8c1.9 1.7 2.8 3.7 2.8 6.2s-.9 4.5-2.8 6.2c-1.9-1.7-2.8-3.7-2.8-6.2s.9-4.5 2.8-6.2z"/></svg></span>
+            <div class="sg-head-text">
+              <h3 data-i18n="secBrowser">المتصفح (Browser)</h3>
+              <p class="sg-sub" data-i18n="secBrowserSub">ضبط محرك التصفح التلقائي والاتصال بجلسة Chrome عبر CDP.</p>
+            </div>
           </div>
-          <p class="hint" data-i18n="browserHint">المحرك الافتراضي: Chromium من Playwright بوضع التخفي — وضع CDP يتصل بمتصفحك المفتوح بجلوسك (لا يغلق متصفحك أبدًا).</p>
-          <div class="field-row">
+          <div class="st-card">
             <label class="field">
-              <span data-i18n="browserEngine">المحرك</span>
-              <select id="cfg-browser-engine" class="input">
+              <span class="st-row-meta"><span class="perm-name" data-i18n="browserEngine">المحرك</span></span>
+              <select id="cfg-browser-engine" class="select">
                 <option value="stealth" data-i18n="browserEngineStealth">Chromium مخفي التخفي (Playwright) — الافتراضي</option>
                 <option value="cdp" data-i18n="browserEngineCdp">Chrome الحقيقي عبر CDP (:9222) — لجلسات الدخول</option>
               </select>
             </label>
-          </div>
-          <div class="field-row">
             <label class="field">
-              <span data-i18n="browserCdpLabel">عنوان CDP (لوضع cdp)</span>
+              <span class="st-row-meta"><span class="perm-name" data-i18n="browserCdpLabel">عنوان CDP (لوضع cdp)</span></span>
               <input id="cfg-browser-cdp" class="input mono" dir="ltr" spellcheck="false" placeholder="http://localhost:9222" data-i18n-ph="browserCdpPh" />
             </label>
-            <label class="check" style="display:flex;align-items:center;gap:8px;white-space:nowrap">
-              <input id="cfg-browser-headless" type="checkbox" />
-              <span data-i18n="browserHeadless">تشغيل بلا نافذة (Headless)</span>
+            <label class="field field-switch-row">
+              <span class="st-row-meta"><span class="perm-name" data-i18n="browserHeadless">تشغيل بلا نافذة (Headless)</span></span>
+              <input id="cfg-browser-headless" class="st-switch" type="checkbox" />
             </label>
+          </div>
+          <div class="st-callout">
+            <span class="st-callout-ico"><svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="6.2"/><path d="M1.8 8h12.4M8 1.8c1.9 1.7 2.8 3.7 2.8 6.2s-.9 4.5-2.8 6.2c-1.9-1.7-2.8-3.7-2.8-6.2s.9-4.5 2.8-6.2z"/></svg></span>
+            <p class="hint" data-i18n="browserHint">المحرك الافتراضي: Chromium من Playwright بوضع التخفي — وضع CDP يتصل بمتصفحك المفتوح بجلوسك (لا يغلق متصفحك أبدًا).</p>
           </div>
         </section>
 
         <!-- 9. Plugins -->
         <section class="settings-group hidden" data-sec-group="sec-plugins">
-          <div class="sg-head">
-            <h3 data-i18n="secPlugins">الإضافات (Plugins)</h3>
+          <div class="sg-head sg-head-flex">
+            <span class="sg-head-ico"><svg viewBox="0 0 16 16" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round"><rect x="2.2" y="2.2" width="5.2" height="5.2" rx="1.1"/><rect x="8.6" y="8.6" width="5.2" height="5.2" rx="1.1"/><path d="M8.6 4.8h1.9a1.6 1.6 0 011.6 1.6v1.9M4.8 8.6v1.9a1.6 1.6 0 001.6 1.6h1.9"/></svg></span>
+            <div class="sg-head-text">
+              <h3 data-i18n="secPlugins">الإضافات (Plugins)</h3>
+              <p class="sg-sub" data-i18n="pluginsHint">لكل إضافة مفتاح مستقل خاص بها — أزل التحديد لإيقاف أدواتها (تُطبَّق فورًا على المحادثة التالية بدون إعادة تشغيل).</p>
+            </div>
+            <span id="cfg-plugins-count" class="sg-count-pill mono"></span>
           </div>
-          <p class="hint" data-i18n="pluginsHint">لكل إضافة مفتاح مستقل خاص بها — أزل التحديد لإيقاف أدواتها (تُطبَّق فورًا على المحادثة التالية بدون إعادة تشغيل).</p>
           <div id="cfg-plugins-list" class="plugins-list"><div class="hint" data-i18n="pluginsLoading">جارٍ تحميل قائمة الإضافات…</div></div>
         </section>
 
         <!-- 10. Cloud Rescue -->
         <section class="settings-group hidden" data-sec-group="sec-fallback">
-          <div class="sg-head">
-            <h3 data-i18n="fFallback">إنقاذ سحابي للجولات الميتة (اختياري)</h3>
+          <div class="sg-head sg-head-flex">
+            <span class="sg-head-ico"><svg viewBox="0 0 16 16" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round"><path d="M4.8 12.6h6.4a2.6 2.6 0 00.4-5.2 3.6 3.6 0 00-7-.9 2.8 2.8 0 00.2 6.1z"/></svg></span>
+            <div class="sg-head-text">
+              <h3 data-i18n="fFallback">إنقاذ سحابي للجولات الميتة (اختياري)</h3>
+              <p class="sg-sub" data-i18n="secFallbackSub">شبكة أمان اختيارية: إذا تعثّر النموذج المحلي، يقدم النموذج السحابي توجيهاً واحداً ويكمل المحلي العمل.</p>
+            </div>
           </div>
-          <label class="field field-check">
-            <input id="cfg-fallback-on" type="checkbox" />
-            <span data-i18n="fFallbackOn">مفعّل — عندما توشك الجولة المحلية على الموت، يُسأل الموديل السحابي عن توجيه واحد ويكمل المحلي التنفيذ</span>
-          </label>
-          <label class="field">
-            <span data-i18n="fFallbackURL">عنوان الـ API السحابي (مع /v1)</span>
-            <input id="cfg-fallback-url" class="input mono" dir="ltr" spellcheck="false" placeholder="https://api.openai.com/v1" />
-          </label>
-          <div class="field-row">
-            <label class="field">
-              <span data-i18n="fFallbackKey">مفتاح الـ API السحابي</span>
+          <div class="st-card st-fallback-card">
+            <label class="field field-switch-row">
+              <span class="st-row-meta"><span class="perm-name" data-i18n="fFallbackOn">مفعّل — عندما توشك الجولة المحلية على الموت، يُسأل الموديل السحابي عن توجيه واحد ويكمل المحلي التنفيذ</span></span>
+              <input id="cfg-fallback-on" class="st-switch" type="checkbox" />
+            </label>
+            <label class="field fb-dep">
+              <span class="st-row-meta"><span class="perm-name" data-i18n="fFallbackURL">عنوان الـ API السحابي (مع /v1)</span></span>
+              <input id="cfg-fallback-url" class="input mono" dir="ltr" spellcheck="false" placeholder="https://api.openai.com/v1" />
+            </label>
+            <label class="field fb-dep">
+              <span class="st-row-meta"><span class="perm-name" data-i18n="fFallbackKey">مفتاح الـ API السحابي</span></span>
               <input id="cfg-fallback-key" class="input mono" dir="ltr" type="password" spellcheck="false" />
             </label>
-            <label class="field">
-              <span data-i18n="fFallbackModel">اسم الموديل السحابي</span>
+            <label class="field fb-dep">
+              <span class="st-row-meta"><span class="perm-name" data-i18n="fFallbackModel">اسم الموديل السحابي</span></span>
               <input id="cfg-fallback-model" class="input mono" dir="ltr" spellcheck="false" placeholder="gpt-4o-mini" />
             </label>
           </div>
-          <p class="hint" data-i18n="fFallbackHint">الخصوصية: يُرسل فقط نص المهمة + حالة المهمة + آخر رسالتَي خطأ — لا يُرسل محتوى ملفات كامل.</p>
+          <div class="st-callout">
+            <span class="st-callout-ico ok"><svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round"><path d="M8 1.7l5.2 1.9v3.5c0 3.3-2.2 5.6-5.2 7.2-3-1.6-5.2-3.9-5.2-7.2V3.6L8 1.7z"/></svg></span>
+            <p class="hint" data-i18n="fFallbackHint">الخصوصية: يُرسل فقط نص المهمة + حالة المهمة + آخر رسالتَي خطأ — لا يُرسل محتوى ملفات كامل.</p>
+          </div>
         </section>
       </div><!-- /settings-content -->
 

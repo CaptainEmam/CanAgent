@@ -321,6 +321,16 @@ const I18N = {
     fAutoCollapseDesc: "يُبقي المحادثة هادئة ويطوي بطاقات العمل فور ظهور الإجابة النهائية",
     fMaskSecrets: "إخفاء التوكنات والمفاتيح داخل البطاقات",
     fMaskSecretsDesc: "يحجب قيم Bearer و API keys تلقائيًا في معاينات أوامر التيرمنال",
+    secConnectionSub: "إعداد السيرفر المحلي (llama.cpp / LM Studio / Ollama) أو أي API سحابي متوافق مع OpenAI.",
+    secGenSub: "ضبط سعة الذاكرة وحدود التوليد وعدد خطوات التنفيذ التلقائي في كل جولة.",
+    secPermissionsSub: "تحكم في الأدوات التي تُنفَّذ تلقائيًا مقابل الأدوات التي تطلب موافقتك أولاً.",
+    secWorkspaceSub: "مجلد المشروع النشط الذي يقرأ منه الوكيل الملفات وينفّذ فيه التعديلات والأوامر.",
+    secBrowserSub: "ضبط محرك التصفح التلقائي والاتصال بجلسة Chrome عبر CDP.",
+    secFallbackSub: "شبكة أمان اختيارية: إذا تعثّر النموذج المحلي، يقدم النموذج السحابي توجيهاً واحداً ويكمل المحلي العمل.",
+    rDescOff: "أسرع تنفيذ مباشر بدون توكنز تفكير للنماذج الداعمة.",
+    rDescLow: "تفكير خفيف وسريع للتعديلات والمهام اليومية.",
+    rDescMedium: "توازن مثالي بين السرعة والعمق للمشاريع متعددة الملفات.",
+    rDescHigh: "أقصى عمق للتخطيط الهندسي وحل الأعطال المعقدة.",
   },
   en: {
     subtitle: "your local code agent", newSession: "New chat", sessions: "Sessions",
@@ -474,6 +484,16 @@ const I18N = {
     fAutoCollapseDesc: "Keeps the feed calm by folding work cards once the final reply lands",
     fMaskSecrets: "Mask tokens & secrets in card previews",
     fMaskSecretsDesc: "Automatically redacts Bearer tokens and API keys in shell previews",
+    secConnectionSub: "Configure your local inference server (llama.cpp, LM Studio, Ollama) or any OpenAI-compatible cloud API.",
+    secGenSub: "Tune memory budget, generation limits, and autonomous tool step caps per turn.",
+    secPermissionsSub: "Decide which actions CanAgent runs automatically versus asking your explicit approval first.",
+    secWorkspaceSub: "Active project folder where CanAgent reads files, applies edits, and executes commands.",
+    secBrowserSub: "Configure automated browser engine behavior and Chrome CDP attachment.",
+    secFallbackSub: "Optional safety net: if a local model stalls mid-turn, a cloud model provides one directive and local resumes.",
+    rDescOff: "Fastest direct execution — disables thinking tokens on supporting models.",
+    rDescLow: "Light, fast reasoning for quick edits and routine coding steps.",
+    rDescMedium: "Balanced speed and depth for multi-file features and debugging.",
+    rDescHigh: "Deepest planning for complex architecture and root-cause fixes.",
   },
 };
 
@@ -5929,12 +5949,15 @@ function openSettings() {
   });
   // REASONING CONTROLLER prefill + selection (off/low/medium/high)
   const rLevel = (c.reasoning && c.reasoning.level) || "medium";
+  const syncReasonPill = (lvl) => { const p = $("snav-pill-reasoning"); if (p) p.textContent = lvl; };
+  syncReasonPill(rLevel);
   document.querySelectorAll("#cfg-reasoning button").forEach((b) => {
     const v = b.getAttribute("data-v");
-    b.className = v === rLevel ? "active" : "";
+    b.classList.toggle("active", v === rLevel);
     b.onclick = () => {
-      document.querySelectorAll("#cfg-reasoning button").forEach((x) => (x.className = ""));
-      b.className = "active";
+      document.querySelectorAll("#cfg-reasoning button").forEach((x) => x.classList.remove("active"));
+      b.classList.add("active");
+      syncReasonPill(v || "medium");
     };
   });
   $("cfg-status").textContent = "";
@@ -5945,7 +5968,14 @@ function openSettings() {
   $("cfg-browser-headless").checked = bcfg.headless !== false;
   // ROADMAP 2.4 — cloud rescue prefill
   const fb = (c && c.fallback) || {};
-  $("cfg-fallback-on").checked = fb.enabled === true;
+  const fbBox = $("cfg-fallback-on");
+  fbBox.checked = fb.enabled === true;
+  const syncFbPill = () => {
+    const p = $("snav-pill-fallback");
+    if (p) p.textContent = fbBox.checked ? (S.lang === "ar" ? "مفعّل" : "On") : (S.lang === "ar" ? "معطّل" : "Off");
+  };
+  syncFbPill();
+  fbBox.onchange = syncFbPill;
   $("cfg-fallback-url").value = fb.baseURL || "";
   $("cfg-fallback-key").value = "";
   $("cfg-fallback-key").placeholder = (S.stateFlags?.hasFallbackApiKey ?? c.hasFallbackApiKey) ? "••• stored — leave blank to keep" : "";
@@ -5969,7 +5999,16 @@ async function refreshPlugins() {
     const d = await r.json();
     list.innerHTML = "";
     const t = I18N[S.lang];
-    for (const p of d.plugins || []) {
+    const pluginsArr = d.plugins || [];
+    const syncPluginCount = () => {
+      const total = pluginsArr.length;
+      const active = list.querySelectorAll('input[type="checkbox"]:checked').length;
+      const pNav = $("snav-pill-plugins");
+      const pHead = $("cfg-plugins-count");
+      if (pNav) pNav.textContent = total ? `${active}/${total}` : "";
+      if (pHead) pHead.textContent = total ? `${active} / ${total}` : "";
+    };
+    for (const p of pluginsArr) {
       const el = document.createElement("label");
       el.className = "plugin-row" + (p.active ? " on" : "");
       const meta = [
@@ -5984,14 +6023,16 @@ async function refreshPlugins() {
         : "";
       el.innerHTML =
         `<input type="checkbox" data-name="${escAttr(p.name)}" ${p.active ? "checked" : ""}/>` +
-        `<span class="pname">${esc(p.name)} <span class="pver">${escAttr(p.version)}</span></span>` +
+        `<span class="pname">${esc(p.name)} <span class="pver">v${escAttr(p.version)}</span></span>` +
         `<span class="pmeta">${esc(meta)}</span>` + cmds;
       const box = el.querySelector("input");
       box.addEventListener("change", () => {
         el.className = "plugin-row" + (box.checked ? " on" : "");
+        syncPluginCount();
       });
       list.appendChild(el);
     }
+    syncPluginCount();
     for (const s of d.skipped || []) {
       const el = document.createElement("div");
       el.className = "plugin-row disabled-row";
