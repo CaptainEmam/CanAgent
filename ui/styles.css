@@ -1621,15 +1621,17 @@ body.panel-resizing { cursor: col-resize; user-select: none; }
 /* ─── 14. Settings 2.0 (Architectural Preferences — Zero Wasteland!) ────── */
 .overlay {
   position: fixed; inset: 0; background: rgba(0, 0, 0, 0.55); backdrop-filter: blur(4px);
-  display: grid; place-items: center; z-index: 50;
+  display: grid; place-items: center; z-index: 50; -webkit-app-region: no-drag;
 }
 [data-theme="light"] .overlay { background: rgba(15, 23, 42, 0.30); }
 #settings-overlay { padding: 0; }
 
 .settings-page {
-  position: fixed; inset: 0; z-index: 60;
+  position: fixed; top: 36px; left: 0; right: 0; bottom: 0; z-index: 60;
   display: flex; background: var(--bg); color: var(--text);
+  -webkit-app-region: no-drag;
 }
+body.no-chrome .settings-page { top: 0; }
 .settings-nav {
   width: 244px; flex: none; display: flex; flex-direction: column; gap: 3px;
   padding: 14px 12px; border-inline-end: 1px solid var(--border);
