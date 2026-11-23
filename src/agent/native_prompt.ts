@@ -1,10 +1,7 @@
 /**
- * System prompt for NATIVE tools mode (gpt-oss / harmony models).
- * CLEAN general-purpose prompt — no stale session-specific content
- * (the old version carried chaos_cluster test names, port rules and
- * supervisor patterns from ONE old session, which actively confused the
- * model in every new task: "But task says run pytest -v test_chaos_cluster.py
- * etc. But no such files" — live reasoning 30/10 03:39).
+ * Universal system prompt for NATIVE tools mode (OpenAI-standard `tool_calls`
+ * across all local --jinja servers and cloud APIs: Qwen, GLM, GPT-OSS,
+ * DeepSeek, OpenAI, Anthropic, Gemini, etc.).
  */
 import { SHARED_HARD_RULES_TAIL } from "./prompt";
 

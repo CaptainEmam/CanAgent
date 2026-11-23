@@ -218,6 +218,12 @@ const I18N = {
     samplingServer: "افتراضي السيرفر",
     samplingManual: "تعديل يدوي",
     samplingServerHint: "لا يرسل CanAgent أي قيم sampling — فيُطبّق السيرفر إعدادات تشغيل النموذج كما هي (مثل --temp و --min-p و --top-p).",
+    fToolProtocol: "بروتوكول استدعاء الأدوات",
+    fToolProtocolDesc: "استخدم OpenAI Native tool_calls القياسي مع كل النماذج، أو الوضع النصي القديم للسيرفرات التي لا تدعم --jinja",
+    toolProtoNative: "قياسي (موصى به)",
+    toolProtoText: "نصي قديم",
+    toolProtoNativeHint: "يستخدم مصفوفة tools القياسية (llama-server --jinja، Ollama، LM Studio، وكل نماذج السحابة). إذا رفض السيرفر tools ينتقل تلقائيًا للوضع النصي.",
+    toolProtoTextHint: "الوضع النصي القديم (<mtool> XML) — مفيد فقط للسيرفرات القديمة التي لا تدعم tool_calls.",
     fTemp: "Temperature", fTopP: "Top P", fMinP: "Min P", fRepPen: "Repeat penalty",
     permBash: "أوامر الشل (bash)", permWrite: "إنشاء ملفات (write)", permEdit: "تعديل ملفات (edit)",
     pAllow: "تلقائي", pAsk: "أسألني", pDeny: "ممنوع",
@@ -387,6 +393,12 @@ const I18N = {
     samplingServer: "Server default",
     samplingManual: "Manual",
     samplingServerHint: "CanAgent omits all sampling fields so your server's own flags (e.g. llama-server --temp, --min-p, --top-p, --repeat-penalty) take effect unchanged.",
+    fToolProtocol: "Tool calling protocol",
+    fToolProtocolDesc: "Use standard OpenAI native tool_calls across all models, or legacy <mtool> text mode for older servers without --jinja",
+    toolProtoNative: "Native (recommended)",
+    toolProtoText: "Legacy text",
+    toolProtoNativeHint: "Uses standard OpenAI tools schema (llama-server --jinja, Ollama, LM Studio, and all cloud APIs). Automatically falls back to text if a server rejects tools.",
+    toolProtoTextHint: "Legacy <mtool> XML text protocol — only needed for older backends that do not support native tool_calls.",
     fTemp: "Temperature", fTopP: "Top P", fMinP: "Min P", fRepPen: "Repeat penalty",
     permBash: "Shell commands (bash)", permWrite: "Create files (write)", permEdit: "Edit files (edit)",
     pAllow: "Auto", pAsk: "Ask me", pDeny: "Deny",
@@ -5910,6 +5922,22 @@ function openSettings() {
   document.querySelectorAll("#cfg-sampling-mode button").forEach((b) => {
     b.onclick = () => syncSamplingUI(b.getAttribute("data-v") === "server" ? "server" : "manual");
   });
+  // TOOL CALLING PROTOCOL (Native tool_calls default vs Legacy <mtool> text)
+  const tProto = c.nativeTools === false ? "text" : "native";
+  const syncToolProtoUI = (mode) => {
+    document.querySelectorAll("#cfg-tool-protocol button").forEach((b) => {
+      b.className = b.getAttribute("data-v") === mode ? "active" : "";
+    });
+    const tpHint = $("cfg-tool-protocol-hint");
+    if (tpHint) {
+      const dict = I18N[S.lang] || I18N.en;
+      tpHint.textContent = mode === "text" ? dict.toolProtoTextHint : dict.toolProtoNativeHint;
+    }
+  };
+  syncToolProtoUI(tProto);
+  document.querySelectorAll("#cfg-tool-protocol button").forEach((b) => {
+    b.onclick = () => syncToolProtoUI(b.getAttribute("data-v") === "text" ? "text" : "native");
+  });
   if ($("cfg-temperature")) $("cfg-temperature").value = typeof c.temperature === "number" ? String(c.temperature) : "";
   if ($("cfg-topP")) $("cfg-topP").value = typeof c.topP === "number" ? String(c.topP) : "";
   if ($("cfg-minP")) $("cfg-minP").value = typeof c.minP === "number" ? String(c.minP) : "";
@@ -6133,6 +6161,10 @@ async function saveSettings() {
       const mpVal = readOptNum("cfg-minP"); if (mpVal !== undefined) patch.minP = mpVal;
       const rpVal = readOptNum("cfg-repeatPenalty"); if (rpVal !== undefined) patch.repeatPenalty = rpVal;
     }
+  }
+  const tpActive = document.querySelector("#cfg-tool-protocol button.active");
+  if (tpActive) {
+    patch.nativeTools = tpActive.getAttribute("data-v") !== "text";
   }
   patch.lang = S.lang;
   patch.theme = S.theme;

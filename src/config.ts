@@ -46,12 +46,11 @@ export interface PluginsConfig {
 }
 
 export interface AgentConfig {
-  /** Wire protocol for tool calls — FINAL CONTRACT (ROADMAP 1.8):
-   *  harmony-family models (gpt-oss) run the NATIVE tool_calls wire by
-   *  default; "nativeTools": false opts them into the legacy <mtool> text
-   *  protocol (kept as the test surface). Non-harmony models (gemma/qwen)
-   *  ALWAYS run the text protocol — "nativeTools": true on them is IGNORED
-   *  with a warning (law 3: one architecture per model family). */
+  /** Wire protocol for tool calls — UNIFIED CONTRACT:
+   *  ALL models run OpenAI-standard NATIVE `tool_calls` (`tools` schema) by
+   *  default (`nativeTools !== false`). Setting `nativeTools: false` explicitly
+   *  opts into the legacy `<mtool>` text protocol (for older backends without
+   *  `--jinja` / tool support, and legacy text-protocol tests). */
   nativeTools?: boolean;
   /** Per-round generation ceiling for NATIVE-tools requests. MUST stay well
    *  below the serving --contextsize: proven live (KoboldCpp, ctx 16384) that
@@ -139,7 +138,7 @@ export interface RolesConfig {
 }
 
 export interface Config {
-  /** Wire protocol — see AgentConfig.nativeTools. DEFAULT = text protocol. */
+  /** Wire protocol — see AgentConfig.nativeTools. DEFAULT = native tool_calls. */
   nativeTools?: boolean;
   /** Browser engine settings — see BrowserConfig. */
   browser?: BrowserConfig;
@@ -244,6 +243,7 @@ export interface Config {
  *  (telemetry OFF, permission gates) is a CONTRACT, not an implementation
  *  detail. */
 export const DEFAULTS: Config = {
+  nativeTools: true,
   temperature: 0.2,
   reasoningEffort: "medium" as const,
   reasoning: { level: "medium" as const },

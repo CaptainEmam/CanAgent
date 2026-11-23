@@ -39,6 +39,10 @@ workflowEngine.configure({
       providerCalls++;
       return { content: "done", finishReason: "stop", reasoning: "" };
     },
+    chatTools: async () => {
+      providerCalls++;
+      return { content: "done", finishReason: "stop", reasoning: "", toolCalls: [] };
+    },
   }),
 });
 

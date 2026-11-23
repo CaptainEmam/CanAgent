@@ -960,7 +960,7 @@ class WorkflowEngine {
       ? { ...cfg, model: String((handle.persona.model as { __modelRef?: string }).__modelRef ?? handle.persona.model) }
       : cfg;
     const provider = this.makeProvider(cfgForAgent);
-    const native = cfgForAgent.nativeTools === true;
+    const native = cfgForAgent.nativeTools !== false;
     const { extractToolCalls } = await import("../agent/toolparse");
     const system =
       (handle.persona.system ? handle.persona.system + "\n\n" : "") +

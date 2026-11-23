@@ -1363,9 +1363,6 @@ export class Agent {
     this.harmonyModel = /\b(gpt-oss|harmony)\b/i.test(cfg.model);
     this.gemmaModel = isGemmaModel(cfg.model);
     this.nativeTools = Agent.resolveWireMode(cfg, this.harmonyModel, this.gemmaModel);
-    if (!this.harmonyModel && !this.gemmaModel && cfg.nativeTools === true) {
-      this.ui.warn("⚠ nativeTools=true ignored: the native wire mode is harmony/gemma-family (gpt-oss / gemma) only — " + cfg.model + " runs the proven text protocol.");
-    }
     this.resetHistory();
     this.wireWorkflowPermissionGate();
     // A2 — fire the system-env probe NOW so it overlaps the user's first
@@ -1483,12 +1480,13 @@ export class Agent {
     } catch { /* children may already be gone */ }
   }
 
-  /** WIRE-MODE RESOLUTION:
-   *  native tool_calls wire ⟺ harmony-family (gpt-oss) OR gemma-family (Gemma 4 / 3).
-   *  Other models (e.g. qwen / legacy gemma-2) run the <mtool> text protocol by default. */
-  static resolveWireMode(cfg: Config, harmonyModel: boolean, gemmaModel = false): boolean {
-    if (harmonyModel || gemmaModel) return cfg.nativeTools !== false;
-    return false;
+  /** UNIFIED WIRE-MODE RESOLUTION:
+   *  ALL models use OpenAI-standard NATIVE `tool_calls` (`tools` schema) by
+   *  default (`cfg.nativeTools !== false`). Setting `cfg.nativeTools === false`
+   *  explicitly opts into the legacy `<mtool>` text protocol (for older servers
+   *  without `--jinja` / tool support and legacy text-protocol tests). */
+  static resolveWireMode(cfg: Config, _harmonyModel = false, _gemmaModel = false): boolean {
+    return cfg.nativeTools !== false;
   }
 
   /** Unified model-family + wire-protocol resolver (used by Agent and Subagent). */
@@ -1515,11 +1513,11 @@ export class Agent {
     this.harmonyModel = /\b(gpt-oss|harmony)\b/i.test(cfg.model);
     this.gemmaModel = isGemmaModel(cfg.model);
     this.nativeTools = Agent.resolveWireMode(cfg, this.harmonyModel, this.gemmaModel);
-    if (!this.harmonyModel && !this.gemmaModel && cfg.nativeTools === true) {
-      this.ui.warn("⚠ nativeTools=true ignored: the native wire mode is harmony/gemma-family (gpt-oss / gemma) only — " + cfg.model + " runs the proven text protocol.");
-    }
-    if (wasNative !== this.nativeTools && this.history[0]?.role === "system") {
-      this.history[0].content = this.buildSystemPrompt();
+    if (wasNative !== this.nativeTools) {
+      this.compactPin = null;
+      if (this.history[0]?.role === "system") {
+        this.history[0].content = this.buildSystemPrompt();
+      }
     }
   }
 
@@ -1562,7 +1560,7 @@ export class Agent {
     // followed the DOMINANT history language, not the user's. The law now
     // rides INSIDE the system prompt every round (langTail keys on the last
     // real user message), not only on harness notices.
-    return (this.harmonyFamily
+    return (this.harmonyModel
       ? base + HARMONY_PLAN_SECTION + envSection + memory + map + skillsSection + modeSection
       : base + envSection + memory + map + skillsSection + modeSection) +
       "\n\n# LANGUAGE LAW (refreshed every round — overrides ALL other signals)" + langTail(this.history);
@@ -2038,7 +2036,7 @@ export class Agent {
       // agent/round-executor.ts — run() feeds deltas and consumes the results.
       const scan = new RoundScanner({
         gemmaFamily: this.gemmaFamily,
-        harmonyFamily: this.harmonyFamily,
+        harmonyFamily: this.harmonyModel,
         supervisorGuards: this.supervisorGuards,
         stream,
         execToolCall: (call, c, ro, native) => this.execToolCall(call, c, ro, native, signal),
@@ -2068,6 +2066,12 @@ export class Agent {
             );
           } catch (streamErr) {
             if (signal?.aborted) throw streamErr;
+            // Deterministic HTTP 4xx rejections (context overflow, tools-not-supported,
+            // auth/bad-request) must NOT replay blindly onto blocking chatTools — let
+            // the outer catch self-heal (context shrink / legacy text fallback) immediately.
+            if (streamErr instanceof ProviderError && (streamErr.status ?? 0) >= 400 && (streamErr.status ?? 0) < 500) {
+              throw streamErr;
+            }
             choice = await this.provider.chatTools(base, this.toolSchemas(), signal);
             if (choice.content) scan.onDelta(choice.content);
           }
@@ -2106,6 +2110,27 @@ export class Agent {
           this.turnOutcome = "unverified"; // abort is NOT a completion (see abort-outcome fix at loop top)
           this.ui.warn("stopped");
           return;
+        }
+        // NATIVE-TOOLS RUNTIME FALLBACK: if a backend (e.g. llama-server without
+        // --jinja, older KoboldCpp, or a model rejecting `tools`) returns HTTP
+        // 400/422/501 stating native tool calling is unsupported, downgrade cleanly
+        // to the legacy <mtool> text protocol for this session and retry immediately.
+        if (
+          this.nativeTools &&
+          err instanceof ProviderError &&
+          (err.status === 400 || err.status === 422 || err.status === 501) &&
+          /(?:tools?\s+(?:are|is)\s+not\s+supported|does\s+not\s+support\s+(?:tools?|function)|tool[_ ]?(?:call|use|choice)[^\n]{0,40}not\s+supported|require[sd]?\s+--?jinja|use\s+--?jinja|jinja[^\n]{0,40}tools?|unsupported[^\n]{0,40}\btools?\b)/i.test(err.message)
+        ) {
+          this.nativeTools = false;
+          this.compactPin = null;
+          if (this.history[0]?.role === "system") {
+            this.history[0].content = this.buildSystemPrompt();
+          }
+          this.ui.warn(
+            `⚠ Server rejected native tool_calls (${err.message.slice(0, 140)}) — switched to legacy <mtool> text protocol for this session. Pass --jinja on llama-server or switch Tool calling protocol to Legacy text in Settings.`,
+          );
+          freeRound = true;
+          continue;
         }
         // CONTEXT-EXCEED SELF-HEALING (radical RCA 30/10 13:12: a request of
         // 18582 tokens hit "exceeds the available context size (16384)" and
@@ -2267,7 +2292,7 @@ export class Agent {
       // the drifted shape. Unparsable drift (the `{"tool>` garbage) yields no
       // call → the MalformedGuard still teaches that one.
       let driftStripped = text;
-      if (!this.nativeTools && !this.harmonyFamily && !this.gemmaFamily) {
+      if (!this.harmonyModel && !this.gemmaFamily && nativeMeta.length === 0) {
         const drift = extractQwenDrift(text, new Set(this.tools.keys()));
         for (const c of drift.calls) pushRecovered(c);
         if (drift.calls.length) {
@@ -2318,9 +2343,11 @@ export class Agent {
       // the marker-less "final" head Kobold leaves glued to the reply and the
       // tel-syntax narration spans recovered+executed above. No-op when
       // nothing is present (gemma → byte-identical).
+      const hasHarmonyLeakMarkers =
+        this.harmonyModel || /<\|channel\||assistantcommentary|to=functions\./i.test(roundText);
       const textClean = this.gemmaFamily
         ? collapseDegenerateRepetition(OpenAIProvider.stripGemma(roundText))
-        : this.harmonyFamily
+        : hasHarmonyLeakMarkers
           ? collapseDegenerateRepetition(
               stripTelNarration(
                 (/<\|/.test(roundText) ? OpenAIProvider.stripHarmony(roundText) : roundText)
@@ -2338,7 +2365,9 @@ export class Agent {
                   .replace(/assistant(?=[\u0600-\u06FF])/g, ""),
               ),
             )
-          : roundText;
+          : this.nativeTools
+            ? collapseDegenerateRepetition(roundText)
+            : roundText;
       let visible = textClean.replace(TOOL_BLOCK_RE, "").trim();
       let roundThinking = reasoningText;
       // ECHO DEDUP (live RCA 2026-11-12): hybrid-thinking models (Qwen) often
@@ -2394,9 +2423,10 @@ export class Agent {
         !visible && !emptyAfterTools && (roundThinking ?? "").trim().length > 0 &&
         roundCalls.length === 0 && nativeMeta.length === 0 && calls.length === 0 && recoveredNoBlock.length === 0;
       const collapsedRound =
-        !this.harmonyFamily && !this.gemmaFamily && // Qwen text-protocol family — the bench-0 collapse shape (harmony tel-dumps have their own dedicated feedback path)
+        !this.harmonyModel && !this.gemmaFamily &&
         this.lastToolRound > 0 && this.roundCounter > this.lastToolRound &&
-        choice?.finishReason !== "length" && (leakInRound || emptyAfterTools || thinkingOnly);
+        choice?.finishReason !== "length" &&
+        (leakInRound || (!this.nativeTools && (emptyAfterTools || thinkingOnly)));
       if (pendingCollapseAttempt > 0 && !collapsedRound) {
         this.ui.warn(`✓ collapsed round recovered: attempt ${pendingCollapseAttempt} succeeded at round ${this.roundCounter} — the turn continues normally.`);
         pendingCollapseAttempt = 0;
@@ -2999,7 +3029,7 @@ export class Agent {
           // If the same turn already hit 2+ length-cut thinking loops, keep
           // thinking suppressed for 2 rounds (instead of 1) so the model does
           // not immediately ping-pong back into another 4-minute thinking loop.
-          if (!this.harmonyFamily && lengthStreak <= 2) {
+          if (!this.harmonyModel && lengthStreak <= 2) {
             if (turnLengthCuts >= 2) {
               this.suppressThinkingRounds = 2;
             } else {

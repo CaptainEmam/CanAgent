@@ -25,7 +25,7 @@ const { TOOLS } = require("../dist/tools/index.js");
 
 const TMP = fs.mkdtempSync(path.join(os.tmpdir(), "canagent-wf-gate-"));
 const cfg = {
-  model: "fake-model", baseURL: "http://127.0.0.1:1", apiKey: "k",
+  model: "fake-model", baseURL: "http://127.0.0.1:1", apiKey: "k", nativeTools: false,
   maxIterations: 10, requestTimeoutMs: 30000, maxTokens: null,
   contextCharLimit: 100000,
   permissions: { bash: "allow", write: "allow", edit: "allow", browser: "allow", computer: "allow", workflow: "allow" },

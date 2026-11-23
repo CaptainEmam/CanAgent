@@ -338,6 +338,9 @@ function patchConfig(patch: Record<string, unknown>): { ok: boolean; error?: str
   if (patch.samplingMode === "server" || patch.samplingMode === "manual") {
     next.samplingMode = patch.samplingMode;
   }
+  if (typeof patch.nativeTools === "boolean") {
+    next.nativeTools = patch.nativeTools;
+  }
   // Manual sampling overrides: numeric sets the value; null clears/deletes so
   // server defaults apply for that field.
   const patchSampler = (key: string, min: number, max: number) => {

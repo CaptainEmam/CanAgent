@@ -657,6 +657,19 @@
               </label>
             </div>
           </div>
+          <div class="perm-card sampling-card">
+            <div class="perm-row">
+              <div class="perm-meta">
+                <span class="perm-name" data-i18n="fToolProtocol">بروتوكول استدعاء الأدوات</span>
+                <span class="perm-desc" data-i18n="fToolProtocolDesc">استخدم OpenAI Native tool_calls القياسي مع كل النماذج، أو الوضع النصي القديم للسيرفرات التي لا تدعم --jinja</span>
+              </div>
+              <div class="perm-seg" id="cfg-tool-protocol">
+                <button type="button" data-v="native" data-i18n="toolProtoNative">قياسي (موصى به)</button>
+                <button type="button" data-v="text" data-i18n="toolProtoText">نصي قديم</button>
+              </div>
+            </div>
+            <div class="sampling-hint" id="cfg-tool-protocol-hint" data-i18n="toolProtoNativeHint">يستخدم مصفوفة tools القياسية (llama-server --jinja، Ollama، LM Studio، وكل نماذج السحابة). إذا رفض السيرفر tools ينتقل تلقائيًا للوضع النصي.</div>
+          </div>
         </section>
 
         <!-- 5. Permissions -->

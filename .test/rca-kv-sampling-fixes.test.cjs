@@ -30,6 +30,7 @@ const baseCfg = {
   model: "GLM-4.7-Flash-UD-Q4_K_XL.gguf",
   baseURL: "http://127.0.0.1:8080/v1",
   apiKey: "",
+  nativeTools: false,
   maxIterations: 10,
   requestTimeoutMs: 60_000,
   maxTokens: 4096,
@@ -339,6 +340,93 @@ const baseCfg = {
       await a.run("Run targeted unittest");
       const anyFullSuiteNote = a.visibleMessages().some((m) => String(m.content).includes("NOTE: FULL-suite run"));
       assert(!anyFullSuiteNote, "unittest-throttle: targeted dotted unittest selector never emits false FULL-suite warning");
+    } finally {
+      setWorkspace(prevCwd);
+    }
+  }
+
+  /* ── 12. Unified Native Tool Calling (ALL Models + Stream Think-Router + Graceful Fallback) ── */
+  {
+    const http = require("node:http");
+    const { ProviderError } = require("../dist/providers/openai.js");
+
+    // (12a) Native mode honors explicit user maxTokens AND safely caps null at 8192
+    const pExplicit = new OpenAIProvider({ ...baseCfg, nativeTools: true, maxTokens: 12288, nativeMaxTokens: 8192 });
+    const bExplicit = JSON.parse(pExplicit.body([{ role: "user", content: "hi" }], true, [{ type: "function", function: { name: "read" } }]));
+    assert(bExplicit.max_tokens === 12288, "native max_tokens: honors explicit user maxTokens (12288)");
+    const pNull = new OpenAIProvider({ ...baseCfg, nativeTools: true, maxTokens: null, nativeMaxTokens: 8192 });
+    const bNull = JSON.parse(pNull.body([{ role: "user", content: "hi" }], true, [{ type: "function", function: { name: "read" } }]));
+    assert(bNull.max_tokens === 8192, "native max_tokens: caps null/unlimited safely at 8192");
+
+    // (12b) chatToolsStream routes inline <think>...</think> AND orphan </think> into reasoning
+    //       AND handles multiple tool_calls even when tc.index is omitted (distinguished by tc.id)
+    const sseServer = http.createServer((_req, res) => {
+      res.writeHead(200, { "Content-Type": "text/event-stream" });
+      const chunks = [
+        { choices: [{ delta: { content: "Checking calc.py first</think>Let me read both files." } }] },
+        { choices: [{ delta: { tool_calls: [{ id: "tc_1", function: { name: "read", arguments: "{\"path\":\"a.py\"}" } }] } }] },
+        { choices: [{ delta: { tool_calls: [{ id: "tc_2", function: { name: "read", arguments: "{\"path\":\"b.py\"}" } }] } }] },
+        { choices: [{ delta: {}, finish_reason: "tool_calls" }], usage: { prompt_tokens: 1200, completion_tokens: 45 } },
+      ];
+      for (const c of chunks) res.write(`data: ${JSON.stringify(c)}\n\n`);
+      res.write("data: [DONE]\n\n");
+      res.end();
+    });
+    await new Promise((r) => sseServer.listen(0, "127.0.0.1", r));
+    const ssePort = sseServer.address().port;
+    try {
+      const prov = new OpenAIProvider({
+        ...baseCfg,
+        model: "GLM-4.7-Flash-UD-Q4_K_XL.gguf",
+        baseURL: `http://127.0.0.1:${ssePort}/v1`,
+        nativeTools: true,
+      });
+      let streamedThink = "";
+      let streamedText = "";
+      const ch = await prov.chatToolsStream(
+        [{ role: "user", content: "read a.py and b.py" }],
+        [{ type: "function", function: { name: "read" } }],
+        (d) => { streamedText += d; },
+        (t) => { streamedThink += t; },
+      );
+      assert(ch.reasoning.includes("Checking calc.py first"), "native stream: orphan </think> routed into reasoning channel");
+      assert(ch.content === "Let me read both files.", "native stream: clean post-</think> content preserved");
+      assert(streamedThink.includes("Checking calc.py first"), "native stream: onThinkingDelta received routed thought");
+      assert(Array.isArray(ch.toolCalls) && ch.toolCalls.length === 2 && ch.toolCalls[0].args.path === "a.py" && ch.toolCalls[1].args.path === "b.py",
+        "native stream: separates multiple tool_calls by tc.id when tc.index is omitted");
+    } finally {
+      await new Promise((r) => sseServer.close(r));
+    }
+
+    // (12c) End-to-end GLM/Qwen native tool execution + graceful runtime fallback when server rejects tools
+    const prevCwd = getCwd();
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "canagent-native-fallback-"));
+    setWorkspace(tmp);
+    try {
+      const ui = mkUi();
+      const a = new Agent({ ...baseCfg, model: "Qwen3.6-35B-A3B-Q4_K_M.gguf", nativeTools: undefined, maxIterations: 6 }, ui);
+      assert(a.nativeTools === true, "native e2e: Qwen3.6 defaults to nativeTools=true");
+      let nativeTried = 0;
+      let textTried = 0;
+      a.provider = {
+        chatToolsStream: async () => {
+          nativeTried++;
+          throw new ProviderError("API error 400 Bad Request: tools require --jinja flag on llama-server", 400);
+        },
+        chatTools: async () => {
+          throw new Error("should NOT replay deterministic 400 onto blocking chatTools");
+        },
+        chatAuto: async (_m, onDelta) => {
+          textTried++;
+          const reply = "Fallback text reply succeeded.";
+          onDelta(reply);
+          return { content: reply, finishReason: "stop" };
+        },
+      };
+      await a.run("just answer hi");
+      assert(nativeTried === 1 && textTried === 1, "native fallback: rejected 400 downgraded once to text protocol without replaying chatTools");
+      assert(a.nativeTools === false, "native fallback: session nativeTools flipped to false after server rejection");
+      assert(ui.warns.some((w) => w.includes("switched to legacy <mtool> text protocol")), "native fallback: user clearly warned with --jinja guidance");
     } finally {
       setWorkspace(prevCwd);
     }

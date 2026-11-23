@@ -12,7 +12,7 @@ let pass = 0, fail = 0;
 const assert = (cond, msg) => { if (cond) { pass++; console.log("PASS  " + msg); } else { fail++; console.log("FAIL  " + msg); } };
 
 const BASE_CFG = {
-  model: "qwen2.5-coder:7b", baseURL: "http://127.0.0.1:9999", apiKey: "",
+  model: "qwen2.5-coder:7b", baseURL: "http://127.0.0.1:9999", apiKey: "", nativeTools: false,
   maxIterations: 12, requestTimeoutMs: 300_000, maxTokens: null, contextCharLimit: 200_000,
   permissions: { bash: "allow", write: "allow", edit: "allow" }, autoSession: false, workspace: "",
 };

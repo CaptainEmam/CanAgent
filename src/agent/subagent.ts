@@ -10,7 +10,6 @@
 "use strict";
 
 import { OpenAIProvider, type ChatMessage } from "../providers/openai";
-import { isGemmaModel } from "../gemma";
 import { TOOLS } from "../tools";
 import { extractToolCalls } from "./toolparse";
 import { resolveExplorer } from "./roles";
@@ -77,9 +76,9 @@ export function createSubagent(opts: SubagentOpts): { run(): Promise<SubagentRes
   // must run text, and vice versa).
   const ep = resolveExplorer(opts.cfg);
   const subCfg: Config = { ...opts.cfg, baseURL: ep.baseURL, apiKey: ep.apiKey, model: ep.model };
-  const harmonyModel = /\b(gpt-oss|harmony)\b/i.test(subCfg.model);
-  const gemmaModel = isGemmaModel(subCfg.model);
-  const native = harmonyModel || gemmaModel ? opts.cfg.nativeTools !== false : opts.cfg.nativeTools === true;
+  // Unified wire protocol: native tool_calls by default for all models;
+  // explicit `nativeTools: false` selects legacy <mtool> text mode.
+  const native = subCfg.nativeTools !== false;
   const messages: ChatMessage[] = [
     { role: "system", content: SYSTEM_PROMPT },
     { role: "user", content: opts.task },
@@ -120,7 +119,7 @@ export function createSubagent(opts: SubagentOpts): { run(): Promise<SubagentRes
           content = (choice?.content ?? "").trim();
           calls = (choice?.toolCalls ?? []).map((c) => ({ name: c.name, args: c.args, id: c.id }));
         } else {
-          const choice = await api.provider.chatAuto(messages, () => {}, opts.signal);
+          const choice = await api.provider.chatAuto(messages, () => { }, opts.signal);
           content = (choice?.content ?? "").trim();
           calls = extractToolCalls(content);
         }

@@ -441,15 +441,10 @@ export class OpenAIProvider {
         : {}),
       ...(tools ? { tools, tool_choice: "auto" } : {}),
       ...(tools
-        // Native per-round ceiling: NATIVE default 8192 — the generous
-        // 32768 was proven harmful live (KoboldCpp, ctx 16384): the server
-        // warns "max_length near max_context_length", truncates the PROMPT,
-        // and the model burns whole 13108-token rounds of hidden analysis
-        // before hitting `length` with nothing produced. 8192 stays inside a
-        // 16k context (prompt + generation) and still holds one full
-        // code-writing round; users on bigger contexts can raise it via
-        // nativeMaxTokens in canagent.config.json.
-        ? { max_tokens: Math.min(this.cfg.maxTokens ?? Infinity, this.cfg.nativeMaxTokens ?? 8192) }
+        // Native per-round ceiling: honor an explicit user maxTokens setting,
+        // and when unset (null / unlimited) cap at nativeMaxTokens ?? 8192 so
+        // local backends never hit "max_length near max_context_length".
+        ? { max_tokens: this.cfg.maxTokens ?? this.cfg.nativeMaxTokens ?? 8192 }
         : this.cfg.maxTokens ? { max_tokens: this.cfg.maxTokens } : {}),
     };
     return JSON.stringify(payload);
@@ -810,7 +805,12 @@ export class OpenAIProvider {
     await this.check(resp);
     const json = await this.withBodyDeadline(resp!.json() as Promise<object>, 120_000, "response body") as {
       choices?: Array<{
-        message?: { content?: string; tool_calls?: Array<{ id?: string; function?: { name?: string; arguments?: string } }> };
+        message?: {
+          content?: string;
+          reasoning_content?: string;
+          reasoning?: string;
+          tool_calls?: Array<{ id?: string; function?: { name?: string; arguments?: string } }>;
+        };
         finish_reason?: string | null;
       }>;
       usage?: { prompt_tokens?: number; completion_tokens?: number };
@@ -835,16 +835,37 @@ export class OpenAIProvider {
     }).filter((t) => t.name);
     const rawContent = choice?.message?.content ?? "";
     const gemma = isGemmaModel(this.cfg.model);
+    const harmony = /\b(gpt-oss|harmony)\b/i.test(this.cfg.model);
     const gParsed = gemma ? decodeGemmaText(rawContent) : null;
     if (gemma && !toolCalls.length && gParsed?.toolCalls.length) {
       for (let i = 0; i < gParsed.toolCalls.length; i++) {
         toolCalls.push({ id: `gcall_${i}`, name: gParsed.toolCalls[i].name, args: gParsed.toolCalls[i].args });
       }
     }
+    let reasoningText = choice?.message?.reasoning_content ?? choice?.message?.reasoning ?? gParsed?.thoughtText ?? "";
+    let cleanedContent = rawContent;
+    if (!gemma && !harmony && !reasoningText) {
+      if (/<think>/i.test(cleanedContent)) {
+        const parts: string[] = [];
+        cleanedContent = cleanedContent.replace(/<think>([\s\S]*?)(?:<\/think>|$)/gi, (_s, inner: string) => {
+          parts.push(inner);
+          return "";
+        });
+        reasoningText = parts.join("\n").trim();
+      } else if (/<\/think>/i.test(cleanedContent)) {
+        const closeIdx = cleanedContent.indexOf("</think>");
+        reasoningText = cleanedContent.slice(0, closeIdx).trim();
+        cleanedContent = cleanedContent.slice(closeIdx + 8);
+      }
+    }
     return {
-      content: gemma ? OpenAIProvider.stripGemma(rawContent) : OpenAIProvider.stripHarmony(rawContent),
+      content: gemma
+        ? OpenAIProvider.stripGemma(rawContent)
+        : harmony
+          ? OpenAIProvider.stripHarmony(rawContent)
+          : cleanedContent.replace(/\[TASK STATE\][\s\S]*$/i, "").trim(),
       finishReason: choice?.finish_reason ?? null,
-      ...(gParsed?.thoughtText ? { reasoning: gParsed.thoughtText } : {}),
+      ...(reasoningText ? { reasoning: reasoningText } : {}),
       ...(toolCalls.length ? { toolCalls } : {}),
       rawContent,
       ...(json.usage?.prompt_tokens ? { promptTokens: json.usage.prompt_tokens } : {}),
@@ -906,8 +927,111 @@ export class OpenAIProvider {
         let loopCheckAt = 240;
         let contentLoopCheckAt = 400;
         let loopAborted = false;
+        const gemma = isGemmaModel(this.cfg.model);
+        const harmony = /\b(gpt-oss|harmony)\b/i.test(this.cfg.model);
+        // UNIVERSAL THINK-ROUTER (native streaming parity): local backends that
+        // emit inline `<think>...</think>` or orphan `</think>` in delta.content
+        // (e.g. GLM-4.7, Qwen3, DeepSeek-R1 without reasoning extraction) route
+        // cleanly into `reasoning` / `onThinkingDelta` instead of polluting content.
+        let thinkCarry = "";
+        let inThinkBlock = false;
+        const holdback = (s: string, tag: string): { emit: string; carry: string } => {
+          const lastLt = s.lastIndexOf("<");
+          if (lastLt !== -1) {
+            const partial = s.slice(lastLt);
+            if (partial.length < tag.length && tag.startsWith(partial)) {
+              return { emit: s.slice(0, lastLt), carry: partial };
+            }
+          }
+          return { emit: s, carry: "" };
+        };
+        const emitNativeThinking = (part: string): void => {
+          if (!part) return;
+          reasoning += part;
+          onThinkingDelta(part);
+          if (reasoning.length >= loopCheckAt) {
+            loopCheckAt = reasoning.length + 120;
+            if (hasStreamRepetitionLoop(reasoning)) {
+              reasoning = trimReasoningLoopTail(reasoning);
+              finishReason = acc.size > 0 ? "stop" : "length";
+              loopAborted = true;
+              void reader.cancel().catch(() => { /* ignore */ });
+            }
+          }
+        };
+        const emitNativeContent = (part: string): void => {
+          if (!part) return;
+          content += part;
+          onDelta(part);
+          if (content.length >= contentLoopCheckAt) {
+            contentLoopCheckAt = content.length + 240;
+            if (hasContentRepetitionLoop(content) && !hasOpenToolBlock(content)) {
+              const openIdx = content.lastIndexOf("<mtool>");
+              const cut = openIdx !== -1 ? content.slice(0, openIdx) : content;
+              const m = /([.?…!_=\-*#~]{1,6})\1{10,}[\s\S]*$/.exec(cut);
+              content = m && m.index !== undefined ? cut.slice(0, m.index) : cut;
+              finishReason = acc.size > 0 || /<\/mtool>\s*$/.test(content) ? "stop" : "length";
+              loopAborted = true;
+              void reader.cancel().catch(() => { /* ignore */ });
+            }
+          }
+        };
+        const routeNativeContent = (deltaStr: string): void => {
+          if (gemma || harmony) {
+            emitNativeContent(deltaStr);
+            return;
+          }
+          let buf = thinkCarry + deltaStr;
+          thinkCarry = "";
+          while (buf) {
+            if (!inThinkBlock) {
+              const open = buf.indexOf("<think>");
+              const orphanClose = !content.includes("<mtool>") ? buf.indexOf("</think>") : -1;
+              if (orphanClose !== -1 && (open === -1 || orphanClose < open)) {
+                const pre = content + buf.slice(0, orphanClose);
+                content = "";
+                if (pre) emitNativeThinking(pre);
+                buf = buf.slice(orphanClose + 8);
+                continue;
+              }
+              if (open === -1) {
+                const hbOpen = holdback(buf, "<think>");
+                if (hbOpen.carry) {
+                  emitNativeContent(hbOpen.emit);
+                  thinkCarry = hbOpen.carry;
+                  return;
+                }
+                if (!content.includes("<mtool>")) {
+                  const hbClose = holdback(buf, "</think>");
+                  if (hbClose.carry) {
+                    emitNativeContent(hbClose.emit);
+                    thinkCarry = hbClose.carry;
+                    return;
+                  }
+                }
+                emitNativeContent(buf);
+                return;
+              }
+              if (open > 0) emitNativeContent(buf.slice(0, open));
+              buf = buf.slice(open + 7);
+              inThinkBlock = true;
+            } else {
+              const close = buf.indexOf("</think>");
+              if (close === -1) {
+                const hb = holdback(buf, "</think>");
+                emitNativeThinking(hb.emit);
+                thinkCarry = hb.carry;
+                return;
+              }
+              if (close > 0) emitNativeThinking(buf.slice(0, close));
+              buf = buf.slice(close + 8);
+              inThinkBlock = false;
+            }
+          }
+        };
         // tool_call fragments: index → accumulated {id, name, argsString}
         const acc = new Map<number, { id: string; name: string; argsStr: string }>();
+        let lastToolSlotIdx = -1;
 
         while (!loopAborted) {
           const { done, value } = await reader.read();
@@ -938,55 +1062,40 @@ export class OpenAIProvider {
               const delta = ch?.delta;
               if (!delta) continue;
               if (typeof delta.content === "string" && delta.content) {
-                content += delta.content;
-                onDelta(delta.content);
-                // DEEP AUDIT P1-11 — content-loop watch (throttled like the
-                // reasoning check). Never cuts while a <mtool> block is open;
-                // finishReason mirrors the reasoning break so completed tool
-                // calls still parse and a content-only stall rotates a fresh
-                // generation budget through the length-cut auto-retry.
-                if (content.length >= contentLoopCheckAt) {
-                  contentLoopCheckAt = content.length + 240;
-                  if (hasContentRepetitionLoop(content) && !hasOpenToolBlock(content)) {
-                    const openIdx = content.lastIndexOf("<mtool>");
-                    const cut = openIdx !== -1 ? content.slice(0, openIdx) : content;
-                    const m = /([.?…!_=\-*#~]{1,6})\1{10,}[\s\S]*$/.exec(cut);
-                    content = m && m.index !== undefined ? cut.slice(0, m.index) : cut;
-                    finishReason = acc.size > 0 || /<\/mtool>\s*$/.test(content) ? "stop" : "length";
-                    loopAborted = true;
-                    try { await reader.cancel(); } catch { /* ignore */ }
-                    break;
-                  }
-                }
+                routeNativeContent(delta.content);
+                if (loopAborted) break;
               }
               const rd = delta.reasoning_content ?? delta.reasoning;
               if (typeof rd === "string" && rd) {
-                reasoning += rd;
-                onThinkingDelta(rd);
-                if (reasoning.length >= loopCheckAt) {
-                  loopCheckAt = reasoning.length + 120;
-                  if (hasStreamRepetitionLoop(reasoning)) {
-                    reasoning = trimReasoningLoopTail(reasoning);
-                    finishReason = acc.size > 0 ? "stop" : "length";
-                    loopAborted = true;
-                    try { await reader.cancel(); } catch { /* ignore */ }
-                    break;
-                  }
-                }
+                emitNativeThinking(rd);
+                if (loopAborted) break;
               }
               for (const tc of delta.tool_calls ?? []) {
-                const idx = tc.index ?? 0;
+                let idx: number;
+                if (typeof tc.index === "number") {
+                  idx = tc.index;
+                } else if (tc.id && lastToolSlotIdx >= 0 && acc.get(lastToolSlotIdx)?.id && acc.get(lastToolSlotIdx)?.id !== tc.id) {
+                  // Provider omitted tc.index on a new sequential tool_call id
+                  idx = acc.size;
+                } else {
+                  idx = lastToolSlotIdx >= 0 ? lastToolSlotIdx : 0;
+                }
                 const slot = acc.get(idx) ?? { id: "", name: "", argsStr: "" };
                 if (tc.id) slot.id = tc.id;
                 if (tc.function?.name) slot.name += tc.function.name;
                 if (tc.function?.arguments) slot.argsStr += tc.function.arguments;
                 acc.set(idx, slot);
+                lastToolSlotIdx = idx;
               }
               if (ch?.finish_reason) finishReason = ch.finish_reason;
             } catch { /* malformed keep-alive line */ }
           }
         }
-        const gemma = isGemmaModel(this.cfg.model);
+        if (thinkCarry) {
+          if (inThinkBlock) emitNativeThinking(thinkCarry);
+          else emitNativeContent(thinkCarry);
+          thinkCarry = "";
+        }
         const toolCalls: NativeToolCall[] = [...acc.values()]
           .filter((s) => s.name)
           .map((s, i) => {
@@ -1018,7 +1127,6 @@ export class OpenAIProvider {
           reasoning = gParsed.thoughtText;
           onThinkingDelta(gParsed.thoughtText);
         }
-        const harmony = /\b(gpt-oss|harmony)\b/i.test(this.cfg.model);
         return {
           content: gemma
             ? OpenAIProvider.stripGemma(content)

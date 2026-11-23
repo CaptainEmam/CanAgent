@@ -1,5 +1,6 @@
-/* ROADMAP 1.8 — FINAL WIRE CONTRACT: native ⟺ harmony. Non-harmony models
- * always run the text protocol; nativeTools:true on them is ignored+warned. */
+/* UNIFIED WIRE CONTRACT: ALL models default to OpenAI-standard NATIVE tool_calls
+ * (`nativeTools !== false`). Explicit `nativeTools: false` selects the legacy
+ * `<mtool>` text protocol (with zero spurious warnings). */
 const { Agent } = require("../dist/agent/agent.js");
 const { sanitizeTrailingAssistants, CONTINUATION_SEPARATOR } = require("../dist/providers/openai.js");
 
@@ -10,27 +11,35 @@ const mkUi = () => ({ assistantStreamStart() { return { onDelta() {}, end() {} }
 const base = { baseURL: "http://127.0.0.1:9999", apiKey: "", maxIterations: 2, contextCharLimit: 200_000 };
 
 (async () => {
-  // (a) the resolution matrix
+  // (a) the unified resolution matrix (native by default for ALL models; false → legacy text)
   {
-    const g1 = new Agent({ ...base, model: "koboldcpp/gpt-oss-20b-F16" }, mkUi()); // harmony, default
+    const g1 = new Agent({ ...base, model: "koboldcpp/gpt-oss-20b-F16" }, mkUi());
     assert(g1.nativeTools === true, "wire: harmony + default → NATIVE");
-    const g2 = new Agent({ ...base, model: "koboldcpp/gpt-oss-20b-F16", nativeTools: false }, mkUi()); // harmony, legacy opt-in
-    assert(g2.nativeTools === false, "wire: harmony + nativeTools:false → legacy text (test surface)");
-    const g3 = new Agent({ ...base, model: "google/gemma-2-9b-it" }, mkUi()); // non-harmony, default
-    assert(g3.nativeTools === false, "wire: gemma + default → TEXT");
+    const g2 = new Agent({ ...base, model: "koboldcpp/gpt-oss-20b-F16", nativeTools: false }, mkUi());
+    assert(g2.nativeTools === false, "wire: harmony + nativeTools:false → legacy text");
+    const g3 = new Agent({ ...base, model: "google/gemma-2-9b-it" }, mkUi());
+    assert(g3.nativeTools === true, "wire: gemma-2 + default → NATIVE (unified)");
+    const g3t = new Agent({ ...base, model: "google/gemma-2-9b-it", nativeTools: false }, mkUi());
+    assert(g3t.nativeTools === false, "wire: gemma-2 + nativeTools:false → legacy text");
     const ui4 = mkUi();
-    const g4 = new Agent({ ...base, model: "qwen2.5-coder:7b", nativeTools: true }, ui4); // non-harmony, forced
-    assert(g4.nativeTools === false, "wire: qwen + nativeTools:true → IGNORED (text)");
-    assert(ui4.warns.some((w) => w.includes("harmony/gemma-family (gpt-oss / gemma) only")), "wire: the ignore is WARNED to the user");
+    const g4 = new Agent({ ...base, model: "Qwen3.6-35B-A3B-Q4_K_M.gguf" }, ui4);
+    assert(g4.nativeTools === true, "wire: qwen + default → NATIVE (unified)");
+    assert(!g4.history[0].content.includes("[PLAN] state:"), "wire: qwen native does NOT inject Harmony scratchpad");
+    assert(ui4.warns.length === 0, "wire: qwen native emits zero obsolete warnings");
+    const g5 = new Agent({ ...base, model: "GLM-4.7-Flash-UD-Q4_K_XL.gguf" }, mkUi());
+    assert(g5.nativeTools === true, "wire: GLM-4.7 + default → NATIVE (unified)");
+    assert(g5.history[0].content.includes("native tool_calls"), "wire: GLM-4.7 uses universal nativeSystemPrompt");
   }
 
-  // (c) runtime model switch (setConfig) re-resolves + warns
+  // (c) runtime model/protocol switch (setConfig) re-resolves cleanly & updates system prompt
   {
     const ui = mkUi();
     const g = new Agent({ ...base, model: "koboldcpp/gpt-oss-20b-F16" }, ui);
     g.setConfig({ ...base, model: "qwen2.5-coder:7b", nativeTools: true });
-    assert(g.nativeTools === false, "wire: setConfig to non-harmony+forced → text");
-    assert(ui.warns.some((w) => w.includes("harmony/gemma-family (gpt-oss / gemma) only")), "wire: setConfig warns on the unsupported combo");
+    assert(g.nativeTools === true, "wire: setConfig to qwen + nativeTools:true → NATIVE");
+    assert(ui.warns.length === 0, "wire: setConfig to qwen native emits zero warnings");
+    g.setConfig({ ...base, model: "qwen2.5-coder:7b", nativeTools: false });
+    assert(g.nativeTools === false && g.history[0].content.includes("<mtool>"), "wire: setConfig to nativeTools:false switches cleanly to <mtool> text prompt");
   }
 
   // (d) TRAILING-ASSISTANT SHIELD — Retry/steer mid-generation يترك الذيل

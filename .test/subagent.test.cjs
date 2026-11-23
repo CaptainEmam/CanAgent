@@ -159,7 +159,7 @@ const mkUi = () => ({
    *    (gemma-family model → text protocol, exactly like planmode.test.cjs) */
   {
     const ui = mkUi();
-    const agent = new Agent({ ...BASE_CFG, model: "qwen2.5-coder:7b" }, ui);
+    const agent = new Agent({ ...BASE_CFG, model: "qwen2.5-coder:7b", nativeTools: false }, ui);
     agent.setMode("plan");
     let r = 0;
     agent.provider = {
