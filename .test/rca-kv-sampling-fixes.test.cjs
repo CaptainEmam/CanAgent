@@ -671,6 +671,99 @@ const baseCfg = {
       `workflows-toggle: default-OFF omits workflow schemas (got ${wfDefaultCount}), workflowsEnabled=true enables all ${wfOnCount}`);
   }
 
+  /* ── 17. Deep RCA 23/11 Fixes: read truncation, edit oscillation, ChurnBreaker + reflection, narrow red→green ── */
+  {
+    const { TOOLS } = require("../dist/tools/index.js");
+    const { setWorkspace, getCwd } = require("../dist/runtime.js");
+    const prevCwd = getCwd();
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "canagent-rca17-"));
+    setWorkspace(tmp);
+    try {
+      // (17a) Intentional offset/limit read returns truncated: false (no false Activity warning),
+      // while keeping the "(showing lines X-Y of Z total)" footer; unbounded >2000-line read still truncates.
+      const readTool = TOOLS.find((t) => t.spec.name === "read");
+      const sampleFile = path.join(tmp, "sample_100.py");
+      fs.writeFileSync(sampleFile, Array.from({ length: 100 }, (_, i) => `x${i + 1} = ${i + 1}`).join("\n") + "\n", "utf8");
+      const sliced = await readTool.run({ path: sampleFile, offset: 10, limit: 15 }, { cwd: tmp });
+      assert(sliced.truncated === false && sliced.output.includes("(showing lines 10-24 of 100 total)"),
+        `read-slice: intentional offset/limit is NOT flagged truncated (truncated=${sliced.truncated})`);
+
+      const hugeFile = path.join(tmp, "huge_2100.py");
+      fs.writeFileSync(hugeFile, Array.from({ length: 2100 }, (_, i) => `y${i + 1} = ${i + 1}`).join("\n") + "\n", "utf8");
+      const unbounded = await readTool.run({ path: hugeFile, allow_full: true }, { cwd: tmp });
+      assert(unbounded.truncated === true && unbounded.output.includes("(showing lines 1-2000 of 2100 total)"),
+        `read-slice: unbounded >2000-line read STILL sets truncated=true (truncated=${unbounded.truncated})`);
+
+      // (17b) Edit oscillation (A -> B -> A -> B -> A) triggers EDIT OSCILLATION DETECTED + arms reflection
+      const oscFile = path.join(tmp, "osc.py");
+      fs.writeFileSync(oscFile, "val = 1\n", "utf8");
+      let oscRefl = 0;
+      const oscUi = { ...mkUi(), warns: [], warn(m) { this.warns.push(m); }, reflectionTriggered() { oscRefl++; } };
+      const aOsc = new Agent({ ...baseCfg, nativeTools: false, maxIterations: 10, permissions: { bash: "allow", write: "allow", edit: "allow" } }, oscUi);
+      const mkEdit = (o, n) => `<mtool>\n${JSON.stringify({ name: "edit", args: { path: oscFile, oldString: o, newString: n } })}\n</mtool>`;
+      const oscScript = [
+        mkEdit("val = 1", "val = 2"), // A #1
+        mkEdit("val = 2", "val = 1"), // B #1
+        mkEdit("val = 1", "val = 2"), // A #2
+        mkEdit("val = 2", "val = 1"), // B #2
+        mkEdit("val = 1", "val = 2"), // A #3 -> BLOCKED as EDIT OSCILLATION + arms reflection
+        "stopped",
+      ];
+      let oi = 0;
+      aOsc.provider = { chatAuto: async (_m, d) => { const t = oscScript[Math.min(oi++, oscScript.length - 1)]; d(t); return { content: t, finishReason: "stop" }; } };
+      await aOsc.run("fix osc.py without tests");
+      const oscMsgs = aOsc.visibleMessages().map((m) => String(m.content || "")).join("\n");
+      assert(oscMsgs.includes("EDIT OSCILLATION DETECTED") && !oscMsgs.includes("pip/read/list calls are idempotent"),
+        "oscillation: repeated edit emits EDIT OSCILLATION DETECTED (not pip/read/list idempotent)");
+      assert(oscRefl >= 1, `oscillation: repeated edit arms the reflection gate (reflections=${oscRefl})`);
+
+      // (17c) Ad-hoc `python -c "print(...)"` returning exit 0 between edits while tests are RED
+      // must NOT reset ChurnBreaker — 3rd edit still triggers churn pause + reflection gate!
+      const chFile = path.join(tmp, "calc.py");
+      const chTest = path.join(tmp, "test_calc.py");
+      fs.writeFileSync(chFile, "def f(): return 0\n", "utf8");
+      fs.writeFileSync(chTest, "from calc import f\ndef test_f(): assert f() == 99\n", "utf8");
+      let chRefl = 0;
+      const chUi = { ...mkUi(), warns: [], warn(m) { this.warns.push(m); }, reflectionTriggered() { chRefl++; } };
+      const aCh = new Agent({ ...baseCfg, nativeTools: false, maxIterations: 12, permissions: { bash: "allow", write: "allow", edit: "allow" } }, chUi);
+      const chScript = [
+        `<mtool>\n${JSON.stringify({ name: "bash", args: { command: "python -m pytest test_calc.py -q" } })}\n</mtool>`, // RED
+        `<mtool>\n${JSON.stringify({ name: "edit", args: { path: chFile, oldString: "return 0", newString: "return 1" } })}\n</mtool>`, // edit #1
+        `<mtool>\n${JSON.stringify({ name: "bash", args: { command: 'python -c "print(1)"' } })}\n</mtool>`, // exit 0 print (NOT verify!)
+        `<mtool>\n${JSON.stringify({ name: "edit", args: { path: chFile, oldString: "return 1", newString: "return 2" } })}\n</mtool>`, // edit #2
+        `<mtool>\n${JSON.stringify({ name: "bash", args: { command: 'python -c "print(2)"' } })}\n</mtool>`, // exit 0 print (NOT verify!)
+        `<mtool>\n${JSON.stringify({ name: "edit", args: { path: chFile, oldString: "return 2", newString: "return 3" } })}\n</mtool>`, // edit #3 -> churn pause + reflection!
+        "done",
+      ];
+      let ci = 0;
+      aCh.provider = { chatAuto: async (_m, d) => { const t = chScript[Math.min(ci++, chScript.length - 1)]; d(t); return { content: t, finishReason: "stop" }; } };
+      await aCh.run("fix test_calc.py");
+      assert(chUi.warns.some((w) => String(w).includes("consecutive failed rounds on")),
+        "churn-reset: ad-hoc python -c print (exit 0) does NOT reset ChurnBreaker while tests are red");
+      assert(chRefl >= 1,
+        `churn-reset: syntactically-valid 3rd edit under active red test arms reflection gate (reflections=${chRefl})`);
+
+      // (17d) Narrow single-node pytest `::test_ok` green after a red run must NOT grant +20% budget extension
+      const nrTest = path.join(tmp, "test_narrow.py");
+      fs.writeFileSync(nrTest, "def test_ok(): assert True\ndef test_bad(): assert False\n", "utf8");
+      const nrUi = { ...mkUi(), warns: [], warn(m) { this.warns.push(m); } };
+      const aNr = new Agent({ ...baseCfg, nativeTools: false, maxIterations: 20, permissions: { bash: "allow", write: "allow", edit: "allow" } }, nrUi);
+      const nrScript = [
+        `<mtool>\n${JSON.stringify({ name: "bash", args: { command: "python -m pytest test_narrow.py -q" } })}\n</mtool>`, // RED
+        `<mtool>\n${JSON.stringify({ name: "bash", args: { command: "python -m pytest test_narrow.py::test_ok -q" } })}\n</mtool>`, // narrow single-node GREEN
+        "done",
+      ];
+      let ni = 0;
+      aNr.provider = { chatAuto: async (_m, d) => { const t = nrScript[Math.min(ni++, nrScript.length - 1)]; d(t); return { content: t, finishReason: "stop" }; } };
+      await aNr.run("check test_narrow.py");
+      assert(!nrUi.warns.some((w) => String(w).includes("red→green: iteration budget extended")),
+        "narrow-grant: single-node pytest ::test_ok does NOT grant whole-turn red→green budget extension");
+    } finally {
+      setWorkspace(prevCwd);
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  }
+
   console.log(fail === 0 ? `\nRCA REGRESSION TESTS: ${pass} PASS / 0 FAIL` : `\nRCA REGRESSION TESTS: ${pass} PASS / ${fail} FAIL`);
   process.exit(fail ? 1 : 0);
 })().catch((e) => { console.error("HARNESS ERROR:", e.stack); process.exit(1); });

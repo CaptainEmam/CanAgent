@@ -17,6 +17,36 @@ export interface VerificationState {
   pendingVerification: boolean;
 }
 
+/** Inline `python -c "..."` (or `pyrun`) WITHOUT any `assert` is a read-only
+ *  diagnostic print probe: exit 0 only means `print()` ran, NOT that a prior
+ *  red test failure was resolved (RCA 23/11). */
+function isInlinePrintProbe(c: ParsedToolCall): boolean {
+  if (c.name === "pyrun") {
+    const code = typeof c.args.code === "string" ? c.args.code : "";
+    return !/\bassert\b/.test(code);
+  }
+  if (c.name === "bash" && typeof c.args.command === "string") {
+    const cmd = c.args.command;
+    return /\bpython(?:3)?\s+-c\s+/i.test(cmd) && !/\bassert\b/.test(cmd);
+  }
+  return false;
+}
+
+function isDiagnosticProbeOnly(roundCalls: ParsedToolCall[]): boolean {
+  return (
+    roundCalls.length > 0 &&
+    roundCalls.every(
+      (c) =>
+        isInlinePrintProbe(c) ||
+        c.name === "read" ||
+        c.name === "ast_read" ||
+        c.name === "grep" ||
+        c.name === "glob" ||
+        c.name === "list",
+    )
+  );
+}
+
 /** VERBATIM from run(): reconcile ONE finished round into the failure state.
  *  Harmony branch: a PASSING bash proves any earlier failure RESOLVED (the
  *  advisory interceptor must not re-arm on the model's next real success
@@ -55,6 +85,8 @@ export function reconcileRoundOutcome(
         c.name === "explore", // ROADMAP 2.3: read-only by construction
     );
 
+  const isDiagnosticProbeRound = isDiagnosticProbeOnly(roundCalls);
+
   if (currentRoundFailed) {
     state.lastRoundHadError = true;
     state.hadPriorFailure = true;
@@ -64,11 +96,10 @@ export function reconcileRoundOutcome(
     state.lastRoundHadError = true;
   } else {
     state.lastRoundHadError = false;
-    // A PASSING bash run proves any earlier failure is RESOLVED — the
-    // advisory interceptor must not re-arm on the model's next (real)
-    // success report (live: truthful "created and ran successfully"
-    // got intercepted → phantom polish → max-iterations burn).
-    if (roundOutputs.some(exitOk)) {
+    // A PASSING bash run (other than an assertion-free inline print probe)
+    // proves any earlier failure is RESOLVED — the advisory interceptor must
+    // not re-arm on the model's next (real) success report.
+    if (roundOutputs.some(exitOk) && !isDiagnosticProbeRound) {
       state.hadPriorFailure = false;
       state.pendingVerification = false;
     }
@@ -109,6 +140,7 @@ export function reconcileVerificationSuccess(
     const success =
       !isImportOnly &&
       !isSyntaxCheck &&
+      !isDiagnosticProbeOnly(roundCalls) &&
       hasExecCall &&
       roundOutputs.some((o) => !o.startsWith("NO TEST FRAMEWORK DETECTED") && verificationOutputOk(o));
     if (success && state.pendingVerification) {
@@ -121,6 +153,7 @@ export function reconcileVerificationSuccess(
   }
   // legacy branch: classification only — no verifiedExecutionSuccess concept
   const success =
+    !isDiagnosticProbeOnly(roundCalls) &&
     roundCalls.some((c) => c.name === "bash" || c.name === "run_tests") &&
     roundOutputs.some(exitOk);
   if (success && state.pendingVerification) {

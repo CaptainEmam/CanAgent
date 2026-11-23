@@ -232,10 +232,17 @@ function fmtRange(content: string, offset?: unknown, limit?: unknown): ToolResul
   if (all.length > 1 && all[all.length - 1] === "") all.pop();
   const total = countLines(content);
   const start = Math.max(1, Number(offset) || 1);
+  const hasExplicitSlice =
+    (offset !== undefined && Number(offset) > 1) ||
+    (limit !== undefined && Number(limit) > 0);
   const max = Number(limit) || 2000;
   const end = Math.min(all.length, start - 1 + max);
   const slice = all.slice(start - 1, end);
-  const truncated = start > 1 || end < all.length;
+  const partial = start > 1 || end < all.length;
+  // Only flag `truncated: true` when an unbounded read hit the default 2000-line
+  // ceiling — intentional `offset`/`limit` reads are NOT truncation errors
+  // (RCA 23/11: spammed 31 false "tool output truncated" warnings in one turn).
+  const truncated = !hasExplicitSlice && partial;
   const out = slice
     .map((l, i) => `${String(start + i).padStart(5)}: ${l}`)
     .join("\n");
@@ -245,7 +252,7 @@ function fmtRange(content: string, offset?: unknown, limit?: unknown): ToolResul
   // loop on hello.py). The old range footer merges into the same line.
   const meta =
     `[file: ${total} lines total]` +
-    (truncated ? ` (showing lines ${start}-${end} of ${total} total)` : "");
+    (partial ? ` (showing lines ${start}-${end} of ${total} total)` : "");
   return {
     output: (out ? out + "\n\n" : "") + meta,
     truncated,

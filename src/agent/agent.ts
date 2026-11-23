@@ -2730,6 +2730,7 @@ export class Agent {
           !verificationOutputOk(roundOutputs[i]),
       );
       if (redVerifyThisRound) guards.armRed(); // R7: lone-red rounds arm too (guard-sim S3b)
+      let verifiedGreenThisRound = false;
       if (roundHasFailure) {
         // the latest state has an error → nothing written this turn is
         // "verified" anymore (verified = the CURRENT code passed, not an
@@ -2753,6 +2754,7 @@ export class Agent {
           try { markVerdict(getCwd(), "red"); } catch { /* ledger best-effort */ }
         }
         if (verifyRan && !failedVerify) {
+          verifiedGreenThisRound = true;
           for (const f of this.filesWrittenTurn) this.verifiedFiles.add(f);
           // reality-anchor: a PASSING verification re-bases the disk state
           this.lastGreenVerificationStep = this.roundCounter;
@@ -2767,10 +2769,20 @@ export class Agent {
           // done in the model's own plan state (sidecar persists it)
           this.markTaskFilesDone(this.filesWrittenTurn);
           // R7: red→green mid-turn = productive loop — extend the budget once
-          // (the ledger lives in RoundGuards; the +50% clamp is enforced there)
-          const grant = guards.greenGrant(this.cfg.maxIterations);
-          if (grant.granted > 0) {
-            this.ui.warn(`⚠ red→green: iteration budget extended by +${grant.granted} rounds (adaptive, cap +50%)`);
+          // per red→green transition, ONLY for file-level/full-suite verifications
+          // (not single-node `pytest file.py::Cls::test_one` or `-k` spot checks),
+          // and only warn with the ACTUAL applied delta (not 0 when already capped).
+          const isNarrowSingleTest = roundCalls.some(
+            (c) =>
+              c.name === "bash" &&
+              typeof c.args.command === "string" &&
+              /(?:::|\s-k\s)/.test(c.args.command),
+          );
+          if (!isNarrowSingleTest) {
+            const grant = guards.greenGrant(this.cfg.maxIterations);
+            if (grant.applied > 0) {
+              this.ui.warn(`⚠ red→green: iteration budget extended by +${grant.applied} rounds (adaptive, cap +50%)`);
+            }
           }
           try { markVerdict(getCwd(), "green"); } catch { /* ledger best-effort */ }
         } else if (touched.length > 0) {
@@ -2792,9 +2804,12 @@ export class Agent {
         roundOutputs.length > 0 && roundOutputs.every((o) => /^Overwrote\s/.test(o));
       const isChurnRound = roundHasFailure || roundHasSyntaxError || hadPriorFailure || roundIsOverwriteOnly;
       // A1-2 — edit-churn circuit breaker (ChurnBreaker, agent/guards.ts):
-      // pause the churn at 3 same-file failures, strategy-redirect at 6
+      // pause the churn at 3 same-file failures, strategy-redirect at 6.
+      // Only a REAL passing verification (verifiedGreenThisRound) resets churn —
+      // ad-hoc `python -c "print(...)"` diagnostic prints returning exit 0 must
+      // NOT erase the churn streak while tests remain red (RCA 23/11).
       {
-        const verdict = guards.churn.observe(bashSucceeded, touched, isChurnRound);
+        const verdict = guards.churn.observe(verifiedGreenThisRound, touched, isChurnRound);
         if (verdict.crossFileRedirect) {
           // T5: the whack-a-mole crossed files — same-file tracking was blind
           // to it (8-round ImportError chain, session 06/11). Diagnostic-first
@@ -2808,10 +2823,11 @@ export class Agent {
         if (verdict.pauseNoteFile) {
           this.pushToolResult("protocol", CHURN_PAUSE(verdict.pauseNoteFile) + "\n" + REFLECTION_REQUIRED);
           this.ui.warn("⚠ " + guards.churn.count + " consecutive failed rounds on " + verdict.pauseNoteFile + " — diagnostic-first feedback sent");
-          // arm only on an ACTUAL failure: the post-deposit successful-but-
-          // unverified edit round must not re-demand a second reflection
-          // mid-recovery (ping-pong); the churn counters still track it.
-          if (!identicalRepeat && roundHasFailure) this.armReflection();
+          // Arm on the one-shot per-file pause whenever the edit round is part
+          // of an active failure/red-test streak (roundHasFailure OR hadPriorFailure),
+          // so syntactically-valid blind edits while tests stay red also trigger
+          // a real reflection instead of slipping past with reflections=0 (RCA 23/11).
+          if (!identicalRepeat && (roundHasFailure || hadPriorFailure)) this.armReflection();
         }
         if (verdict.redirectFile) {
           // R5 (session RCA 10/11): ONE redirect did not stop the live session —
@@ -3757,9 +3773,26 @@ export class Agent {
         (call.name === "bash" &&
           typeof call.args.command === "string" &&
           DIAGNOSTIC_CMD_RE.test(call.args.command));
+      const isMutatingEdit = call.name === "edit" || call.name === "write";
       const successCap = isObservationTool ? Infinity : isDiagnosticBash ? 4 : 2;
       const successCount = isObservationTool ? 0 : (this.successSig.get(turnSig) ?? 0);
       if (successCount >= successCap) {
+        if (isMutatingEdit) {
+          // RCA 23/11: edit/write oscillation (A → B → A → B on the wrong method)
+          // previously got a misleading "pip/read/list calls are idempotent" error.
+          // Call out oscillation explicitly and arm the reflection gate so the model
+          // must re-read the failing test's exact call path before editing again.
+          this.armReflection();
+          putResult(
+            "ERROR: EDIT OSCILLATION DETECTED — this EXACT " + call.name + " already ran " + successCount +
+              " times earlier in this turn and did NOT fix the failure.\n" +
+              "You are reverting/repeating the same change on the same code region. STOP editing this spot blindly.\n" +
+              "Re-read the FAILING TEST line by line and verify WHICH function/method name it actually calls — you may be editing the wrong method.\n" +
+              REFLECTION_REQUIRED,
+          );
+          this.ui.toolStatus("skip: oscillating " + call.name + " blocked (" + successCount + "× this turn)");
+          return;
+        }
         putResult(
           "ERROR: this EXACT call already ran successfully " + successCount +
             " times earlier in this turn and its outputs are above; re-running it is blocked as churn.\n" +
