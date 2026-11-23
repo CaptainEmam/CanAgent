@@ -475,7 +475,7 @@ export function pruneFrameworkFrames(text: string): string {
 /** Return ONE actionable hint for the first matching failure signature, or
  *  null. Appended to failing bash results so the model gets the fix vector
  *  without wasting a round rediscovering a textbook cause. */
-export function errorHintFor(output: string): string | null {
+export function errorHintFor(output: string, command?: string): string | null {
   const has = (s: string) => output.includes(s);
   let hint: string | null = null;
   // ── BENCH-PROVEN TRAPS (live booking-bench 07/11: each one burned a
@@ -520,15 +520,27 @@ export function errorHintFor(output: string): string | null {
     // (durable learnings) — only a plain package/module identifier may pass.
     const modRaw = /(ModuleNotFoundError|ImportError):\s*No module named '([^']+)'/.exec(output)?.[2] ?? "";
     const mod = modRaw.replace(/[^\w.\-]/g, "").slice(0, 60);
-    hint =
-      mod
-        ? `The module '${mod}' is not importable: pip install ${mod.split(".")[0]} if third-party; if it is YOUR package, run from the project root and/or add __init__.py (check spelling against walk/list output).`
-        : "A module is not importable: install it (pip install) if third-party; if it is YOUR package, run from the project root and the package dir must have __init__.py.";
-    // BATCH DIAGNOSIS (session RCA 06/11: one ImportError chain cost 8 rounds
-    // — one import fixed per round, full pytest re-run after each). One
-    // compileall pass prints EVERY broken file+line in a single round.
-    hint +=
-      " Import chains fail as a SET: diagnose them in ONE round with `python -m compileall -q <your_src_dirs>` (prints every broken file+line), fix them in a batch, THEN run the tests — never one import per round.";
+    const topPkg = mod.split(".")[0];
+    const cdIntoPkg = Boolean(
+      topPkg &&
+      command &&
+      new RegExp(`\\bcd\\s+(?:\\/d\\s+)?["']?(?:\\.\\\\|\\.\\/)?${topPkg}(?:[\\\\/"']|\\s|&&|$)`, "i").test(command),
+    );
+    if (cdIntoPkg) {
+      hint =
+        `You ran 'cd ${topPkg}' before Python, moving cwd INSIDE package '${topPkg}' so 'import ${topPkg}' cannot resolve it. ` +
+        `Stay at the project root (remove 'cd ${topPkg}') and run 'python -m unittest' / 'python -m pytest' or 'python ${topPkg}/...' directly from the workspace root.`;
+    } else {
+      hint =
+        mod
+          ? `The module '${mod}' is not importable: pip install ${topPkg} if third-party; if it is YOUR package, run from the project root and/or add __init__.py (check spelling against walk/list output).`
+          : "A module is not importable: install it (pip install) if third-party; if it is YOUR package, run from the project root and the package dir must have __init__.py.";
+      // BATCH DIAGNOSIS (session RCA 06/11: one ImportError chain cost 8 rounds
+      // — one import fixed per round, full pytest re-run after each). One
+      // compileall pass prints EVERY broken file+line in a single round.
+      hint +=
+        " Import chains fail as a SET: diagnose them in ONE round with `python -m compileall -q <your_src_dirs>` (prints every broken file+line), fix them in a batch, THEN run the tests — never one import per round.";
+    }
   } else if (has("no tests ran")) {
     hint =
       "pytest collected ZERO test files (exit code 5): no test_*.py exists yet. WRITE your tests first (e.g. tests/test_api.py at the project root, with real assertions), then run pytest again — re-running it empty can never pass.";
@@ -541,6 +553,9 @@ export function errorHintFor(output: string): string | null {
   } else if (has("PermissionError") || has("WinError 32")) {
     hint =
       "A file/process is held by another process: stop the holder by its exact PID, close other test runs, and never delete a directory your own code created as part of the task.";
+  } else if (/(?:network\s+unavailable|ConnectionRefusedError|ConnectError|APIConnectionError|URLError|ECONNREFUSED|ENOTFOUND)/i.test(output)) {
+    hint =
+      "External network or service is unavailable in this environment. In unit tests, mock/patch the network or fetch function (e.g. unittest.mock.patch) instead of calling a live network or catching/swallowing the error in production code.";
   }
   return hint ? `HINT: ${hint}` : null;
 }
@@ -1670,7 +1685,7 @@ const bashTool: Tool = {
         // traceback noise collapse + one deterministic hint on failure
         if (exitCode !== 0 && !killedByStop) {
           output = pruneFrameworkFrames(output);
-          const hint = errorHintFor(output);
+          const hint = errorHintFor(output, command);
           if (hint) output += `\n${hint}`;
         }
         resolve({ output });
@@ -2078,10 +2093,10 @@ const grepTool: Tool = {
   spec: {
     name: "grep",
     description:
-      "Search file contents by regex (JavaScript syntax). Add `include` glob to filter files, e.g. `*.ts`.",
+      "Search file contents by regex (JavaScript syntax). Omit `include` for project-wide searches/renames so docs, configs, and tests are included; add `include` (e.g. `*.ts`) only to narrow to one file type.",
     parameters: {
       pattern: "Regular expression",
-      include: "Optional glob filter like *.py",
+      include: "Optional glob filter like *.py (omit for project-wide searches/renames so docs and configs are included)",
       path: "Optional directory/file to search (default: project root)",
     },
   },

@@ -758,6 +758,18 @@ const baseCfg = {
       await aNr.run("check test_narrow.py");
       assert(!nrUi.warns.some((w) => String(w).includes("red→green: iteration budget extended")),
         "narrow-grant: single-node pytest ::test_ok does NOT grant whole-turn red→green budget extension");
+
+      // (17e) Generic cd-into-package ModuleNotFoundError bash hint
+      const { errorHintFor } = require("../dist/tools/index.js");
+      const cdHint = errorHintFor("ModuleNotFoundError: No module named 'mypkg'", "cd mypkg && python test_x.py");
+      assert(cdHint && cdHint.includes("remove 'cd mypkg'") && cdHint.includes("project root"),
+        `cd-pkg-hint: detects cd into package subfolder causing ModuleNotFoundError (got: ${cdHint})`);
+      const normalHint = errorHintFor("ModuleNotFoundError: No module named 'requests'", "python app.py");
+      assert(normalHint && normalHint.includes("pip install requests") && !normalHint.includes("remove 'cd"),
+        "cd-pkg-hint: preserves standard pip/root hint when command did not cd into the package");
+      const netHint = errorHintFor("RuntimeError: network unavailable", "python test_client.py");
+      assert(netHint && netHint.includes("unittest.mock.patch") && netHint.includes("production code"),
+        "net-hint: generic offline/network error suggests mocking in unit tests instead of swallowing in prod");
     } finally {
       setWorkspace(prevCwd);
       fs.rmSync(tmp, { recursive: true, force: true });

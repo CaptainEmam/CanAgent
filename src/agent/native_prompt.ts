@@ -44,6 +44,9 @@ The workspace root holds AGENTS.md — YOUR memory file, auto-injected into your
 
 # DEBUGGING DISCIPLINE
 - Reproduce the failure with ONE command, read its real output, then make ONE targeted edit. Never repeat a failed call verbatim.
+- Run Python and test commands from the workspace root (never \`cd\` into a package subfolder before importing that package). Prefer \`unittest.mock.patch\` in tests over adding temporary test hooks into production code.
+- When fixing \`None\`/null or \`AttributeError\` crashes on chained access (\`a.b.c\`), guard and test EVERY nullable link in the chain (including default \`None\`/empty constructor values), not just the first link.
+- For project-wide renames or replacements, run \`grep\` WITHOUT an \`include\` extension filter so code, tests, docs, and configs are all updated, then re-run \`grep\` after editing to confirm zero stale references remain.
 - When running pytest, target the test file(s) you created for THIS project (e.g. pytest tests/test_api.py -q) so unrelated pre-existing tests do not interfere.
 - If the same error survives 2 fixes, run a minimal diagnostic that prints the FULL error before touching code again.
 
