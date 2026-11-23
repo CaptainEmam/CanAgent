@@ -1575,8 +1575,12 @@ export class Agent {
   }
 
   private toolSchemas(): object[] {
-    const argType = (k: string) =>
-      /depth|offset|limit|timeout/i.test(k) ? "integer" : /replaceAll|append/i.test(k) ? "boolean" : "string";
+    const argType = (k: string, desc: string) =>
+      /^(?:depth|offset|limit|timeout|from|to)$/i.test(k) || /\binteger\b/i.test(desc)
+        ? "integer"
+        : /^(?:replaceAll|append|allow_full|full|includeHidden)$/i.test(k) || /\bboolean\b/i.test(desc)
+          ? "boolean"
+          : "string";
     return [...this.tools.values()]
       .filter((t) => !t.spec.internal)
       .map((t) => ({
@@ -1591,7 +1595,7 @@ export class Agent {
           : {
           type: "object",
           properties: Object.fromEntries(
-            Object.entries(t.spec.parameters).map(([k, desc]) => [k, { type: argType(k), description: desc }]),
+            Object.entries(t.spec.parameters).map(([k, desc]) => [k, { type: argType(k, desc), description: desc }]),
           ),
           // only non-optional spec params are required (marking optional params
           // like bash `timeout` or edit `replaceAll` as required forces strict
@@ -2653,12 +2657,14 @@ export class Agent {
         // resets the failure streak — a mixed round (edit "succeeds" + red
         // pytest) now HOLDS it, so a whole red-test loop finally reaches the
         // diagnostic-first threshold instead of silently resetting forever.
+        const isVerifyCall = (c: ParsedToolCall) =>
+          c.name === "run_tests" ||
+          (c.name === "bash" && typeof c.args.command === "string" && VERIFICATION_CMD_RE.test(c.args.command));
         const verifiedThisRound = roundCalls.some(
           (c, i) =>
-            c.name === "bash" &&
-            typeof c.args.command === "string" &&
-            VERIFICATION_CMD_RE.test(c.args.command) &&
+            isVerifyCall(c) &&
             roundOutputs[i] !== undefined &&
+            !roundOutputs[i].startsWith("NO TEST FRAMEWORK DETECTED") &&
             verificationOutputOk(roundOutputs[i]),
         );
         const rfVerdict = guards.roundFailure.observe(sig, allFailed, verifiedThisRound);
@@ -2712,12 +2718,14 @@ export class Agent {
       // R7: arm on ANY failing verification-class command this round — a lone
       // red pytest round (no other bash in the round) must arm too, or the
       // later green run never grants the budget extension (guard-sim S3/S5).
+      const isVerifyTool = (c: ParsedToolCall) =>
+        c.name === "run_tests" ||
+        (c.name === "bash" && typeof c.args.command === "string" && VERIFICATION_CMD_RE.test(c.args.command));
       const redVerifyThisRound = roundCalls.some(
         (c, i) =>
-          c.name === "bash" &&
-          typeof c.args.command === "string" &&
-          VERIFICATION_CMD_RE.test(c.args.command) &&
+          isVerifyTool(c) &&
           roundOutputs[i] !== undefined &&
+          !roundOutputs[i].startsWith("NO TEST FRAMEWORK DETECTED") &&
           !verificationOutputOk(roundOutputs[i]),
       );
       if (redVerifyThisRound) guards.armRed(); // R7: lone-red rounds arm too (guard-sim S3b)
@@ -2728,17 +2736,16 @@ export class Agent {
         this.verifiedFiles.clear();
       } else if (bashSucceeded) {
         const verifyRan = roundCalls.some(
-          (c) =>
-            c.name === "bash" &&
-            typeof c.args.command === "string" &&
-            VERIFICATION_CMD_RE.test(c.args.command),
+          (c, i) =>
+            isVerifyTool(c) &&
+            roundOutputs[i] !== undefined &&
+            !roundOutputs[i].startsWith("NO TEST FRAMEWORK DETECTED"),
         );
         const failedVerify = roundCalls.some(
           (c, i) =>
-            c.name === "bash" &&
-            typeof c.args.command === "string" &&
-            VERIFICATION_CMD_RE.test(c.args.command) &&
+            isVerifyTool(c) &&
             roundOutputs[i] !== undefined &&
+            !roundOutputs[i].startsWith("NO TEST FRAMEWORK DETECTED") &&
             !verificationOutputOk(roundOutputs[i]),
         );
         if (failedVerify) {
@@ -3340,7 +3347,7 @@ export class Agent {
             content:
               "[system harness notice: automated guard, NOT user text] [verification required] The task explicitly requires running the test suite and verification runner, but you have NOT executed them via `bash` with passing results. " +
               "Finishing the task without programmatic verification is FORBIDDEN. " +
-              "Execute the verification commands NOW via `bash` (e.g. `pytest -v ...` and `python _verify_chaos.py`) and confirm they pass." + langTail(this.history),
+              "Execute the verification commands NOW via `bash` or `run_tests` (e.g. `pytest -v` or running the project's test/entry script) and confirm they pass." + langTail(this.history),
           });
           this.ui.warn(
             `⚠ tried to conclude without mandatory verification — verification enforced (${unverifiedConcludeNudges}/2)`,
@@ -3547,7 +3554,9 @@ export class Agent {
       this.ui.toolError("bash", "punctuation-only command blocked");
       const out =
         "ERROR: the bash command contains NO actual words (punctuation/whitespace only) — nothing was executed. " +
-        "Send the REAL command, e.g. {\"name\":\"bash\",\"args\":{\"command\":\"pytest -q\"}}.";
+        (this.nativeTools
+          ? 'Call the bash tool with a real command string (e.g. command: "pytest -q").'
+          : 'Send the REAL command, e.g. {"name":"bash","args":{"command":"pytest -q"}}.');
       outputsSink?.push(out);
       if (deferred) deferred.push({ name: "bash", output: out, test: false, native });
       else this.pushToolResult("bash", out, false, native);
@@ -3596,7 +3605,7 @@ export class Agent {
         const capNote = this.cfg.maxTokens ? ` (maxTokens=${this.cfg.maxTokens})` : "";
         const target = typeof call.args.path === "string" && call.args.path ? call.args.path : "the target file";
         putResult(
-          `ERROR: your ${call.name} call for "${target}"${sizeNote} was CUT OFF mid-string by the output token ceiling${capNote} before </mtool> closed — the file was NOT written.\n` +
+          `ERROR: your ${call.name} call for "${target}"${sizeNote} was CUT OFF mid-string by the output token ceiling${capNote} ${this.nativeTools ? "before the tool arguments finished" : "before </mtool> closed"} — the file was NOT written.\n` +
             "Do NOT repeat one giant call and do NOT put a giant HTML/CSS/JS string inside a Python generator script. Instead:\n" +
             "1. For multi-part projects (like web pages), split into SEPARATE focused files (e.g., styles.css, app.js, index.html) so every file stays small and clean.\n" +
             `2. For any single file > ~100 lines, write ONLY the first ~80-100 lines now with write, then add the remaining sections with write(..., "append": true) — no oldString matching needed!\n` +
@@ -3651,9 +3660,15 @@ export class Agent {
       if ((mutatingFile || installBash) && !this.taskState && !this.planGateOpen && this.turnUserText.length > 100) {
         this.planGateBlocks++;
         if (this.planGateBlocks <= 2) {
+          const targetDesc =
+            mutatingFile && typeof call.args.path === "string" && call.args.path.trim()
+              ? `"${call.args.path.trim()}" was NOT written to disk and does NOT exist yet (mark it as pending — NOT created — in plan). `
+              : `Your ${call.name} call was NOT executed. `;
           putResult(
-            "PLAN REQUIRED (call blocked): your task state is not recorded, and context compaction can erase your place mid-task. " +
-              'Call the plan tool NOW: {"name":"plan","args":{"objective":"…","files":"path: state; …","next_step":"…","open_issue":"…"}} — then re-issue this exact call.',
+            `PLAN REQUIRED (call blocked): ${targetDesc}Record your task state first so context compaction never erases your progress. ` +
+              (this.nativeTools
+                ? `Call the plan tool NOW (with objective, files, next_step, open_issue), then issue your ${call.name} call in the next round.`
+                : 'Call the plan tool NOW: {"name":"plan","args":{"objective":"…","files":"path: pending; …","next_step":"…","open_issue":"…"}} — then re-issue this exact call.'),
           );
           this.ui.toolError(call.name, "plan required: task state not recorded");
           this.ui.warn(`⚠ plan gate: ${call.name}${installBash ? " (package install)" : ""} blocked until the task state is recorded (${this.planGateBlocks}/2)`);
@@ -3675,8 +3690,9 @@ export class Agent {
           : "(NO arguments at all — the tool call arrived with empty args)";
         putResult(
           'ERROR: bash call has NO command. Received args: ' + received + '\n' +
-            'Resend the call in EXACTLY this shape:\n' +
-            '{"name":"bash","args":{"command":"<the full command here>"}}',
+            (this.nativeTools
+              ? 'Resend the bash tool call with a non-empty "command" string argument.'
+              : 'Resend the call in EXACTLY this shape:\n{"name":"bash","args":{"command":"<the full command here>"}}'),
         );
         this.ui.toolError(call.name, "bash: empty command — args echoed back");
         return;
@@ -3736,9 +3752,10 @@ export class Agent {
       // loop (a rewritten diag script's re-run was once blocked at 2×, killing
       // the decisive diagnostic). Mutating commands keep the tight cap.
       const isDiagnosticBash =
-        call.name === "bash" &&
-        typeof call.args.command === "string" &&
-        DIAGNOSTIC_CMD_RE.test(call.args.command);
+        call.name === "pyrun" ||
+        (call.name === "bash" &&
+          typeof call.args.command === "string" &&
+          DIAGNOSTIC_CMD_RE.test(call.args.command));
       const successCap = isObservationTool ? Infinity : isDiagnosticBash ? 4 : 2;
       const successCount = isObservationTool ? 0 : (this.successSig.get(turnSig) ?? 0);
       if (successCount >= successCap) {

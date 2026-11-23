@@ -624,7 +624,8 @@ const readTool: Tool = {
     // TOC first (ast_read) or targets offset/limit — or explicitly passes
     // allow_full. Same contract family as the plan/reflection gates:
     // mechanical enforcement, not description steering.
-    if (!args.offset && args.limit === undefined && args.allow_full !== true) {
+    const allowFull = args.allow_full === true || (typeof args.allow_full === "string" && args.allow_full.trim().toLowerCase() === "true");
+    if (!args.offset && args.limit === undefined && !allowFull) {
       const lineCount = content.split("\n").length;
       if (lineCount > 300) {
         throw new ToolError(
@@ -1854,8 +1855,9 @@ const runTestsTool: Tool = {
           "If tests exist under an unconventional layout, run them directly via bash.",
       };
     }
+    const wantFull = args.full === true || (typeof args.full === "string" && args.full.trim().toLowerCase() === "true");
     let rel =
-      typeof args.path === "string" && args.full !== true
+      typeof args.path === "string" && !wantFull
         ? pickRelatedTests(String(args.path), ctx.cwd, (abs) => fs.existsSync(abs))
         : [];
     // the changed file IS itself a test file → target it directly (the
@@ -2039,7 +2041,8 @@ const globTool: Tool = {
     const re = globToRegExp(pattern);
     // F3 — dot dirs hidden by default; opt in via includeHidden or a dot
     // segment in the pattern itself (.github/**, **/.env).
-    const allowHidden = args.includeHidden === true || patternWantsHidden(pattern);
+    const wantHidden = args.includeHidden === true || (typeof args.includeHidden === "string" && args.includeHidden.trim().toLowerCase() === "true");
+    const allowHidden = wantHidden || patternWantsHidden(pattern);
     const results: string[] = [];
     await walk(abs, abs, re, results, 0, allowHidden);
     // HIDING TRANSPARENCY (2026-11-13): when dot dirs were skipped, count the

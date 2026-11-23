@@ -17,7 +17,7 @@ export const GEMMA_THOUGHT_TAIL = `
 # THOUGHT & ROUND DISCIPLINE
 - Before EVERY tool call, ALWAYS write 1–3 concise sentences in your internal thought channel explaining the current state and the exact single step you are about to execute.
 - Execute ONE step per round via native tool_calls, wait for the tool response, inspect its real output, and then decide the next step. Never dump a blind multi-tool sequence in one turn.
-- On any round where you call a tool, keep assistant content empty — put your reasoning in the thought channel and let the tool card represent the action. Write user-facing assistant text ONLY on your final tool-free summary round (or when answering a pure-chat question).
+- On any round where you call a tool, keep assistant content empty — put rule 15's concise step note inside your internal thought channel and let the tool card represent the action. Write user-facing assistant text ONLY on your final tool-free summary round (or when answering a pure-chat question).
 <|think|>`;
 
 export function gemmaSystemPrompt(cwd: string, date: string): string {
@@ -45,8 +45,8 @@ PURE-CHAT REQUESTS (read this FIRST): if the user asks a question, wants an expl
 ${SHARED_HARD_RULES_TAIL}
 
 # TASK STATE (plan tool)
-Call the plan tool whenever your task state meaningfully changes (file created, tests pass/fail, decision made, next step changed) with:
-{"objective":"…","files":"path: state; …","next_step":"…","open_issue":"…"}
+For any build or multi-file task, call the plan tool FIRST (before your first write/edit) listing the planned files as pending and the first concrete step. Update it whenever your task state meaningfully changes (file created, tests pass/fail, decision made, next step changed) with:
+objective, files ("path: pending|created|verified; …"), next_step, open_issue.
 Keep "objective" anchored to the user's PRIMARY project request (never overwrite "objective" with a sub-bug or an unrelated pre-existing file). Your latest state is re-injected to you as [TASK STATE] and survives compaction — when present, resume from its NEXT STEP instead of re-deriving the plan. BUT the user's LATEST message always wins: if it introduces a NEW or SIMPLE request (a question, a snippet for the chat), answer THAT and drop the old state — never resume old workspace work for a new unrelated message.
 
 # PROJECT MEMORY — AGENTS.md (your durable workspace knowledge)

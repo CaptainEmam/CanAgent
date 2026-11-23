@@ -488,6 +488,82 @@ const baseCfg = {
     }
   }
 
+  /* ── 14. Deep-Dive System Audit Fixes (Schemas, run_tests/ast_read ledger, plan gate, prompts) ── */
+  {
+    const { TOOLS } = require("../dist/tools/index.js");
+    const { reconcileRoundOutcome, reconcileVerificationSuccess } = require("../dist/agent/verification-ledger.js");
+    const { nativeSystemPrompt } = require("../dist/agent/native_prompt.js");
+    const { gemmaSystemPrompt } = require("../dist/agent/gemma_prompt.js");
+
+    // (14a) toolSchemas emits boolean for allow_full / full / includeHidden & integer for snap_diff from/to
+    const aSchema = new Agent({ ...baseCfg, nativeTools: true }, mkUi());
+    const schemas = aSchema.toolSchemas();
+    const byName = (n) => schemas.find((s) => s.function.name === n)?.function?.parameters?.properties || {};
+    assert(byName("read").allow_full?.type === "boolean", "schema: read.allow_full is boolean");
+    assert(byName("run_tests").full?.type === "boolean", "schema: run_tests.full is boolean");
+    assert(byName("glob").includeHidden?.type === "boolean", "schema: glob.includeHidden is boolean");
+    assert(byName("snap_diff").from?.type === "integer" && byName("snap_diff").to?.type === "integer", "schema: snap_diff from/to are integer");
+
+    // (14b) read tool tolerates string "true" for allow_full on >300-line files
+    const tmpR = fs.mkdtempSync(path.join(os.tmpdir(), "canagent-bool-"));
+    try {
+      fs.writeFileSync(path.join(tmpR, "big.py"), Array.from({ length: 320 }, (_, i) => `x_${i} = ${i}`).join("\n"), "utf8");
+      const readT = TOOLS.find((t) => t.spec.name === "read");
+      const resStr = await readT.run({ path: "big.py", allow_full: "true" }, { cwd: tmpR, approve: async () => true });
+      assert(resStr.output.includes("x_319 = 319"), "read: string allow_full='true' bypasses 300-line gate cleanly");
+    } finally {
+      try { fs.rmSync(tmpR, { recursive: true, force: true }); } catch { /* ignore */ }
+    }
+
+    // (14c) verification-ledger recognizes run_tests as green verification & keeps ast_read/snap_diff/plan read-only
+    const st1 = { lastRoundHadError: true, hadPriorFailure: true, pendingVerification: true };
+    reconcileRoundOutcome(st1, { roundCalls: [{ name: "ast_read", args: { path: "a.py" } }], roundOutputs: ["TOC..."], currentRoundFailed: false });
+    assert(st1.lastRoundHadError === true && st1.hadPriorFailure === true, "ledger: ast_read is read-only and never prematurely clears failure state");
+    const vOk = reconcileVerificationSuccess(st1, {
+      roundCalls: [{ name: "run_tests", args: { full: true } }],
+      roundOutputs: ["[run_tests] pytest\n5 passed in 0.2s\nexit code: 0 (success)"],
+      supervisorGuards: true,
+    });
+    assert(vOk.success === true && vOk.cleared.pendingVerification === false, "ledger: passing run_tests satisfies verifiedExecutionSuccess");
+    const vNoFw = reconcileVerificationSuccess(st1, {
+      roundCalls: [{ name: "run_tests", args: {} }],
+      roundOutputs: ["NO TEST FRAMEWORK DETECTED — run directly via bash."],
+      supervisorGuards: true,
+    });
+    assert(vNoFw.success === false, "ledger: NO TEST FRAMEWORK DETECTED does not count as verified");
+
+    // (14d) plan gate in native mode explicitly states blocked file was NOT written to disk (no legacy JSON)
+    const prevCwd = getCwd();
+    const tmpP = fs.mkdtempSync(path.join(os.tmpdir(), "canagent-plangate-"));
+    setWorkspace(tmpP);
+    try {
+      const uiP = mkUi();
+      const aP = new Agent({ ...baseCfg, model: "GLM-4.7-Flash-UD-Q4_K_XL.gguf", nativeTools: true, maxIterations: 6 }, uiP);
+      let r = 0;
+      aP.provider = {
+        chatToolsStream: async () => {
+          r++;
+          if (r === 1) return { content: "", finishReason: "tool_calls", toolCalls: [{ id: "w1", name: "write", args: { path: "calculator.py", content: "x = 1\n" } }] };
+          return { content: "Stopped.", finishReason: "stop" };
+        },
+      };
+      await aP.run("Build a complete scientific calculator app with CustomTkinter, full keyboard support, and comprehensive unit tests before finishing.");
+      const toolText = aP.visibleMessages().filter((m) => m.role === "tool").map((m) => m.content).join("\n");
+      assert(toolText.includes('PLAN REQUIRED (call blocked): "calculator.py" was NOT written to disk and does NOT exist yet'),
+        "plan-gate: explicitly names blocked file & warns it does NOT exist on disk yet");
+      assert(!toolText.includes('{"name":"plan"'), "plan-gate(native): omits legacy raw JSON tool syntax");
+    } finally {
+      setWorkspace(prevCwd);
+      try { fs.rmSync(tmpP, { recursive: true, force: true }); } catch { /* ignore */ }
+    }
+
+    // (14e) prompts instruct calling plan FIRST before first write/edit
+    const np = nativeSystemPrompt("C:\\proj", "2026-11-23");
+    const gp = gemmaSystemPrompt("C:\\proj", "2026-11-23");
+    assert(np.includes("call the plan tool FIRST (before your first write/edit)"), "prompt(native): explicitly instructs calling plan FIRST");
+    assert(gp.includes("call the plan tool FIRST (before your first write/edit)"), "prompt(gemma): explicitly instructs calling plan FIRST");
+  }
+
   console.log(fail === 0 ? `\nRCA REGRESSION TESTS: ${pass} PASS / 0 FAIL` : `\nRCA REGRESSION TESTS: ${pass} PASS / ${fail} FAIL`);
   process.exit(fail ? 1 : 0);
 })().catch((e) => { console.error("HARNESS ERROR:", e.stack); process.exit(1); });

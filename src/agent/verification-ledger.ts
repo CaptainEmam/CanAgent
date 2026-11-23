@@ -45,6 +45,9 @@ export function reconcileRoundOutcome(
     roundCalls.every(
       (c) =>
         c.name === "read" ||
+        c.name === "ast_read" ||
+        c.name === "snap_diff" ||
+        c.name === "plan" ||
         c.name === "list" ||
         c.name === "walk" ||
         c.name === "grep" ||
@@ -102,11 +105,12 @@ export function reconcileVerificationSuccess(
         typeof c.args.command === "string" &&
         /python\s+-c\s+["']import\b/i.test(c.args.command),
     );
+    const hasExecCall = roundCalls.some((c) => c.name === "bash" || c.name === "run_tests");
     const success =
       !isImportOnly &&
       !isSyntaxCheck &&
-      roundCalls.some((c) => c.name === "bash") &&
-      roundOutputs.some(verificationOutputOk);
+      hasExecCall &&
+      roundOutputs.some((o) => !o.startsWith("NO TEST FRAMEWORK DETECTED") && verificationOutputOk(o));
     if (success && state.pendingVerification) {
       return {
         success,
@@ -117,7 +121,7 @@ export function reconcileVerificationSuccess(
   }
   // legacy branch: classification only — no verifiedExecutionSuccess concept
   const success =
-    roundCalls.some((c) => c.name === "bash") &&
+    roundCalls.some((c) => c.name === "bash" || c.name === "run_tests") &&
     roundOutputs.some(exitOk);
   if (success && state.pendingVerification) {
     return {
