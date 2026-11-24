@@ -98,10 +98,24 @@ export class ServerUi implements AgentUi {
   }
 
   private currentToolId(): string {
-    // one tool at a time — use the last started
+    // fallback for legacy callers — use the last started
     let last = "";
     for (const id of this.activeToolIds.keys()) last = id;
     return last;
+  }
+
+  private matchToolId(name?: string, args?: Record<string, unknown>): string {
+    if (name && args) {
+      for (const [id, entry] of this.activeToolIds) {
+        if (entry.name === name && entry.args === args) return id;
+      }
+    }
+    if (name) {
+      for (const [id, entry] of this.activeToolIds) {
+        if (entry.name === name) return id;
+      }
+    }
+    return this.currentToolId();
   }
 
   toolStatus(msg: string) {
@@ -109,8 +123,8 @@ export class ServerUi implements AgentUi {
     if (id) this.emit({ type: "tool-status", id, msg: msg.slice(0, 400) });
   }
 
-  toolDone(_name: string, _args: Record<string, unknown>, truncated: boolean, meta?: object) {
-    const id = this.currentToolId();
+  toolDone(name: string, args: Record<string, unknown>, truncated: boolean, meta?: object) {
+    const id = this.matchToolId(name, args);
     if (id) {
       this.activeToolIds.delete(id);
       this.emit({ type: "tool-done", id, ...(meta ? { meta } : {}) });
@@ -119,7 +133,7 @@ export class ServerUi implements AgentUi {
   }
 
   toolError(name: string, message: string) {
-    const id = this.currentToolId();
+    const id = this.matchToolId(name);
     if (id) this.emit({ type: "tool-error", id, error: message.slice(0, 600) });
   }
 

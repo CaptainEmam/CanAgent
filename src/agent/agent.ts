@@ -89,6 +89,28 @@ export {
 import fs from "node:fs";
 import path from "node:path";
 
+/** Pure, ungated read-only tools safe to run concurrently via Promise.all
+ *  when the model batches multiple independent reads/searches in one round.
+ *  Results, roundOutputs, and UI events are flushed strictly in original call
+ *  order so native tool_call_id alignment and UI card pairing never drift. */
+export const PARALLEL_READONLY_TOOLS = new Set([
+  "read",
+  "list",
+  "walk",
+  "grep",
+  "glob",
+  "ast_read",
+  "git_status",
+  "git_diff",
+  "git_log",
+  "pdf_info",
+  "pdf_extract_text",
+  "xlsx_info",
+  "xlsx_read",
+  "docx_extract_text",
+]);
+const PARALLEL_READ_CONCURRENCY = 8;
+
 /* ── ROADMAP 1.3 — PROJECT MEMORY (AGENTS.md): durable per-workspace knowledge
  *  (working commands, quirks, conventions) written by the agent itself with
  *  the write/edit tools, and auto-injected into the SYSTEM prompt — which
@@ -2554,6 +2576,11 @@ export class Agent {
       const nativeCalls: ParsedToolCall[] = nativeNorm.map((n) => n.call);
       const merged = [...calls, ...nativeCalls];
       const finalTextHeldCalls: ParsedToolCall[] = [];
+      type PlannedStep =
+        | { kind: "skipped"; call: ParsedToolCall; native?: NativeToolCall }
+        | { kind: "held"; call: ParsedToolCall; native?: NativeToolCall }
+        | { kind: "exec"; call: ParsedToolCall; native?: NativeToolCall; parallelSafe: boolean };
+      const planned: PlannedStep[] = [];
       for (let ci = 0; ci < merged.length; ci++) {
         const call = merged[ci];
         const native = ci >= calls.length ? nativeNorm[ci - calls.length]?.native : undefined;
@@ -2561,30 +2588,65 @@ export class Agent {
         // lives in the shared scanner gate — identical semantics, one counter.
         const verdict = scan.admitFinal(call);
         if (verdict === "skipped") {
+          planned.push({ kind: "skipped", call, native });
+        } else if (verdict === "held") {
+          planned.push({ kind: "held", call, native });
+        } else {
+          planned.push({ kind: "exec", call, native, parallelSafe: this.isParallelReadOnly(call) });
+        }
+      }
+      for (let pi = 0; pi < planned.length; ) {
+        const step = planned[pi];
+        if (step.kind === "skipped") {
           // final-audit 4 P1 (native orphan): the assistant message above was
           // already pushed carrying ALL of nativeMeta's tool_calls — a skipped
           // duplicate must STILL receive its role:"tool" result, or the next
           // request sends an orphan tool_call and the harmony Jinja template
           // 500s. Text-protocol calls need no acknowledgment (the dup nudge
           // owns them), so only native ids are answered.
-          if (native?.id) {
-            this.pushToolResult(call.name, "[duplicate of a call already issued this round — not executed]", false, native);
+          if (step.native?.id) {
+            this.pushToolResult(step.call.name, "[duplicate of a call already issued this round — not executed]", false, step.native);
           }
+          pi++;
           continue;
         }
-        if (verdict === "held") {
-          if (native?.id) {
-            this.pushToolResult(call.name, batchHeldNote(call), false, native);
+        if (step.kind === "held") {
+          if (step.native?.id) {
+            this.pushToolResult(step.call.name, batchHeldNote(step.call), false, step.native);
           } else {
-            finalTextHeldCalls.push(call);
-            textHeldPaths.push(JSON.stringify(call.args?.path ?? ""));
+            finalTextHeldCalls.push(step.call);
+            textHeldPaths.push(JSON.stringify(step.call.args?.path ?? ""));
           }
+          pi++;
           continue;
+        }
+        if (step.parallelSafe) {
+          let end = pi + 1;
+          while (end < planned.length) {
+            const nxt = planned[end];
+            if (nxt.kind !== "exec" || !nxt.parallelSafe) break;
+            end++;
+          }
+          if (end - pi >= 2) {
+            const batch: Array<{ call: ParsedToolCall; native?: NativeToolCall }> = [];
+            for (let k = pi; k < end; k++) {
+              const item = planned[k];
+              if (item.kind !== "exec") break;
+              turnToolCalls++;
+              executedFinal++;
+              if (item.call.args.__truncated !== true) executedRealTools++;
+              batch.push({ call: item.call, native: item.native });
+            }
+            await this.execParallelReadBatch(batch, roundOutputs, signal);
+            pi = end;
+            continue;
+          }
         }
         turnToolCalls++;
         executedFinal++;
-        if (call.args.__truncated !== true) executedRealTools++;
-        await this.execToolCall(call, undefined, roundOutputs, native, signal);
+        if (step.call.args.__truncated !== true) executedRealTools++;
+        await this.execToolCall(step.call, undefined, roundOutputs, step.native, signal);
+        pi++;
       }
       const totalTextHeld = rawTextHeld.length + finalTextHeldCalls.length;
       if (totalTextHeld >= 3) {
@@ -3529,7 +3591,60 @@ export class Agent {
     }
   }
 
-  private async execToolCall(call: ParsedToolCall, deferred?: DeferredResult[], outputsSink?: string[], native?: NativeToolCall, signal?: AbortSignal) {
+  private isParallelReadOnly(call: ParsedToolCall): boolean {
+    if (call.args.__truncated === true) return false;
+    if (!PARALLEL_READONLY_TOOLS.has(call.name)) return false;
+    const tool = this.tools.get(call.name);
+    return Boolean(tool && !tool.spec.needsPermission);
+  }
+
+  /** Execute a contiguous run (>=2) of pure read-only tool calls in parallel
+   *  (bounded by PARALLEL_READ_CONCURRENCY), buffering per-slot UI events and
+   *  results so history (tool_call_id order), roundOutputs, and UI cards flush
+   *  strictly in exact original call order. */
+  private async execParallelReadBatch(
+    batch: Array<{ call: ParsedToolCall; native?: NativeToolCall }>,
+    roundOutputs: string[],
+    signal?: AbortSignal,
+  ): Promise<void> {
+    interface Slot {
+      deferred: DeferredResult[];
+      outputs: string[];
+      uiEvents: Array<() => void>;
+    }
+    const slots: Slot[] = batch.map(() => ({ deferred: [], outputs: [], uiEvents: [] }));
+    const runSlot = async (idx: number) => {
+      const { call, native } = batch[idx];
+      const slot = slots[idx];
+      const slotUi: AgentUi = {
+        assistantStreamStart: () => this.ui.assistantStreamStart(),
+        toolStarted: (name, args) => { slot.uiEvents.push(() => this.ui.toolStarted(name, args)); },
+        toolStatus: (msg) => { slot.uiEvents.push(() => this.ui.toolStatus(msg)); },
+        toolDone: (name, args, truncated, meta) => { slot.uiEvents.push(() => this.ui.toolDone(name, args, truncated, meta)); },
+        toolError: (name, message) => { slot.uiEvents.push(() => this.ui.toolError(name, message)); },
+        warn: (msg) => { slot.uiEvents.push(() => this.ui.warn(msg)); },
+        approveTool: (kind, c) => this.ui.approveTool(kind, c),
+        renderMarkdown: (text) => this.ui.renderMarkdown(text),
+      };
+      await this.execToolCall(call, slot.deferred, slot.outputs, native, signal, slotUi);
+    };
+
+    for (let start = 0; start < batch.length; start += PARALLEL_READ_CONCURRENCY) {
+      const end = Math.min(batch.length, start + PARALLEL_READ_CONCURRENCY);
+      const chunk: Promise<void>[] = [];
+      for (let i = start; i < end; i++) chunk.push(runSlot(i));
+      await Promise.all(chunk);
+    }
+
+    for (const slot of slots) {
+      for (const replay of slot.uiEvents) replay();
+      for (const out of slot.outputs) roundOutputs.push(out);
+      for (const r of slot.deferred) this.pushToolResult(r.name, r.output, r.test, r.native);
+    }
+  }
+
+  private async execToolCall(call: ParsedToolCall, deferred?: DeferredResult[], outputsSink?: string[], native?: NativeToolCall, signal?: AbortSignal, uiOverride?: AgentUi) {
+    const ui = uiOverride ?? this.ui;
     // OBJECTIVE GUARD: record this call as a turn event (write/edit paths,
     // bash commands, pyrun code) BEFORE any lift/gate — the completion
     // evaluation matches the user's extracted names against these details.
@@ -3812,7 +3927,7 @@ export class Agent {
               ? "The last result is still current — no file changed since. Change the code (or the script) FIRST, then re-run."
               : "pip/read/list calls are idempotent — do NOT repeat them. Continue with the NEXT uncompleted step: write the code files, run the tests."),
         );
-        this.ui.toolStatus("skip: identical call already succeeded " + successCount + "× this turn");
+        ui.toolStatus("skip: identical call already succeeded " + successCount + "× this turn");
         return;
       }
 
@@ -3993,7 +4108,7 @@ export class Agent {
             name: "bash",
             args: { command: typeof call.args.command === "string" ? call.args.command : "(classifier)", _safety_reason: reason },
           }),
-        status: (msg) => this.ui.toolStatus(msg),
+        status: (msg) => ui.toolStatus(msg),
         signal, // ROADMAP 0.2: bash/pyrun kill their children on user Stop
         // ROADMAP 2.3: the read-only research subagent — its own context
         // budget, its own bounded loop; progress surfaces as tool-status.
@@ -4038,7 +4153,7 @@ export class Agent {
         }
       }
 
-      this.ui.toolStarted(call.name, call.args);
+      ui.toolStarted(call.name, call.args);
       this.lastToolRound = this.roundCounter; // W2: marks real action (attempted counts — failed edits are action too)
       // HANG-WATCH: while a hang is suspected, bash attempts get the 30s
       // fast-fail budget (types.ts ToolContext.bashTimeoutOverrideMs)
@@ -4071,7 +4186,7 @@ export class Agent {
       const uiMeta = call.name === "bash"
         ? { ...(result.meta ?? {}), outputPreview: __out.length <= 600 ? __out : __out.slice(0, 350) + "\n…(mid output elided)…\n" + __out.slice(-250) }
         : result.meta;
-      this.ui.toolDone(call.name, call.args, result.truncated === true, uiMeta);
+      ui.toolDone(call.name, call.args, result.truncated === true, uiMeta);
       // book a successful execution for the turn-level redundancy guard
       if (!ledgerFailed(result.output)) { // Phase 2: ledger dialect in evidence.ts
         this.successSig.set(turnSig, (this.successSig.get(turnSig) ?? 0) + 1);
@@ -4107,7 +4222,7 @@ export class Agent {
       putResult(result.output);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      this.ui.toolError(call.name, msg);
+      ui.toolError(call.name, msg);
       let out = `ERROR: ${msg}`;
       if (call.name === "write" && msg.includes("NO-OP WRITE REJECTED") && typeof call.args.path === "string") {
         const np = normPath(call.args.path);

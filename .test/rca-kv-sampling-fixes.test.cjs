@@ -921,6 +921,189 @@ const baseCfg = {
       // (19f) Rule 14 protects __init__.py & package markers from empty-stub cleanup
       assert(SHARED_HARD_RULES_TAIL.includes("__init__.py") && SHARED_HARD_RULES_TAIL.includes("package marker"),
         "rule14-init-guard: Rule 14 explicitly protects __init__.py / package markers from cleanup");
+
+      // (20) Parallel Read-Only Tool Batching: real concurrency + strict ordering + write barrier + error isolation
+      const { PARALLEL_READONLY_TOOLS } = require("../dist/agent/agent.js");
+      assert(PARALLEL_READONLY_TOOLS.has("read") && PARALLEL_READONLY_TOOLS.has("grep") && !PARALLEL_READONLY_TOOLS.has("write") && !PARALLEL_READONLY_TOOLS.has("bash"),
+        "parallel-reads: allowlist includes pure read-only tools and excludes mutating tools");
+
+      fs.writeFileSync(path.join(tmp, "slow.txt"), "ALPHA_CONTENT\n", "utf8");
+      fs.writeFileSync(path.join(tmp, "mid.txt"), "BETA_CONTENT\n", "utf8");
+      fs.writeFileSync(path.join(tmp, "fast.txt"), "GAMMA_CONTENT\n", "utf8");
+
+      // (20a) Staggered async reads execute concurrently (maxInFlight === 3) while history & UI flush in exact order
+      const parUiLog = [];
+      const parUi = {
+        assistantStreamStart: () => ({ onDelta() {}, end() {} }),
+        toolStarted: (name, args) => parUiLog.push(`start:${name}:${args.path ?? ""}`),
+        toolStatus: () => {},
+        toolDone: (name, args) => parUiLog.push(`done:${name}:${args.path ?? ""}`),
+        toolError: (name, msg) => parUiLog.push(`err:${name}:${msg.slice(0, 20)}`),
+        warn: () => {},
+        approveTool: async () => true,
+        renderMarkdown: () => {},
+      };
+      const parAgent = new Agent({ ...baseCfg, nativeTools: true, maxIterations: 6, permissions: { bash: "allow", write: "allow", edit: "allow" } }, parUi);
+      const origReadTool = parAgent.tools.get("read");
+      let inFlight = 0;
+      let maxInFlight = 0;
+      const delays = { "slow.txt": 90, "mid.txt": 50, "fast.txt": 10 };
+      parAgent.tools.set("read", {
+        spec: origReadTool.spec,
+        run: async (args, ctx) => {
+          inFlight++;
+          if (inFlight > maxInFlight) maxInFlight = inFlight;
+          const ms = delays[path.basename(String(args.path ?? ""))] ?? 0;
+          if (ms > 0) await new Promise((r) => setTimeout(r, ms));
+          try {
+            return await origReadTool.run(args, ctx);
+          } finally {
+            inFlight--;
+          }
+        },
+      });
+      let parRound = 0;
+      parAgent.provider = {
+        chatToolsStream: async () => {
+          if (parRound++ === 0) {
+            return {
+              content: "",
+              finishReason: "tool_calls",
+              toolCalls: [
+                { id: "tc_1", name: "read", args: { path: "slow.txt" } },
+                { id: "tc_2", name: "read", args: { path: "mid.txt" } },
+                { id: "tc_3", name: "read", args: { path: "fast.txt" } },
+              ],
+            };
+          }
+          return { content: "All three files read.", finishReason: "stop" };
+        },
+      };
+      await parAgent.run("Read all three files.");
+      const toolMsgs = parAgent.history.filter((m) => m.role === "tool");
+      assert(maxInFlight === 3, `parallel-reads: 3 staggered reads ran concurrently (maxInFlight=${maxInFlight})`);
+      assert(
+        toolMsgs.length === 3 &&
+          toolMsgs[0].tool_call_id === "tc_1" && toolMsgs[0].content.includes("ALPHA_CONTENT") &&
+          toolMsgs[1].tool_call_id === "tc_2" && toolMsgs[1].content.includes("BETA_CONTENT") &&
+          toolMsgs[2].tool_call_id === "tc_3" && toolMsgs[2].content.includes("GAMMA_CONTENT"),
+        "parallel-reads: history role:tool messages match exact original tool_call_id order despite reverse completion",
+      );
+      assert(
+        JSON.stringify(parUiLog) === JSON.stringify([
+          "start:read:slow.txt", "done:read:slow.txt",
+          "start:read:mid.txt", "done:read:mid.txt",
+          "start:read:fast.txt", "done:read:fast.txt",
+        ]),
+        `parallel-reads: UI events flushed strictly paired & ordered (got: ${JSON.stringify(parUiLog)})`,
+      );
+
+      // (20b) Mixed batch barrier: [read, read, write, read] runs initial reads in parallel BEFORE write, then post-write read sees new file
+      const mixUiLog = [];
+      const mixUi = {
+        assistantStreamStart: () => ({ onDelta() {}, end() {} }),
+        toolStarted: (name, args) => mixUiLog.push(`start:${name}:${args.path ?? ""}`),
+        toolStatus: () => {},
+        toolDone: (name, args) => mixUiLog.push(`done:${name}:${args.path ?? ""}`),
+        toolError: (name, msg) => mixUiLog.push(`err:${name}:${msg.slice(0, 20)}`),
+        warn: () => {},
+        approveTool: async () => true,
+        renderMarkdown: () => {},
+      };
+      const mixAgent = new Agent({ ...baseCfg, nativeTools: true, maxIterations: 6, permissions: { bash: "allow", write: "allow", edit: "allow" } }, mixUi);
+      const eventsOrder = [];
+      let mixInFlight = 0;
+      let mixMaxInFlight = 0;
+      mixAgent.tools.set("read", {
+        spec: origReadTool.spec,
+        run: async (args, ctx) => {
+          mixInFlight++;
+          if (mixInFlight > mixMaxInFlight) mixMaxInFlight = mixInFlight;
+          eventsOrder.push(`read-start:${args.path}`);
+          await new Promise((r) => setTimeout(r, args.path === "slow.txt" ? 60 : 15));
+          eventsOrder.push(`read-end:${args.path}`);
+          try { return await origReadTool.run(args, ctx); } finally { mixInFlight--; }
+        },
+      });
+      const origWriteTool = mixAgent.tools.get("write");
+      mixAgent.tools.set("write", {
+        spec: origWriteTool.spec,
+        run: async (args, ctx) => {
+          eventsOrder.push(`write:${args.path}`);
+          return await origWriteTool.run(args, ctx);
+        },
+      });
+      let mixRound = 0;
+      mixAgent.provider = {
+        chatToolsStream: async () => {
+          if (mixRound++ === 0) {
+            return {
+              content: "",
+              finishReason: "tool_calls",
+              toolCalls: [
+                { id: "m1", name: "read", args: { path: "slow.txt" } },
+                { id: "m2", name: "read", args: { path: "fast.txt" } },
+                { id: "m3", name: "write", args: { path: "fresh.txt", content: "WRITTEN_AFTER_READS\n" } },
+                { id: "m4", name: "read", args: { path: "fresh.txt" } },
+              ],
+            };
+          }
+          return { content: "Mixed batch done.", finishReason: "stop" };
+        },
+      };
+      await mixAgent.run("Read and write.");
+      const mixToolMsgs = mixAgent.history.filter((m) => m.role === "tool");
+      const writeIdx = eventsOrder.indexOf("write:fresh.txt");
+      assert(mixMaxInFlight === 2, `parallel-barrier: leading reads ran concurrently (maxInFlight=${mixMaxInFlight})`);
+      assert(
+        writeIdx > eventsOrder.indexOf("read-end:slow.txt") &&
+          writeIdx > eventsOrder.indexOf("read-end:fast.txt") &&
+          eventsOrder.indexOf("read-start:fresh.txt") > writeIdx,
+        `parallel-barrier: write waited for leading parallel reads and completed before trailing read (order=${JSON.stringify(eventsOrder)})`,
+      );
+      assert(
+        mixToolMsgs.map((m) => m.tool_call_id).join(",") === "m1,m2,m3,m4" &&
+          mixToolMsgs[3].content.includes("WRITTEN_AFTER_READS"),
+        "parallel-barrier: trailing read saw newly written file and all 4 tool_call_ids stayed ordered",
+      );
+
+      // (20c) Error isolation & duplicate inside a parallel batch preserve 1:1 tool_call_ids
+      const errAgent = new Agent({ ...baseCfg, nativeTools: true, maxIterations: 6, permissions: { bash: "allow", write: "allow", edit: "allow" } }, parUi);
+      let errRound = 0;
+      errAgent.provider = {
+        chatToolsStream: async () => {
+          if (errRound++ === 0) {
+            return {
+              content: "",
+              finishReason: "tool_calls",
+              toolCalls: [
+                { id: "e1", name: "read", args: { path: "does_not_exist.txt" } },
+                { id: "e2", name: "read", args: { path: "fast.txt" } },
+                { id: "e3", name: "read", args: { path: "fast.txt" } },
+                { id: "e4", name: "read", args: { path: "fast.txt" } }, // 3rd identical → dupGate skipped
+                { id: "e5", name: "read", args: { path: "mid.txt" } },
+              ],
+            };
+          }
+          return { content: "Handled.", finishReason: "stop" };
+        },
+      };
+      await errAgent.run("Check files.");
+      const errToolMsgs = errAgent.history.filter((m) => m.role === "tool");
+      assert(
+        errToolMsgs.map((m) => m.tool_call_id).join(",") === "e1,e2,e3,e4,e5" &&
+          errToolMsgs[0].content.includes("ERROR:") &&
+          errToolMsgs[1].content.includes("GAMMA_CONTENT") &&
+          errToolMsgs[2].content.includes("GAMMA_CONTENT") &&
+          errToolMsgs[3].content.includes("duplicate") &&
+          errToolMsgs[4].content.includes("BETA_CONTENT"),
+        `parallel-isolation: error + duplicate + sibling reads all preserve exact 1:1 tool_call_id order (got ids=${errToolMsgs.map((m) => m.tool_call_id).join(",")} contents=${JSON.stringify(errToolMsgs.map((m) => m.content.slice(0, 80)))})`,
+      );
+
+      // (20d) nativeSystemPrompt instructs read-only batching
+      const { nativeSystemPrompt: nsp } = require("../dist/agent/native_prompt.js");
+      assert(nsp(tmp, "2026-11-24").includes("Batch independent read-only calls"),
+        "parallel-prompt: nativeSystemPrompt encourages batching independent read-only calls");
     } finally {
       setWorkspace(prevCwd);
       fs.rmSync(tmp, { recursive: true, force: true });
