@@ -3779,9 +3779,24 @@ function appendEvidenceCard(snap) {
   if (snap.files.length) {
     const list = document.createElement("div");
     list.className = "ev-files";
+    let diffDrawer = null;
+    let activeRow = null;
+    let activePath = null;
+
+    const closeDrawer = () => {
+      if (diffDrawer) { diffDrawer.remove(); diffDrawer = null; }
+      if (activeRow) { activeRow.classList.remove("ev-file-active"); activeRow = null; }
+      activePath = null;
+    };
+
     for (const f of snap.files) {
-      const row = document.createElement("div");
-      row.className = "ev-file-row";
+      const hasDiff = Array.isArray(f.diff) && f.diff.length > 0;
+      const row = document.createElement("button");
+      row.type = "button";
+      row.className = "ev-file-row" + (hasDiff ? " ev-file-clickable" : "");
+      row.title = hasDiff
+        ? (S.lang === "ar" ? `${f.path} — انقر لمعاينة التعديل` : `${f.path} — click to preview diff`)
+        : f.path;
       const p = document.createElement("span");
       p.className = "ev-path";
       p.textContent = f.path;
@@ -3790,6 +3805,41 @@ function appendEvidenceCard(snap) {
       diff.dir = "ltr";
       diff.innerHTML = `<span class="t-add">+${f.added}</span><span class="t-rem"> -${f.removed}</span>`;
       row.append(p, diff);
+
+      if (hasDiff) {
+        row.addEventListener("click", () => {
+          if (activePath === f.path) { closeDrawer(); return; }
+          closeDrawer();
+          activePath = f.path;
+          activeRow = row;
+          row.classList.add("ev-file-active");
+          diffDrawer = document.createElement("div");
+          diffDrawer.className = "ev-diff-drawer mono";
+          diffDrawer.dir = "ltr";
+          const headBar = document.createElement("div");
+          headBar.className = "ev-diff-head";
+          const titleSpan = document.createElement("span");
+          titleSpan.textContent = f.path;
+          const closeBtn = document.createElement("button");
+          closeBtn.type = "button";
+          closeBtn.className = "ev-diff-close";
+          closeBtn.textContent = "×";
+          closeBtn.addEventListener("click", closeDrawer);
+          headBar.append(titleSpan, closeBtn);
+          const body = document.createElement("div");
+          body.className = "ev-diff-body";
+          const rowsToShow = f.diff.slice(0, 60);
+          for (const d of rowsToShow) {
+            const ln = document.createElement("div");
+            ln.className = "ev-diff-line ev-diff-" + (d.k || "ctx");
+            const prefix = d.k === "add" ? "+ " : d.k === "del" ? "- " : d.k === "sep" ? "  " : "  ";
+            ln.textContent = prefix + String(d.t ?? "");
+            body.appendChild(ln);
+          }
+          diffDrawer.append(headBar, body);
+          el.appendChild(diffDrawer);
+        });
+      }
       list.appendChild(row);
     }
     topRow.appendChild(list);
@@ -3829,7 +3879,7 @@ function handleEvent(ev) {
   if (evidenceTracker) evidenceTracker.feed(ev);
   switch (ev.type) {
     case "start": {
-      evidenceTracker = new EvidenceTracker(); // fresh evidence per turn
+      evidenceTracker = new EvidenceTracker(S.workspace); // fresh evidence per turn
       browserAutoOpenedThisTurn = false;       // allow auto-opening Browser tab once per turn
       break;
     }
@@ -4662,7 +4712,7 @@ function renderRestored(messages, sessionName) {
   // counts; verification-class bash runs with their real output tail). The
   // outcome rides the telemetry turn row fetched below. Card appended only
   // when the session actually used tools (a pure-chat restore shows no card).
-  const restTracker = typeof EvidenceTracker === "function" ? new EvidenceTracker() : null;
+  const restTracker = typeof EvidenceTracker === "function" ? new EvidenceTracker(S.workspace) : null;
   let restToolSeen = 0;
   const restInfo = new Map(); // chip id → {name, args}
   const finishChip = (id, state, content) => {

@@ -1059,8 +1059,32 @@ html[data-lang="en"] .ct-deck { direction: ltr; }
   padding: 2px 8px; border-radius: var(--r-sm);
   background: var(--surface-2); border: 1px solid var(--border);
   font-family: var(--font-mono); font-size: 11px;
+  color: inherit; text-align: left;
 }
+.evidence-card .ev-file-clickable { cursor: pointer; transition: border-color 0.15s ease; }
+.evidence-card .ev-file-clickable:hover,
+.evidence-card .ev-file-active { border-color: var(--accent); }
 .evidence-card .ev-path { color: var(--text-dim); max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.evidence-card .ev-diff-drawer {
+  margin-top: 2px; border: 1px solid var(--border); border-radius: var(--r-sm);
+  background: var(--surface-0, var(--bg)); overflow: hidden; font-size: 11px;
+}
+.evidence-card .ev-diff-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 4px 9px; border-bottom: 1px solid var(--border);
+  color: var(--text-dim); background: var(--surface-2);
+}
+.evidence-card .ev-diff-close {
+  border: none; background: transparent; color: var(--text-dim);
+  cursor: pointer; font-size: 14px; line-height: 1; padding: 0 3px;
+}
+.evidence-card .ev-diff-close:hover { color: var(--text); }
+.evidence-card .ev-diff-body { max-height: 190px; overflow: auto; padding: 4px 0; }
+.evidence-card .ev-diff-line { padding: 1px 9px; white-space: pre; line-height: 1.45; }
+.evidence-card .ev-diff-add { background: color-mix(in srgb, var(--success) 12%, transparent); color: var(--text); }
+.evidence-card .ev-diff-del { background: color-mix(in srgb, var(--danger) 12%, transparent); color: var(--text); }
+.evidence-card .ev-diff-ctx,
+.evidence-card .ev-diff-sep { color: var(--text-dim); }
 .evidence-card.ev-error, .evidence-card.ev-kind-failed { border-color: var(--danger); }
 .evidence-card .ev-cause {
   padding: 7px 9px; border-radius: var(--r-sm);

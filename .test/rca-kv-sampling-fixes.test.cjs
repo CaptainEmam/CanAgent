@@ -1282,6 +1282,31 @@ const baseCfg = {
       const wtRem = await wtTool.run({ action: "remove", name: "exp-feature" }, { cwd: wtRepo });
       assert(wtRem.output.includes("Removed worktree") && !fs.existsSync(wtDir),
         `worktree: remove deletes sandbox directory and temporary branch (got: ${wtRem.output})`);
+
+      // (24) Quiet Editorial UI Polish: EvidenceTracker workspace-relative path dedup + diff capture + clean JS syntax
+      const { EvidenceTracker } = require("../ui/evidence-card.js");
+      const evTr = new EvidenceTracker("C:\\Users\\Demo\\Qwen_project");
+      evTr.feed({ type: "tool-start", id: "t1", name: "edit", args: { path: "C:/Users/Demo/Qwen_project/neural_network/layers.py" } });
+      evTr.feed({
+        type: "tool-done", id: "t1", seq: 1,
+        meta: { addedLines: 5, removedLines: 2, diff: [{ k: "del", o: 10, t: "old()" }, { k: "add", n: 10, t: "new()" }] },
+      });
+      // Same file edited again with relative path & different drive casing → deduplicated into ONE relative chip!
+      evTr.feed({ type: "tool-start", id: "t2", name: "edit", args: { path: "neural_network\\layers.py" } });
+      evTr.feed({
+        type: "tool-done", id: "t2", seq: 2,
+        meta: { addedLines: 22, removedLines: 15, diff: [{ k: "add", n: 12, t: "grad = 1.0" }] },
+      });
+      const evSnap = evTr.snapshot();
+      assert(
+        evSnap.files.length === 1 &&
+          evSnap.files[0].path === "neural_network/layers.py" &&
+          evSnap.files[0].added === 22 &&
+          evSnap.files[0].removed === 15 &&
+          Array.isArray(evSnap.files[0].diff) &&
+          evSnap.files[0].diff[0].t === "grad = 1.0",
+        `ev-relpath: strips Windows workspace prefix, deduplicates abs+rel edits, and keeps diff preview (got: ${JSON.stringify(evSnap.files)})`,
+      );
     } finally {
       setWorkspace(prevCwd);
       fs.rmSync(tmp, { recursive: true, force: true });

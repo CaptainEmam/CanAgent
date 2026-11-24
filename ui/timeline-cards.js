@@ -19,6 +19,10 @@
     explore: '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><circle cx="7.2" cy="7.2" r="4.6"/><path d="m10.8 10.8 2.8 2.8"/></svg>',
     plan: '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M7.5 4.2h6M7.5 8.2h6M7.5 12.2h6"/><path d="M2.4 4.3l1.1 1.1 2-2.1M2.4 8.3l1.1 1.1 2-2.1M2.4 12.3l1.1 1.1 2-2.1"/></svg>',
     tool: '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><rect x="2.2" y="2.2" width="5" height="5" rx="1"/><rect x="8.8" y="8.8" width="5" height="5" rx="1"/><path d="M8.8 4.7h2a1.5 1.5 0 011.5 1.5v2M4.7 8.8v2a1.5 1.5 0 001.5 1.5h2"/></svg>',
+    symbol: '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M5 4L2 8l3 4M11 4l3 4-3 4M9.2 3.2L6.8 12.8"/></svg>',
+    refs: '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><circle cx="4" cy="4" r="1.8"/><circle cx="12" cy="4" r="1.8"/><circle cx="8" cy="12" r="1.8"/><path d="M5.6 5.2l1.6 5M10.4 5.2l-1.6 5"/></svg>',
+    diagnostics: '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M2 8.5h2.8l1.6-4.2 2.4 7.4 1.6-3.2H14"/></svg>',
+    worktree: '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><circle cx="4.5" cy="3.5" r="1.5"/><circle cx="4.5" cy="12.5" r="1.5"/><circle cx="11.5" cy="6" r="1.5"/><path d="M4.5 5v6M4.5 9c0-1.6 1.5-2.5 5.5-2.8"/></svg>',
     thought: '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2.2 9.2 6l3.8 1.2-3.8 1.2L8 12.2 6.8 8.4 3 7.2 6.8 6 8 2.2z"/></svg>',
     ok: '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="6.2"/><path d="M5.4 8.2 7.2 10 10.8 6.2"/></svg>',
     phase: '<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2.2 13.8 5.5 8 8.8 2.2 5.5 8 2.2z"/><path d="M2.2 8.4 8 11.7l5.8-3.3M2.2 11.2 8 14.5l5.8-3.3"/></svg>',
@@ -122,7 +126,7 @@
       const parsed = parseBashSummary(args?.command || args?.code || "");
       return parsed.kind;
     }
-    if (n === "read" || n === "grep" || n === "glob" || n === "list" || n === "walk" || n === "explore") {
+    if (n === "read" || n === "grep" || n === "glob" || n === "list" || n === "walk" || n === "explore" || n === "ast_read" || n === "find_symbol" || n === "find_references") {
       return "explore";
     }
     if (n === "plan" || n === "todo" || n === "task" || n.includes("plan")) {
@@ -147,6 +151,31 @@
   function humanGenericTool(name, args) {
     const cleanName = String(name || "tool").replace(/_/g, " ");
     const a = args && typeof args === "object" ? args : {};
+    if (name === "diagnostics") {
+      const target = a.path ? String(a.path).replace(/\\/g, "/").split("/").slice(-2).join("/") : t("المشروع", "workspace");
+      return {
+        title: `${t("فحص ثابت", "Diagnostics")} · ${clipText(target, 48)}`,
+        subtitle: t("فحص الصياغة والأنواع فقط", "Static syntax & type check"),
+        iconKey: "diagnostics",
+      };
+    }
+    if (name === "worktree") {
+      const act = a.action ? String(a.action) : "list";
+      const wt = a.name ? ` · ${a.name}` : "";
+      return {
+        title: `${t("صندوق معزول", "Worktree")} · ${act}${wt}`,
+        subtitle: a.name ? `canagent/wt-${a.name}` : t("إدارة الفروع المعزولة", "Isolated git worktrees"),
+        iconKey: "worktree",
+      };
+    }
+    if (name === "run_tests") {
+      const target = a.path ? String(a.path).replace(/\\/g, "/").split("/").slice(-2).join("/") : (a.full ? t("كل الاختبارات", "full suite") : t("المشروع", "suite"));
+      return {
+        title: `${t("تشغيل الاختبارات", "Run tests")} · ${clipText(target, 48)}`,
+        subtitle: "run_tests",
+        iconKey: "terminal",
+      };
+    }
     if (Array.isArray(a.steps) && a.steps.length) {
       return {
         title: a.title ? String(a.title) : t("تحديث خطة التنفيذ", "Update execution plan"),
@@ -193,9 +222,19 @@
   }
 
   function humanExploreAction(name, args) {
-    const target = String(args?.path || args?.pattern || args?.task || args?.dir || ".");
+    const target = String(args?.name || args?.path || args?.pattern || args?.task || args?.dir || ".");
     const shortTarget = target.replace(/\\/g, "/").split("/").slice(-2).join("/");
-    const v = { read: t("قراءة", "Read"), grep: t("بحث", "Grep"), glob: t("مطابقة", "Glob"), list: t("استعراض", "List"), walk: t("مسح", "Walk"), explore: t("استكشاف", "Explore") }[name] || name;
+    const v = {
+      read: t("قراءة", "Read"),
+      ast_read: t("بنية", "AST"),
+      find_symbol: t("تعريف رمز", "Symbol"),
+      find_references: t("مراجع رمز", "Refs"),
+      grep: t("بحث", "Grep"),
+      glob: t("مطابقة", "Glob"),
+      list: t("استعراض", "List"),
+      walk: t("مسح", "Walk"),
+      explore: t("استكشاف", "Explore"),
+    }[name] || name;
     return `${v} ${shortTarget}`;
   }
 
@@ -452,7 +491,7 @@
       }
 
       // Build a brand-new separate card
-      let title = "", subtitle = "", badge = "", meta = {};
+      let title = "", subtitle = "", badge = "", meta = {}, iconKey = null;
       if (kind === "edit") {
         const p = String(safeArgs.path || "(unknown file)").replace(/\\/g, "/");
         const base = p.split("/").pop() || p;
@@ -473,10 +512,13 @@
       } else if (kind === "explore") {
         title = humanExploreAction(name, safeArgs);
         subtitle = t("1 عملية فحص", "1 file check");
+        if (name === "find_symbol" || name === "ast_read") iconKey = "symbol";
+        else if (name === "find_references") iconKey = "refs";
       } else {
         const g = humanGenericTool(name, safeArgs);
         title = g.title;
         subtitle = g.subtitle;
+        iconKey = g.iconKey || null;
         meta = { toolName: name, args: safeArgs, output: "" };
       }
 
@@ -496,6 +538,7 @@
         id: this.id + "_c_" + (this.cards.length + 1),
         toolId: id,
         kind,
+        iconKey,
         title,
         subtitle,
         badge,
@@ -699,7 +742,7 @@
       wrap.className = `ct-card ct-kind-${c.kind}${isNew ? " ct-born" : ""}${c.status === "running" ? " is-running" : ""}${isOpen ? " open" : ""}`;
       wrap.dataset.cardId = c.id;
 
-      const iconSvg = SVG_ICONS[c.kind] || SVG_ICONS.terminal;
+      const iconSvg = SVG_ICONS[c.iconKey || c.kind] || SVG_ICONS.terminal;
       const badgeHtml = this._renderBadgeHtml(c);
 
       const durText = c.kind === "thought"
@@ -973,7 +1016,7 @@
         btn.innerHTML =
           (c.status === "running" ? `<div class="ct-sweep"></div>` : "") +
           `<div class="ct-bc-top">` +
-            `<span class="ct-bc-ico">${SVG_ICONS[c.kind] || SVG_ICONS.terminal}</span>` +
+            `<span class="ct-bc-ico">${SVG_ICONS[c.iconKey || c.kind] || SVG_ICONS.terminal}</span>` +
             badgeHtml +
           `</div>` +
           `<div class="ct-bc-kind">${escHtml(kindLabel(c.kind))}</div>` +
@@ -992,7 +1035,7 @@
         spot.className = "ct-spotlight";
         spot.innerHTML =
           `<div class="ct-spot-head">` +
-            `<span class="ct-bc-ico">${SVG_ICONS[focused.kind] || SVG_ICONS.terminal}</span>` +
+            `<span class="ct-bc-ico">${SVG_ICONS[focused.iconKey || focused.kind] || SVG_ICONS.terminal}</span>` +
             `<span class="ct-spot-title">${escHtml(focused.title)}</span>` +
             (focused.subtitle ? `<span class="ct-spot-sub mono" dir="ltr">${escHtml(focused.subtitle)}</span>` : "") +
           `</div>`;

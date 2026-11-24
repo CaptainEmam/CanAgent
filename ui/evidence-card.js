@@ -41,11 +41,18 @@
     return { ok: true, summary: "HTTP check" };
   }
 
-  function EvidenceTracker() { this.reset(); }
+  function EvidenceTracker(workspace) {
+    this.workspace = typeof workspace === "string" ? workspace.replace(/\\/g, "/").replace(/\/+$/, "") : "";
+    this.reset();
+  }
+
+  EvidenceTracker.prototype.setWorkspace = function (ws) {
+    this.workspace = typeof ws === "string" ? ws.replace(/\\/g, "/").replace(/\/+$/, "") : "";
+  };
 
   EvidenceTracker.prototype.reset = function () {
     this.byId = {};            // tool id → {name, args}
-    this.files = {};           // path → {added, removed}
+    this.files = {};           // path → {added, removed, diff}
     this.fileOrder = [];
     this.verifications = [];   // {cmd, exitOk, summary, seq}
     this.lastMutSeq = 0;
@@ -59,7 +66,18 @@
   };
 
   EvidenceTracker.prototype._path = function (args) {
-    const p = args && typeof args.path === "string" ? args.path.replace(/\\/g, "/") : "";
+    let p = args && typeof args.path === "string" ? args.path.trim().replace(/\\/g, "/") : "";
+    if (!p) return null;
+    // Strip leading workspace prefix (case-insensitive for Windows drive letters)
+    // so chips show clean relative paths ("neural_network/layers.py") and dedup
+    // mixed absolute + relative edits to the same file.
+    if (this.workspace) {
+      const pref = this.workspace + "/";
+      if (p.toLowerCase().startsWith(pref.toLowerCase())) {
+        p = p.slice(pref.length);
+      }
+    }
+    p = p.replace(/^\.\//, "");
     return p || null;
   };
 
@@ -79,7 +97,7 @@
         this.mutatedAny = true;
         const p = this._path(args);
         if (!p) return;
-        if (!this.files[p]) { this.files[p] = { added: 0, removed: 0 }; this.fileOrder.push(p); }
+        if (!this.files[p]) { this.files[p] = { added: 0, removed: 0, diff: null }; this.fileOrder.push(p); }
         const f = this.files[p];
         // Newly created files report meta.add/meta.del; overwrites also report addedLines/removedLines
         const rawA = meta.addedLines !== undefined ? meta.addedLines : meta.add;
@@ -91,6 +109,9 @@
         } else {
           if (Number.isFinite(a)) f.added = a; // server-computed in code — never the model's claim
           if (Number.isFinite(r)) f.removed = r;
+        }
+        if (Array.isArray(meta.diff) && meta.diff.length) {
+          f.diff = meta.diff.slice(0, 120);
         }
         this.lastMutSeq = ev.seq ?? this.lastMutSeq;
         return;
@@ -200,7 +221,7 @@
       (!greenLive && claims) ? "Unverified (claim without evidence)" :
       null;
     const files = this.fileOrder
-      .map((p) => ({ path: p, added: this.files[p].added, removed: this.files[p].removed }))
+      .map((p) => ({ path: p, added: this.files[p].added, removed: this.files[p].removed, diff: this.files[p].diff || null }))
       .filter((f) => f.added > 0 || f.removed > 0);
     const cause = kind === "verified" ? null : this.failureCause(kind);
     const abnormalOutcome = Boolean(this.outcome && this.outcome !== "completed");

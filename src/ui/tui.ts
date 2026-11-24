@@ -34,6 +34,8 @@ function mdToTerminal(text: string): string {
 const TOOL_ICONS: Record<string, string> = {
   read: "📄", write: "✍️ ", edit: "✏️ ", bash: "⚙️ ",
   glob: "🔎", grep: "🔍", list: "📂", walk: "🗺️ ",
+  ast_read: "🧩", find_symbol: "🎯", find_references: "🔗",
+  diagnostics: "🩺", worktree: "🌿", run_tests: "🧪",
 };
 
 export class Tui implements AgentUi {
