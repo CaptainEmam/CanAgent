@@ -14,9 +14,18 @@ export interface XlsxToolOpts {
 }
 
 const str = (v: unknown): string => String(v ?? "").trim();
+const bool = (v: unknown): boolean =>
+  v === true || (typeof v === "string" && v.trim().toLowerCase() === "true");
 const rowsOf = (v: unknown): unknown[][] => {
-  if (!Array.isArray(v)) throw new Error("rows must be an array of arrays");
-  return v.map((r) => (Array.isArray(r) ? r : [r]));
+  let raw: unknown = v;
+  if (typeof raw === "string") {
+    const trimmed = raw.trim();
+    if (trimmed.startsWith("[")) {
+      try { raw = JSON.parse(trimmed); } catch { /* fall through to error below */ }
+    }
+  }
+  if (!Array.isArray(raw)) throw new Error("rows must be an array of arrays");
+  return raw.map((r) => (Array.isArray(r) ? r : [r]));
 };
 
 export function makeXlsxTools(opts: XlsxToolOpts): Tool[] {
@@ -83,7 +92,7 @@ export function makeXlsxTools(opts: XlsxToolOpts): Tool[] {
     run: async (args): Promise<ToolResult> => {
       const out = str(args.out);
       if (!out) return { output: 'ERROR: xlsx_create needs {"out":"data.xlsx","rows":[["a",1]]}' };
-      const r = await xlsxCreate(ws(), out, str(args.sheetName) || "Sheet1", rowsOf(args.rows), args.headers === true);
+      const r = await xlsxCreate(ws(), out, str(args.sheetName) || "Sheet1", rowsOf(args.rows), bool(args.headers));
       return { output: `created ${r.file} — sheet "${r.sheet}", ${r.rows} row(s)` };
     },
   });

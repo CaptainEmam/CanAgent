@@ -14,12 +14,26 @@ export interface PptxToolOpts {
 const str = (v: unknown): string => String(v ?? "").trim();
 
 function slidesOf(v: unknown): SlideSpec[] {
-  if (!Array.isArray(v)) throw new Error("slides must be an array of {title?, bullets?, notes?}");
-  return v.map((s) => {
+  let raw: unknown = v;
+  if (typeof raw === "string") {
+    const trimmed = raw.trim();
+    if (trimmed.startsWith("[")) {
+      try { raw = JSON.parse(trimmed); } catch { /* fall through to error below */ }
+    }
+  }
+  if (!Array.isArray(raw)) throw new Error("slides must be an array of {title?, bullets?, notes?}");
+  return raw.map((s) => {
     const o = (s ?? {}) as Record<string, unknown>;
+    let bullets: unknown = o.bullets;
+    if (typeof bullets === "string" && bullets.trim().startsWith("[")) {
+      try {
+        const parsed = JSON.parse(bullets.trim());
+        if (Array.isArray(parsed)) bullets = parsed;
+      } catch { /* ignore */ }
+    }
     return {
       title: typeof o.title === "string" ? o.title : undefined,
-      bullets: Array.isArray(o.bullets) ? o.bullets.map((b) => String(b ?? "")) : undefined,
+      bullets: Array.isArray(bullets) ? bullets.map((b) => String(b ?? "")) : undefined,
       notes: typeof o.notes === "string" ? o.notes : undefined,
     };
   });

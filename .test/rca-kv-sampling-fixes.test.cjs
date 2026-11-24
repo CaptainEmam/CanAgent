@@ -826,6 +826,101 @@ const baseCfg = {
       const rClean = await readTool.run({ path: cleanReadme }, { cwd: tmp });
       assert(!rClean.output.includes("SECURITY NOTICE"),
         "sec-read-inj: normal README produces zero false-positive SECURITY NOTICE");
+
+      // (19) Plugin Array/Boolean Coercion + OpenAI toolSchemas() Typing + Rule 14 __init__.py Protection
+      const { makeXlsxTools } = require("../dist/plugins/xlsx/tools.js");
+      const { makeDocxTools } = require("../dist/plugins/docx/tools.js");
+      const { makePdfTools } = require("../dist/plugins/pdf/tools.js");
+      const { makePptxTools } = require("../dist/plugins/pptx/tools.js");
+
+      const xlsxTools = makeXlsxTools({ workspace: () => tmp });
+      const docxTools = makeDocxTools({ workspace: () => tmp });
+      const pdfTools = makePdfTools({ workspace: () => tmp });
+      const pptxTools = makePptxTools({ workspace: () => tmp });
+
+      // (19a) xlsx_create & xlsx_append accept JSON-stringified rows + string "true" headers
+      const xlsxCreateTool = xlsxTools.find((t) => t.spec.name === "xlsx_create");
+      const xlsxAppendTool = xlsxTools.find((t) => t.spec.name === "xlsx_append");
+      const xlsxReadTool = xlsxTools.find((t) => t.spec.name === "xlsx_read");
+      const xrCreate = await xlsxCreateTool.run({
+        out: "coerced.xlsx",
+        rows: JSON.stringify([["Region", "Total"], ["Cairo", 2000]]),
+        headers: "true",
+      });
+      assert(xrCreate.output.includes("2 row(s)") && fs.existsSync(path.join(tmp, "coerced.xlsx")),
+        `plugin-coerce-xlsx: xlsx_create accepts JSON-stringified rows + string headers (got: ${xrCreate.output})`);
+      const xrAppend = await xlsxAppendTool.run({
+        path: "coerced.xlsx",
+        rows: JSON.stringify([["Giza", 1500]]),
+      });
+      assert(xrAppend.output.includes("appended 1 row(s)"),
+        `plugin-coerce-xlsx: xlsx_append accepts JSON-stringified rows (got: ${xrAppend.output})`);
+      const xrRead = await xlsxReadTool.run({ path: "coerced.xlsx" });
+      assert(xrRead.output.includes("Cairo") && xrRead.output.includes("Giza") && xrRead.output.includes("3 rows shown"),
+        "plugin-coerce-xlsx: round-trip read sees all 3 rows intact");
+
+      // (19b) docx_create accepts JSON-stringified Arabic/English paragraphs
+      const docxCreateTool = docxTools.find((t) => t.spec.name === "docx_create");
+      const docxExtractTool = docxTools.find((t) => t.spec.name === "docx_extract_text");
+      const drCreate = await docxCreateTool.run({
+        out: "coerced.docx",
+        title: "تقرير الأداء",
+        paragraphs: JSON.stringify(["الفقرة الأولى بالعربية", "Second paragraph in English"]),
+      });
+      assert(drCreate.output.includes("2 paragraph(s)") && fs.existsSync(path.join(tmp, "coerced.docx")),
+        `plugin-coerce-docx: docx_create accepts JSON-stringified paragraphs (got: ${drCreate.output})`);
+      const drRead = await docxExtractTool.run({ path: "coerced.docx" });
+      assert(drRead.output.includes("الفقرة الأولى بالعربية") && drRead.output.includes("Second paragraph in English"),
+        "plugin-coerce-docx: round-trip extraction preserves Arabic & English paragraphs");
+
+      // (19c) pdf_create & pdf_merge accept JSON-stringified pages & inputs
+      const pdfCreateTool = pdfTools.find((t) => t.spec.name === "pdf_create");
+      const pdfMergeTool = pdfTools.find((t) => t.spec.name === "pdf_merge");
+      const pr1 = await pdfCreateTool.run({ out: "p1.pdf", pages: JSON.stringify(["Page one text", "Page two text"]) });
+      const pr2 = await pdfCreateTool.run({ out: "p2.pdf", pages: JSON.stringify(["Page three text"]) });
+      assert(pr1.output.includes("2 page(s)") && pr2.output.includes("1 page(s)"),
+        `plugin-coerce-pdf: pdf_create accepts JSON-stringified pages (got: ${pr1.output})`);
+      const prMerge = await pdfMergeTool.run({ out: "merged.pdf", inputs: JSON.stringify(["p1.pdf", "p2.pdf"]) });
+      assert(prMerge.output.includes("3 pages") && fs.existsSync(path.join(tmp, "merged.pdf")),
+        `plugin-coerce-pdf: pdf_merge accepts JSON-stringified inputs (got: ${prMerge.output})`);
+
+      // (19d) pptx_create accepts JSON-stringified slides & bullets
+      const pptxCreateTool = pptxTools.find((t) => t.spec.name === "pptx_create");
+      const pptxRes = await pptxCreateTool.run({
+        out: "deck.pptx",
+        slides: JSON.stringify([{ title: "Overview", bullets: JSON.stringify(["Point A", "Point B"]) }]),
+      });
+      assert(pptxRes.output.includes("1 slide(s)") && fs.existsSync(path.join(tmp, "deck.pptx")),
+        `plugin-coerce-pptx: pptx_create accepts JSON-stringified slides & bullets (got: ${pptxRes.output})`);
+
+      // (19e) Agent.toolSchemas() emits proper array/boolean JSON Schema types and preserves pdf_split.pages as string
+      const schemaAgent = new Agent({ ...baseCfg, nativeTools: true }, { onToken() {}, onToolCall() {}, onToolResult() {}, onStatus() {}, onWarn() {} });
+      for (const t of [...xlsxTools, ...docxTools, ...pdfTools, ...pptxTools]) schemaAgent.tools.set(t.spec.name, t);
+      const schemas = schemaAgent.toolSchemas();
+      const propOf = (toolName, paramName) => {
+        const entry = schemas.find((s) => s.function && s.function.name === toolName);
+        return entry && entry.function.parameters && entry.function.parameters.properties
+          ? entry.function.parameters.properties[paramName]
+          : null;
+      };
+      assert(propOf("xlsx_create", "rows")?.type === "array" && propOf("xlsx_create", "rows")?.items?.type === "array",
+        "toolSchemas: xlsx_create.rows emitted as array of arrays");
+      assert(propOf("xlsx_create", "headers")?.type === "boolean",
+        "toolSchemas: xlsx_create.headers emitted as boolean");
+      assert(propOf("docx_create", "paragraphs")?.type === "array" && propOf("docx_create", "paragraphs")?.items?.type === "string",
+        "toolSchemas: docx_create.paragraphs emitted as array of strings");
+      assert(propOf("pdf_create", "pages")?.type === "array" && propOf("pdf_create", "pages")?.items?.type === "string",
+        "toolSchemas: pdf_create.pages emitted as array of strings");
+      assert(propOf("pdf_merge", "inputs")?.type === "array" && propOf("pdf_merge", "inputs")?.items?.type === "string",
+        "toolSchemas: pdf_merge.inputs emitted as array of strings");
+      assert(propOf("pdf_split", "pages")?.type === "string",
+        "toolSchemas: pdf_split.pages stays string ('1-3,5')");
+      assert(propOf("pptx_create", "slides")?.type === "array" && propOf("pptx_create", "slides")?.items?.type === "object",
+        "toolSchemas: pptx_create.slides emitted as array of objects");
+
+      // (19f) Rule 14 protects __init__.py & package markers from empty-stub cleanup
+      assert(SHARED_HARD_RULES_TAIL.includes("__init__.py") && SHARED_HARD_RULES_TAIL.includes("package marker"),
+        "rule14-init-guard: Rule 14 explicitly protects __init__.py / package markers from cleanup");
     } finally {
       setWorkspace(prevCwd);
       fs.rmSync(tmp, { recursive: true, force: true });

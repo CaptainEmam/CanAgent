@@ -17,7 +17,17 @@ const str = (v: unknown): string => String(v ?? "").trim();
 // a one-element array; arrays are item-normalized.
 const list = (v: unknown): string[] => {
   if (v === undefined || v === null || String(v).trim() === "") return [];
-  const arr = Array.isArray(v) ? v : [v];
+  let raw: unknown = v;
+  if (typeof raw === "string") {
+    const trimmed = raw.trim();
+    if (trimmed.startsWith("[")) {
+      try {
+        const parsed = JSON.parse(trimmed);
+        if (Array.isArray(parsed)) raw = parsed;
+      } catch { /* treat as single-element plain string */ }
+    }
+  }
+  const arr = Array.isArray(raw) ? raw : [raw];
   return arr.map((x) => String(x ?? "").trim()).filter(Boolean);
 };
 

@@ -1575,12 +1575,24 @@ export class Agent {
   }
 
   private toolSchemas(): object[] {
-    const argType = (k: string, desc: string) =>
-      /^(?:depth|offset|limit|timeout|from|to)$/i.test(k) || /\binteger\b/i.test(desc)
-        ? "integer"
-        : /^(?:replaceAll|append|allow_full|full|includeHidden)$/i.test(k) || /\bboolean\b/i.test(desc)
-          ? "boolean"
-          : "string";
+    const argSchema = (k: string, desc: string): Record<string, unknown> => {
+      if (/\barray of arrays\b/i.test(desc)) {
+        return { type: "array", items: { type: "array", items: {} }, description: desc };
+      }
+      if (/\barray of\s*\{/i.test(desc)) {
+        return { type: "array", items: { type: "object" }, description: desc };
+      }
+      if (/\barray of\b/i.test(desc)) {
+        return { type: "array", items: { type: "string" }, description: desc };
+      }
+      if (/^(?:depth|offset|limit|timeout|from|to)$/i.test(k) || /\binteger\b/i.test(desc)) {
+        return { type: "integer", description: desc };
+      }
+      if (/^(?:replaceAll|append|allow_full|full|includeHidden)$/i.test(k) || /\bboolean\b/i.test(desc) || /^true\s*=/i.test(desc)) {
+        return { type: "boolean", description: desc };
+      }
+      return { type: "string", description: desc };
+    };
     const hideWorkflows = this.cfg.plugins?.workflowsEnabled !== true;
     return [...this.tools.values()]
       .filter((t) => !t.spec.internal && (!hideWorkflows || !WORKFLOW_LIFECYCLE_TOOLS.has(t.spec.name)))
@@ -1596,7 +1608,7 @@ export class Agent {
           : {
           type: "object",
           properties: Object.fromEntries(
-            Object.entries(t.spec.parameters).map(([k, desc]) => [k, { type: argType(k, desc), description: desc }]),
+            Object.entries(t.spec.parameters).map(([k, desc]) => [k, argSchema(k, desc)]),
           ),
           // only non-optional spec params are required (marking optional params
           // like bash `timeout` or edit `replaceAll` as required forces strict

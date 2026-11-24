@@ -12,8 +12,23 @@ export interface DocxToolOpts {
 }
 
 const str = (v: unknown): string => String(v ?? "").trim();
-const list = (v: unknown): string[] =>
-  Array.isArray(v) ? v.map((x) => String(x ?? "")).filter((x) => x.trim()) : [];
+const list = (v: unknown): string[] => {
+  let raw: unknown = v;
+  if (typeof raw === "string") {
+    const trimmed = raw.trim();
+    if (!trimmed) return [];
+    if (trimmed.startsWith("[")) {
+      try {
+        const parsed = JSON.parse(trimmed);
+        if (Array.isArray(parsed)) raw = parsed;
+      } catch { /* fall through to plain-text split below */ }
+    }
+    if (typeof raw === "string") {
+      return trimmed.split(/\r?\n\s*\r?\n/).map((p) => p.trim()).filter(Boolean);
+    }
+  }
+  return Array.isArray(raw) ? raw.map((x) => String(x ?? "")).filter((x) => x.trim()) : [];
+};
 
 export function makeDocxTools(opts: DocxToolOpts): Tool[] {
   const tools: Tool[] = [];
