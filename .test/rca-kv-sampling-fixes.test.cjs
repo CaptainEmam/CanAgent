@@ -1160,6 +1160,128 @@ const baseCfg = {
       const diagPyFail = await diagTool.run({}, { cwd: pyDir });
       assert(diagPyFail.output.includes("DIAGNOSTICS FOUND") && diagPyFail.output.includes("bad.py") && !fs.existsSync(path.join(pyDir, "__pycache__")),
         `diag-py-workspace: reports Python syntax error without emitting __pycache__ (got: ${diagPyFail.output})`);
+
+      // (22) Smart Multi-File Edit Batching + Project-Wide Symbol Navigation (find_symbol / find_references)
+      const { RoundScanner } = require("../dist/agent/round-executor.js");
+      const scanEdit = new RoundScanner({
+        gemmaFamily: false,
+        harmonyFamily: true,
+        supervisorGuards: true,
+        stream: { onDelta() {} },
+        execToolCall: async () => {},
+        onLiveCall: () => {},
+      });
+      // 4 surgical edits on 4 DISTINCT files are ALL admitted in 1 round
+      const e1v = scanEdit.admitFinal({ name: "edit", args: { path: "f1.py", oldString: "a", newString: "b" } });
+      const e2v = scanEdit.admitFinal({ name: "edit", args: { path: "f2.py", oldString: "a", newString: "b" } });
+      const e3v = scanEdit.admitFinal({ name: "edit", args: { path: "f3.py", oldString: "a", newString: "b" } });
+      const e4v = scanEdit.admitFinal({ name: "edit", args: { path: "f4.py", oldString: "a", newString: "b" } });
+      const e5v = scanEdit.admitFinal({ name: "edit", args: { path: "f5.py", oldString: "a", newString: "b" } });
+      assert(e1v === "execute" && e2v === "execute" && e3v === "execute" && e4v === "execute" && e5v === "held",
+        `smart-batch: 4 distinct-file edits execute in 1 round, 5th held (got ${[e1v, e2v, e3v, e4v, e5v].join(",")})`);
+
+      // Same-file edits stay capped at 2 per round
+      const scanSame = new RoundScanner({
+        gemmaFamily: false, harmonyFamily: true, supervisorGuards: true,
+        stream: { onDelta() {} }, execToolCall: async () => {}, onLiveCall: () => {},
+      });
+      const s1 = scanSame.admitFinal({ name: "edit", args: { path: "same.py", oldString: "a", newString: "b" } });
+      const s2 = scanSame.admitFinal({ name: "edit", args: { path: "same.py", oldString: "c", newString: "d" } });
+      const s3 = scanSame.admitFinal({ name: "edit", args: { path: "same.py", oldString: "e", newString: "f" } });
+      assert(s1 === "execute" && s2 === "execute" && s3 === "held",
+        `smart-batch: same-file edits stay capped at 2/round (got ${[s1, s2, s3].join(",")})`);
+
+      // Full-file writes stay strictly capped at 2 per round (preserving gemma/loop contract)
+      const scanWr = new RoundScanner({
+        gemmaFamily: false, harmonyFamily: true, supervisorGuards: true,
+        stream: { onDelta() {} }, execToolCall: async () => {}, onLiveCall: () => {},
+      });
+      const w1 = scanWr.admitFinal({ name: "write", args: { path: "w1.py", content: "1" } });
+      const w2 = scanWr.admitFinal({ name: "write", args: { path: "w2.py", content: "2" } });
+      const w3 = scanWr.admitFinal({ name: "write", args: { path: "w3.py", content: "3" } });
+      assert(w1 === "execute" && w2 === "execute" && w3 === "held",
+        `smart-batch: full-file writes stay strictly capped at 2/round (got ${[w1, w2, w3].join(",")})`);
+
+      // (22b) find_symbol & find_references across multi-file Python/TS repo
+      const symDir = path.join(tmp, "symrepo");
+      fs.mkdirSync(path.join(symDir, "billing"), { recursive: true });
+      fs.mkdirSync(path.join(symDir, "tests"), { recursive: true });
+      fs.writeFileSync(path.join(symDir, "billing", "invoice.py"),
+        "class Invoice:\n    def get_total(self, tax=0.1):\n        return 100 * (1 + tax)\n", "utf8");
+      fs.writeFileSync(path.join(symDir, "billing", "summary.py"),
+        "from billing.invoice import Invoice\n# comment mentioning get_total should be ignored\ndef run():\n    inv = Invoice()\n    return inv.get_total()\n", "utf8");
+      fs.writeFileSync(path.join(symDir, "tests", "test_inv.py"),
+        "from billing.invoice import Invoice\ndef test_calc():\n    assert Invoice().get_total() > 0\n", "utf8");
+
+      const findSymTool = TOOLS.find((t) => t.spec.name === "find_symbol");
+      const findRefTool = TOOLS.find((t) => t.spec.name === "find_references");
+      assert(Boolean(findSymTool) && Boolean(findRefTool) && PARALLEL_READONLY_TOOLS.has("find_symbol") && PARALLEL_READONLY_TOOLS.has("find_references"),
+        "sym-nav: find_symbol and find_references are registered, read-only, and parallel-safe");
+
+      const symOut = await findSymTool.run({ name: "get_total" }, { cwd: symDir });
+      assert(symOut.output.includes("billing/invoice.py:2") && symOut.output.includes("Invoice.get_total"),
+        `sym-nav: find_symbol locates Invoice.get_total definition with file & line (got: ${symOut.output})`);
+
+      const refOut = await findRefTool.run({ name: "Invoice.get_total" }, { cwd: symDir });
+      assert(
+        refOut.output.includes("DEFINITIONS (1):") &&
+          refOut.output.includes("billing/invoice.py:2") &&
+          refOut.output.includes("REFERENCES (2):") &&
+          refOut.output.includes("billing/summary.py:5") &&
+          refOut.output.includes("tests/test_inv.py:3") &&
+          !refOut.output.includes("comment mentioning"),
+        `sym-nav: find_references groups definitions + call sites and ignores comment noise (got: ${refOut.output})`,
+      );
+
+      const stSym = { lastRoundHadError: true, hadPriorFailure: true, pendingVerification: true };
+      rro(stSym, {
+        roundCalls: [{ name: "find_symbol", args: { name: "get_total" } }, { name: "find_references", args: { name: "get_total" } }],
+        roundOutputs: ["ok", "ok"],
+        currentRoundFailed: false,
+      });
+      assert(stSym.lastRoundHadError === true && stSym.hadPriorFailure === true,
+        "sym-nav-ledger: find_symbol/find_references never prematurely clear active failure state");
+
+      // (23) Isolated Git Worktree Sandbox Manager lifecycle (create -> edit isolated -> list -> diff -> merge -> remove)
+      const wtTool = TOOLS.find((t) => t.spec.name === "worktree");
+      assert(Boolean(wtTool) && wtTool.spec.needsPermission === "write",
+        "worktree: tool registered and gated with needsPermission=write");
+
+      const wtRepo = path.join(tmp, "wtrepo");
+      fs.mkdirSync(wtRepo, { recursive: true });
+      const { execFileSync } = require("node:child_process");
+      execFileSync("git", ["init", "-q"], { cwd: wtRepo, windowsHide: true });
+      execFileSync("git", ["config", "user.name", "Test"], { cwd: wtRepo, windowsHide: true });
+      execFileSync("git", ["config", "user.email", "test@local"], { cwd: wtRepo, windowsHide: true });
+      fs.writeFileSync(path.join(wtRepo, "app.py"), "VALUE = 1\n", "utf8");
+      execFileSync("git", ["add", "app.py"], { cwd: wtRepo, windowsHide: true });
+      execFileSync("git", ["commit", "-q", "-m", "init"], { cwd: wtRepo, windowsHide: true });
+
+      const wtCreate = await wtTool.run({ action: "create", name: "exp-feature" }, { cwd: wtRepo });
+      const wtDir = path.join(wtRepo, ".canagent", "worktrees", "exp-feature");
+      assert(wtCreate.output.includes("canagent/wt-exp-feature") && fs.existsSync(path.join(wtDir, "app.py")),
+        `worktree: create makes isolated branch & folder (got: ${wtCreate.output})`);
+
+      // Edit inside worktree — main repo file MUST stay untouched!
+      fs.writeFileSync(path.join(wtDir, "app.py"), "VALUE = 42\n", "utf8");
+      assert(fs.readFileSync(path.join(wtRepo, "app.py"), "utf8").trim() === "VALUE = 1",
+        "worktree: edits inside sandbox do NOT touch main working tree");
+
+      const wtList = await wtTool.run({ action: "list" }, { cwd: wtRepo });
+      assert(wtList.output.includes("exp-feature") && wtList.output.includes("dirty=1"),
+        `worktree: list reports active worktree with dirty count (got: ${wtList.output})`);
+
+      const wtDiff = await wtTool.run({ action: "diff", name: "exp-feature" }, { cwd: wtRepo });
+      assert(wtDiff.output.includes("VALUE = 42") && wtDiff.output.includes("app.py"),
+        `worktree: diff shows sandbox changes cleanly (got: ${wtDiff.output})`);
+
+      const wtMerge = await wtTool.run({ action: "merge", name: "exp-feature" }, { cwd: wtRepo });
+      assert(wtMerge.output.includes("Merged worktree") && fs.readFileSync(path.join(wtRepo, "app.py"), "utf8").trim() === "VALUE = 42",
+        `worktree: merge brings sandbox changes cleanly into main branch (got: ${wtMerge.output})`);
+
+      const wtRem = await wtTool.run({ action: "remove", name: "exp-feature" }, { cwd: wtRepo });
+      assert(wtRem.output.includes("Removed worktree") && !fs.existsSync(wtDir),
+        `worktree: remove deletes sandbox directory and temporary branch (got: ${wtRem.output})`);
     } finally {
       setWorkspace(prevCwd);
       fs.rmSync(tmp, { recursive: true, force: true });

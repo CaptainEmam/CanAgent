@@ -101,6 +101,8 @@ export const PARALLEL_READONLY_TOOLS = new Set([
   "glob",
   "ast_read",
   "diagnostics",
+  "find_symbol",
+  "find_references",
   "git_status",
   "git_diff",
   "git_log",
@@ -4193,7 +4195,7 @@ export class Agent {
         this.successSig.set(turnSig, (this.successSig.get(turnSig) ?? 0) + 1);
         if (call.name === "write" || call.name === "edit" || call.name === "bash" || call.name === "pyrun") {
           for (const k of [...this.successSig.keys()]) {
-            if (/^(?:read|list|walk|grep|glob|diagnostics)\u0000/.test(k)) {
+            if (/^(?:read|list|walk|grep|glob|diagnostics|find_symbol|find_references)\u0000/.test(k)) {
               this.successSig.delete(k);
             }
           }

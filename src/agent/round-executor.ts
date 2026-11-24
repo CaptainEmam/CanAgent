@@ -71,10 +71,45 @@ export class RoundScanner {
   scanPos = 0;
 
   private mutatingExecuted = 0;
+  private writesExecuted = 0;
+  private readonly perFileEdits = new Map<string, number>();
   private execQueue: Promise<void> = Promise.resolve();
   private readonly dupSeen = new Map<string, number>();
   private headStripDone: boolean;
   private readonly deps: RoundScannerDeps;
+
+  /** Smart mutating batching law:
+   *  - Full-file `write` stays capped at 2/round (prevents giant truncated dumps).
+   *  - Surgical `edit` allows up to 4 distinct files/round (at most 2 edits to
+   *    the SAME file, and at most 4 total mutating calls/round) so multi-file
+   *    refactors don't waste extra LLM round-trips. */
+  private canAdmitMutation(call: ParsedToolCall): boolean {
+    if (!this.deps.supervisorGuards) return true;
+    const isWrite = call.name === "write";
+    const isEdit = call.name === "edit";
+    if (!isWrite && !isEdit) return true;
+    if (isWrite) {
+      if (this.writesExecuted >= 2 || this.mutatingExecuted >= 2) return false;
+      return true;
+    }
+    const target = typeof call.args.path === "string" ? call.args.path.trim().replace(/\\/g, "/").toLowerCase() : "";
+    const sameFileCount = target ? (this.perFileEdits.get(target) ?? 0) : 0;
+    if (sameFileCount >= 2) return false;
+    if (this.mutatingExecuted >= 4) return false;
+    return true;
+  }
+
+  private recordMutation(call: ParsedToolCall): void {
+    const isWrite = call.name === "write";
+    const isEdit = call.name === "edit";
+    if (!isWrite && !isEdit) return;
+    this.mutatingExecuted++;
+    if (isWrite) this.writesExecuted++;
+    if (isEdit && typeof call.args.path === "string") {
+      const target = call.args.path.trim().replace(/\\/g, "/").toLowerCase();
+      if (target) this.perFileEdits.set(target, (this.perFileEdits.get(target) ?? 0) + 1);
+    }
+  }
 
   constructor(deps: RoundScannerDeps) {
     this.deps = deps;
@@ -108,11 +143,11 @@ export class RoundScanner {
     // BATCHING LAW (final-pass path: native tool_calls + recovered calls —
     // the scanner counter is shared). Read-only tools are never capped.
     const mutating = call.name === "write" || call.name === "edit";
-    if (this.deps.supervisorGuards && mutating && this.mutatingExecuted >= 2) {
+    if (mutating && !this.canAdmitMutation(call)) {
       this.mutatingHeld++;
       return "held";
     }
-    if (mutating) this.mutatingExecuted++;
+    if (mutating) this.recordMutation(call);
     this.roundCalls.push(call);
     return "execute";
   }
@@ -155,10 +190,10 @@ export class RoundScanner {
           this.dupSkipped = true; // not executed, not pushed — feedback comes once at the end
           continue;
         }
-        // BATCHING LAW (live scanner path): cap mutating calls at 2/round —
-        // held calls get an explicit NOT-executed result in their position.
+        // BATCHING LAW (live scanner path): writes capped at 2/round; surgical
+        // edits allow up to 4 distinct files (max 2 on same file).
         const mutScan = call.name === "write" || call.name === "edit";
-        if (this.deps.supervisorGuards && mutScan && this.mutatingExecuted >= 2) {
+        if (mutScan && !this.canAdmitMutation(call)) {
           this.mutatingHeld++;
           // the held note MUST land in this position — a queue failure here
           // would leave the call silently unaccounted for
@@ -169,7 +204,7 @@ export class RoundScanner {
             });
           continue;
         }
-        if (mutScan) this.mutatingExecuted++;
+        if (mutScan) this.recordMutation(call);
         this.roundCalls.push(call);
         this.deps.onLiveCall();
         this.execQueue = this.execQueue

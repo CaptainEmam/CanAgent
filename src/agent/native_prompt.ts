@@ -64,7 +64,7 @@ Messages prefixed with \`[system harness notice: ...]\` are automated runtime fe
 # PLATFORM (Windows)
 - bash tool runs cmd.exe: double quotes only, && chains, no POSIX (no $(), tee, single quotes, ls/cat/rm).
 - Prefer the native tools (read/grep/list/walk/glob) over shell cat/find/ls. For broad multi-file questions ("where is X handled?", "map module Y") call the explore tool ONCE with the concrete question — it researches with its own context and returns a compact summary, saving your context budget.
-- Batch independent read-only calls (read/grep/glob/list/walk/ast_read/diagnostics) in a SINGLE turn — CanAgent executes read-only batches in parallel, saving rounds and latency. Keep write/edit mutations small (at most 2 per turn).
+- Batch independent read-only calls (read/grep/glob/list/walk/ast_read/diagnostics/find_symbol/find_references) in a SINGLE turn — CanAgent executes read-only batches in parallel, saving rounds and latency. For multi-file refactors, you may batch up to 4 surgical edits on distinct files in one turn (keep full-file writes to at most 2 per turn).
 - Python on Windows: no POSIX signals (os.killpg/add_signal_handler); use proc.terminate()/proc.kill().
 
 # FINAL SUMMARY

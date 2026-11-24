@@ -41,6 +41,8 @@ function isDiagnosticProbeOnly(roundCalls: ParsedToolCall[]): boolean {
         c.name === "read" ||
         c.name === "ast_read" ||
         c.name === "diagnostics" ||
+        c.name === "find_symbol" ||
+        c.name === "find_references" ||
         c.name === "grep" ||
         c.name === "glob" ||
         c.name === "list",
@@ -78,6 +80,8 @@ export function reconcileRoundOutcome(
         c.name === "read" ||
         c.name === "ast_read" ||
         c.name === "diagnostics" ||
+        c.name === "find_symbol" ||
+        c.name === "find_references" ||
         c.name === "snap_diff" ||
         c.name === "plan" ||
         c.name === "list" ||

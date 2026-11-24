@@ -2495,7 +2495,77 @@ export const exploreTool: Tool = {
 };
 
 import { formatPostEditTsDiagnostic, runFileDiagnostics, runWorkspaceDiagnostics } from "./diagnostics";
+import { findSymbolsInWorkspace, findReferencesInWorkspace } from "./symbol-nav";
+import { createWorktree, listWorktrees, diffWorktree, mergeWorktree, removeWorktree } from "../worktree";
 import { workflowTools } from "./workflow-tools";
+
+export const findSymbolTool: Tool = {
+  spec: {
+    name: "find_symbol",
+    description:
+      "Locate function, class, or method DEFINITIONS across the entire codebase using AST indexing (returns exact file:startLine-endLine and signature). " +
+      "Faster and cleaner than grep when locating where a symbol is defined. Read-only and parallelizable.",
+    parameters: {
+      name: "Symbol name, Class.method, or substring to locate",
+      kind: "Optional filter: function | class | method",
+      path: "Optional subfolder or file inside the workspace to narrow the search",
+    },
+  },
+  async run(args, ctx) {
+    const name = str(args, "name").trim();
+    if (!name) throw new ToolError("find_symbol requires a non-empty 'name'");
+    const rawPath = typeof args.path === "string" ? args.path.trim() : "";
+    const searchRoot = rawPath ? resolveInCwd(ctx, rawPath) : ctx.cwd;
+    if (!fs.existsSync(searchRoot)) throw new ToolError(`Path not found: ${rawPath}`);
+    const kind = typeof args.kind === "string" ? args.kind.trim() : undefined;
+    const { matches, filesScanned } = await findSymbolsInWorkspace(searchRoot, ctx.cwd, name, kind);
+    if (matches.length === 0) {
+      return { output: `No symbol definitions matching "${name}" found (${filesScanned} file(s) scanned).` };
+    }
+    const lines = matches.map(
+      (m) => `  ${m.file}:${m.symbol.startLine}-${m.symbol.endLine}  [${m.symbol.kind}]  ${m.symbol.name} — ${m.symbol.signature}`,
+    );
+    return {
+      output: `Found ${matches.length} definition(s) for "${name}" (${filesScanned} file(s) scanned):\n${lines.join("\n")}`,
+    };
+  },
+};
+
+export const findReferencesTool: Tool = {
+  spec: {
+    name: "find_references",
+    description:
+      "Find ALL definitions, imports, and call/usage sites of a symbol across the entire codebase (word-boundary matched, comment noise filtered). " +
+      "Essential before refactoring or renaming a function/method/class so no caller or test is missed. Read-only and parallelizable.",
+    parameters: {
+      name: "Exact symbol or Class.method name to find references for",
+      path: "Optional subfolder or file inside the workspace to narrow the search",
+    },
+  },
+  async run(args, ctx) {
+    const name = str(args, "name").trim();
+    if (!name) throw new ToolError("find_references requires a non-empty 'name'");
+    const rawPath = typeof args.path === "string" ? args.path.trim() : "";
+    const searchRoot = rawPath ? resolveInCwd(ctx, rawPath) : ctx.cwd;
+    if (!fs.existsSync(searchRoot)) throw new ToolError(`Path not found: ${rawPath}`);
+    const r = await findReferencesInWorkspace(searchRoot, ctx.cwd, name);
+    if (r.definitions.length === 0 && r.imports.length === 0 && r.usages.length === 0) {
+      return { output: `No references to "${name}" found (${r.filesScanned} file(s) scanned).` };
+    }
+    const parts: string[] = [];
+    if (r.definitions.length > 0) {
+      parts.push(`DEFINITIONS (${r.definitions.length}):\n` + r.definitions.map((h) => `  ${h.file}:${h.line}  ${h.text}`).join("\n"));
+    }
+    if (r.imports.length > 0) {
+      parts.push(`IMPORTS (${r.imports.length}):\n` + r.imports.map((h) => `  ${h.file}:${h.line}  ${h.text}`).join("\n"));
+    }
+    if (r.usages.length > 0) {
+      const more = r.totalUsages > r.usages.length ? `\n  …+${r.totalUsages - r.usages.length} more usage(s)` : "";
+      parts.push(`REFERENCES (${r.totalUsages}):\n` + r.usages.map((h) => `  ${h.file}:${h.line}  ${h.text}`).join("\n") + more);
+    }
+    return { output: parts.join("\n\n") };
+  },
+};
 
 export const diagnosticsTool: Tool = {
   spec: {
@@ -2539,7 +2609,52 @@ export const diagnosticsTool: Tool = {
   },
 };
 
-export const TOOLS: Tool[] = [readTool, writeTool, editTool, listTool, globTool, grepTool, walkTool, bashTool, runTestsTool, diagnosticsTool, snapDiffTool, researchTool, astReadTool, planTool, exploreTool, ...workflowTools];
+export const worktreeTool: Tool = {
+  spec: {
+    name: "worktree",
+    description:
+      "Manage isolated git worktree sandboxes under .canagent/worktrees/<name> so large refactors or experiments run without touching the main working tree. " +
+      "Actions: create (requires name), list, diff (requires name), merge (requires name), remove (requires name).",
+    parameters: {
+      action: "One of: create | list | diff | merge | remove",
+      name: "Worktree name (required for create, diff, merge, remove)",
+    },
+    needsPermission: "write",
+  },
+  async run(args, ctx) {
+    const action = str(args, "action").trim().toLowerCase();
+    const name = typeof args.name === "string" ? args.name.trim() : "";
+    if (action === "list") {
+      const items = await listWorktrees(ctx.cwd);
+      if (items.length === 0) return { output: "No active CanAgent worktrees." };
+      return {
+        output:
+          `Active worktrees (${items.length}):\n` +
+          items
+            .map((w) => `  - ${w.name} (${w.branch}) · dirty=${w.dirtyFiles ?? 0} · ahead=${w.commitsAhead ?? 0} · ${w.path}`)
+            .join("\n"),
+      };
+    }
+    if (!name) throw new ToolError(`worktree action "${action}" requires a non-empty 'name'`);
+    if (action === "create") {
+      const wt = await createWorktree(ctx.cwd, name);
+      return { output: `Created isolated worktree "${wt.name}" on branch ${wt.branch} at ${wt.path} (base ${wt.baseCommit.slice(0, 8)}).` };
+    }
+    if (action === "diff") {
+      return { output: await diffWorktree(ctx.cwd, name) };
+    }
+    if (action === "merge") {
+      const r = await mergeWorktree(ctx.cwd, name);
+      return { output: `Merged worktree "${name}" → HEAD ${r.mergedCommit}.\n${r.summary}` };
+    }
+    if (action === "remove") {
+      return { output: await removeWorktree(ctx.cwd, name) };
+    }
+    throw new ToolError(`Unknown worktree action "${action}". Use one of: create | list | diff | merge | remove.`);
+  },
+};
+
+export const TOOLS: Tool[] = [readTool, writeTool, editTool, listTool, globTool, grepTool, walkTool, bashTool, runTestsTool, diagnosticsTool, findSymbolTool, findReferencesTool, worktreeTool, snapDiffTool, researchTool, astReadTool, planTool, exploreTool, ...workflowTools];
 export { pyrunTool, researchTool };
 
 export function toolSpecifications(extra: readonly import("../types").Tool[] = []): string {

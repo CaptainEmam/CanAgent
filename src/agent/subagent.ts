@@ -19,7 +19,7 @@ import type { ToolContext } from "../types";
 const MAX_ROUNDS = 8;
 const SUMMARY_CAP = 2400;      // main loop caps tool output at 4000 — stay well under
 const TOOL_RESULT_CAP = 4000;  // mirror agent.ts pushToolResult cap
-const READ_ONLY = ["read", "list", "glob", "grep", "walk"] as const;
+const READ_ONLY = ["read", "list", "glob", "grep", "walk", "ast_read", "find_symbol", "find_references", "diagnostics"] as const;
 
 export interface SubagentResult {
   summary: string;
