@@ -1104,6 +1104,62 @@ const baseCfg = {
       const { nativeSystemPrompt: nsp } = require("../dist/agent/native_prompt.js");
       assert(nsp(tmp, "2026-11-24").includes("Batch independent read-only calls"),
         "parallel-prompt: nativeSystemPrompt encourages batching independent read-only calls");
+
+      // (21) Lightweight Diagnostics Engine: TS post-edit tsc --noEmit + JS/Python stderr fix + read-only `diagnostics` tool
+      const diagTool = TOOLS.find((t) => t.spec.name === "diagnostics");
+      const editTool = TOOLS.find((t) => t.spec.name === "edit");
+      assert(Boolean(diagTool) && !diagTool.spec.needsPermission && PARALLEL_READONLY_TOOLS.has("diagnostics"),
+        "diag-reg: diagnostics tool is registered, read-only (no needsPermission), and in PARALLEL_READONLY_TOOLS");
+
+      // (21a) verification-ledger keeps diagnostics read-only (never clears active red test failure)
+      const { reconcileRoundOutcome: rro } = require("../dist/agent/verification-ledger.js");
+      const stDiag = { lastRoundHadError: true, hadPriorFailure: true, pendingVerification: true };
+      rro(stDiag, {
+        roundCalls: [{ name: "diagnostics", args: {} }],
+        roundOutputs: ["DIAGNOSTICS CLEAN — 0 static errors found"],
+        currentRoundFailed: false,
+      });
+      assert(stDiag.lastRoundHadError === true && stDiag.hadPriorFailure === true,
+        "diag-ledger: diagnostics is read-only and never prematurely clears prior failure state");
+
+      // (21b) JS postWriteLint surfaces REAL node --check stderr syntax error (verifying execFile 3rd-arg fix)
+      const brokenJs = path.join(tmp, "broken.js");
+      const wrJs = await writeTool.run({ path: brokenJs, content: "function bad( {\n  return 1;\n}\n" }, { cwd: tmp });
+      assert(wrJs.output.includes("node --check reports a SYNTAX error") && /SyntaxError/i.test(wrJs.output),
+        `diag-js: write surfaces real node --check SyntaxError from stderr (got: ${wrJs.output})`);
+
+      // (21c) TypeScript project: write & edit surface real TS type error same-round, and clean edit clears it
+      const tsDir = path.join(tmp, "tsproj");
+      fs.mkdirSync(tsDir, { recursive: true });
+      fs.writeFileSync(path.join(tsDir, "tsconfig.json"), JSON.stringify({
+        compilerOptions: { target: "ES2022", module: "CommonJS", strict: true, noEmit: true, skipLibCheck: true },
+        include: ["./**/*.ts"],
+      }), "utf8");
+      const tsFile = path.join(tsDir, "calc.ts");
+      const wrTs = await writeTool.run({ path: tsFile, content: "export function add(a: number, b: number): number {\n  return a + b;\n}\nexport const bad: number = add(1, '2');\n" }, { cwd: tsDir });
+      assert(wrTs.output.includes("tsc --noEmit reported") && wrTs.output.includes("TS2345"),
+        `diag-ts-write: TypeScript write immediately surfaces TS2345 type error (got: ${wrTs.output})`);
+
+      const diagTsFail = await diagTool.run({ path: "calc.ts" }, { cwd: tsDir });
+      assert(diagTsFail.output.includes("DIAGNOSTICS FAILED") && diagTsFail.output.includes("TS2345"),
+        `diag-ts-tool: diagnostics tool reports TS2345 on calc.ts (got: ${diagTsFail.output})`);
+
+      const edTs = await editTool.run({ path: tsFile, oldString: "add(1, '2')", newString: "add(1, 2)" }, { cwd: tsDir });
+      assert(!edTs.output.includes("tsc --noEmit reported"),
+        `diag-ts-edit: fixing type error clears post-edit TS diagnostic cleanly (got: ${edTs.output})`);
+
+      const diagTsClean = await diagTool.run({}, { cwd: tsDir });
+      assert(diagTsClean.output.includes("DIAGNOSTICS CLEAN") && diagTsClean.output.includes("TypeScript") && !fs.existsSync(path.join(tsDir, "calc.js")),
+        `diag-ts-workspace: workspace diagnostics passes CLEAN with zero emitted .js files (got: ${diagTsClean.output})`);
+
+      // (21d) Python diagnostics works in-memory without emitting __pycache__
+      const pyDir = path.join(tmp, "pyproj");
+      fs.mkdirSync(pyDir, { recursive: true });
+      fs.writeFileSync(path.join(pyDir, "ok.py"), "def f(x):\n    return x + 1\n", "utf8");
+      fs.writeFileSync(path.join(pyDir, "bad.py"), "def broken(:\n    pass\n", "utf8");
+      const diagPyFail = await diagTool.run({}, { cwd: pyDir });
+      assert(diagPyFail.output.includes("DIAGNOSTICS FOUND") && diagPyFail.output.includes("bad.py") && !fs.existsSync(path.join(pyDir, "__pycache__")),
+        `diag-py-workspace: reports Python syntax error without emitting __pycache__ (got: ${diagPyFail.output})`);
     } finally {
       setWorkspace(prevCwd);
       fs.rmSync(tmp, { recursive: true, force: true });

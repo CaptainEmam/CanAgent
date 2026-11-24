@@ -966,10 +966,10 @@ function findWsTransform(oldLines: string[], windowLines: string[]): ((line: str
 
 /** Shared edit core: exact find/replace with uniqueness rules + positioned
  *  diff (used by editTool and the write→edit lift). */
-function editImpl(abs: string, p: string, oldStr: string, newStr: string, replaceAll: boolean): Promise<ToolResult> {
-  return withFileLock(abs, () => editImplUnlocked(abs, p, oldStr, newStr, replaceAll));
+function editImpl(abs: string, p: string, oldStr: string, newStr: string, replaceAll: boolean, cwd?: string): Promise<ToolResult> {
+  return withFileLock(abs, () => editImplUnlocked(abs, p, oldStr, newStr, replaceAll, cwd));
 }
-async function editImplUnlocked(abs: string, p: string, oldStr: string, newStr: string, replaceAll: boolean): Promise<ToolResult> {
+async function editImplUnlocked(abs: string, p: string, oldStr: string, newStr: string, replaceAll: boolean, cwd?: string): Promise<ToolResult> {
   const shadow = dependencyShadowError(p);
   if (shadow) throw new ToolError(shadow);
   const hook = globalHookError(p);
@@ -1126,7 +1126,7 @@ async function editImplUnlocked(abs: string, p: string, oldStr: string, newStr: 
         let meta2;
         try { meta2 = diffForEdit(wsWindow, newLinesRaw.join("\n"), matchLineIdx, matchLineIdx); } catch { meta2 = undefined; }
         let lintNote2: string | null = null;
-        try { lintNote2 = await postWriteLint(abs, path.dirname(abs)); } catch { /* best-effort */ }
+        try { lintNote2 = await postWriteLint(abs, cwd ?? path.dirname(abs)); } catch { /* best-effort */ }
         if (!lintNote2 && !syntaxCheckerAvailable(abs))
           lintNote2 =
             "NOTE: syntax check unavailable (no ruff/python/node checker on PATH) — the whitespace was auto-corrected, verify the file parses with a real run before claiming done.";
@@ -1259,7 +1259,7 @@ async function editImplUnlocked(abs: string, p: string, oldStr: string, newStr: 
   // B2 — same silent quality gate as write (edits are how most breakage lands)
   let lintNote: string | null = null;
   try {
-    lintNote = await postWriteLint(abs, path.dirname(abs));
+    lintNote = await postWriteLint(abs, cwd ?? path.dirname(abs));
   } catch { /* best-effort — never block an edit on lint tooling */ }
   return {
     output: `Edited ${p}: ${replaceAll ? count : 1} replacement${count > 1 ? "s" : ""} (now ${nowLines} lines)` + (lintNote ? `\n${lintNote}` : ""),
@@ -1318,7 +1318,7 @@ const writeTool: Tool = {
         }
         return writeImpl(absLift, pLift, args.newString, ctx.cwd);
       }
-      return editImpl(absLift, pLift, args.oldString, typeof args.newString === "string" ? args.newString : "", args.replaceAll === true);
+      return editImpl(absLift, pLift, args.oldString, typeof args.newString === "string" ? args.newString : "", args.replaceAll === true, ctx.cwd);
     }
     if (typeof args.content !== "string") {
       throw new ToolError(
@@ -1415,7 +1415,7 @@ const editTool: Tool = {
     if (ctx.semanticEdit === true && typeof args.anchor === "string" && args.anchor.trim()) {
       return semanticEditImpl(abs, p, args.anchor.trim(), oldStr, newStr, replaceAll, ctx);
     }
-    return editImpl(abs, p, oldStr, newStr, replaceAll);
+    return editImpl(abs, p, oldStr, newStr, replaceAll, ctx.cwd);
   },
 };
 
@@ -1845,7 +1845,7 @@ async function postWriteLint(abs: string, cwd: string): Promise<string | null> {
             abs,
           ],
           { timeout: 10000, windowsHide: true, maxBuffer: 64 * 1024 },
-          (err, stderr) => {
+          (err, _stdout, stderr) => {
             if (!err) { res(null); return; }
             const text = String(stderr || err.message);
             const at = /File "([^"]+)", line (\d+)/.exec(text);
@@ -1872,13 +1872,16 @@ async function postWriteLint(abs: string, cwd: string): Promise<string | null> {
   }
   if (ext === ".js" || ext === ".mjs" || ext === ".cjs") {
     const out = await new Promise<string | null>((res) => {
-      execFile(process.execPath, ["--check", abs], { timeout: 8000, windowsHide: true, maxBuffer: 64 * 1024 }, (err, stderr) => {
+      execFile(process.execPath, ["--check", abs], { timeout: 8000, windowsHide: true, maxBuffer: 64 * 1024 }, (err, _stdout, stderr) => {
         res(err ? String(stderr || err.message).trim().slice(0, 500) : null);
       });
     });
     if (out)
       return `NOTE: saved, but node --check reports a SYNTAX error:\n${out}\nFix with edit NOW — this file cannot load until it parses.`;
     return null;
+  }
+  if (ext === ".ts" || ext === ".tsx" || ext === ".mts" || ext === ".cts") {
+    return formatPostEditTsDiagnostic(abs, cwd);
   }
   return null;
 }
@@ -2491,9 +2494,52 @@ export const exploreTool: Tool = {
   },
 };
 
+import { formatPostEditTsDiagnostic, runFileDiagnostics, runWorkspaceDiagnostics } from "./diagnostics";
 import { workflowTools } from "./workflow-tools";
 
-export const TOOLS: Tool[] = [readTool, writeTool, editTool, listTool, globTool, grepTool, walkTool, bashTool, runTestsTool, snapDiffTool, researchTool, astReadTool, planTool, exploreTool, ...workflowTools];
+export const diagnosticsTool: Tool = {
+  spec: {
+    name: "diagnostics",
+    description:
+      "Run fast, read-only static syntax/type diagnostics on a single file or the workspace " +
+      "(TypeScript: tsc --noEmit, Python: ruff/compile(), JavaScript: node --check, JSON: JSON.parse). " +
+      "Emits zero build artifacts and is safe to batch with read/grep.",
+    parameters: {
+      path: "Optional file or directory path inside the workspace (omit to check the workspace project)",
+    },
+  },
+  async run(args, ctx) {
+    const rawPath = typeof args.path === "string" ? args.path.trim() : "";
+    const env = {
+      detectPython: (d: string) => detectPython(d),
+      hasRuff: async () => {
+        await warmLintTools();
+        return lintToolCache.get("ruff") === true;
+      },
+    };
+    if (rawPath) {
+      const abs = resolveInCwd(ctx, rawPath);
+      if (!fs.existsSync(abs)) {
+        throw new ToolError(`File or directory not found: ${rawPath}`);
+      }
+      if (fs.statSync(abs).isDirectory()) {
+        return { output: await runWorkspaceDiagnostics(abs, ctx.cwd, env) };
+      }
+      const res = await runFileDiagnostics(abs, ctx.cwd, env);
+      if (!res) {
+        return { output: `DIAGNOSTICS: no static checker configured for ${path.extname(abs) || "(no extension)"} (${rawPath}).` };
+      }
+      if (res.ok) {
+        const note = res.issues.length ? ` ${res.issues.join(" ")}` : " 0 errors";
+        return { output: `DIAGNOSTICS CLEAN (${res.checker}): ${rawPath} —${note}` };
+      }
+      return { output: `DIAGNOSTICS FAILED (${res.checker}) on ${rawPath} (${res.issues.length} issue(s)):\n${res.issues.join("\n")}` };
+    }
+    return { output: await runWorkspaceDiagnostics(ctx.cwd, ctx.cwd, env) };
+  },
+};
+
+export const TOOLS: Tool[] = [readTool, writeTool, editTool, listTool, globTool, grepTool, walkTool, bashTool, runTestsTool, diagnosticsTool, snapDiffTool, researchTool, astReadTool, planTool, exploreTool, ...workflowTools];
 export { pyrunTool, researchTool };
 
 export function toolSpecifications(extra: readonly import("../types").Tool[] = []): string {

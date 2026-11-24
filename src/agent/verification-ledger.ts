@@ -40,6 +40,7 @@ function isDiagnosticProbeOnly(roundCalls: ParsedToolCall[]): boolean {
         isInlinePrintProbe(c) ||
         c.name === "read" ||
         c.name === "ast_read" ||
+        c.name === "diagnostics" ||
         c.name === "grep" ||
         c.name === "glob" ||
         c.name === "list",
@@ -76,6 +77,7 @@ export function reconcileRoundOutcome(
       (c) =>
         c.name === "read" ||
         c.name === "ast_read" ||
+        c.name === "diagnostics" ||
         c.name === "snap_diff" ||
         c.name === "plan" ||
         c.name === "list" ||
