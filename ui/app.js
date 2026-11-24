@@ -6,11 +6,13 @@ const PTABS_KEY = "ca-panel-tabs";
 /* UX polish 12/11 — open-tab chips use the ONE outline icon family (the same
  * SVGs as the panel rail) instead of emoji baked into the I18N labels. */
 const PTAB_ICONS = {
-  tree: `<svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" style="display:block;flex:none"><path d="M1.8 4.1c0-.7.6-1.3 1.3-1.3h2.9l1.4 1.5h5.5c.7 0 1.3.6 1.3 1.3v6.2c0 .7-.6 1.3-1.3 1.3H3.1c-.7 0-1.3-.6-1.3-1.3V4.1z"/></svg>`,
-  activity: `<svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" style="display:block;flex:none"><path d="M1.8 8h3l1.7-4.4 2.5 8.8 1.8-4.4h3.4"/></svg>`,
-  browser: `<svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" style="display:block;flex:none"><circle cx="8" cy="8" r="6.2"/><path d="M1.8 8h12.4M8 1.8c1.9 1.7 2.8 3.7 2.8 6.2s-.9 4.5-2.8 6.2c-1.9-1.7-2.8-3.7-2.8-6.2s.9-4.5 2.8-6.2z"/></svg>`,
-  terminal: `<svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" style="display:block;flex:none"><rect x="2.2" y="3" width="11.6" height="10" rx="1.5"/><path d="M4.6 6l2.4 2-2.4 2M8.6 10.4h3"/></svg>`,
+  tree: `<svg viewBox="0 0 16 16" width="12.5" height="12.5" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" style="display:block;flex:none"><path d="M2 4.2A1.4 1.4 0 0 1 3.4 2.8h2.8l1.4 1.6h5A1.4 1.4 0 0 1 14 5.8v5.8A1.4 1.4 0 0 1 12.6 13H3.4A1.4 1.4 0 0 1 2 11.6V4.2z"/></svg>`,
+  activity: `<svg viewBox="0 0 16 16" width="12.5" height="12.5" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" style="display:block;flex:none"><path d="M2 8.2h2.7l1.7-4.5 2.8 8.6 1.7-4.1H14"/></svg>`,
+  browser: `<svg viewBox="0 0 16 16" width="12.5" height="12.5" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" style="display:block;flex:none"><circle cx="8" cy="8" r="5.8"/><path d="M2.2 8h11.6"/><path d="M8 2.2a8.2 8.2 0 0 1 2.4 5.8A8.2 8.2 0 0 1 8 13.8 8.2 8.2 0 0 1 5.6 8 8.2 8.2 0 0 1 8 2.2z"/></svg>`,
+  terminal: `<svg viewBox="0 0 16 16" width="12.5" height="12.5" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" style="display:block;flex:none"><rect x="2" y="2.8" width="12" height="10.4" rx="2"/><path d="M4.8 6.2 6.8 8l-2 1.8"/><path d="M8.5 9.8h2.7"/></svg>`,
 };
+const TREE_COLLAPSE_SVG = `<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M5 3.8 8 6.5l3-2.7"/><path d="M5 12.2 8 9.5l3 2.7"/></svg>`;
+const TREE_EXPAND_SVG = `<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M5 6.2 8 3.5l3 2.7"/><path d="M5 9.8 8 12.5l3-2.7"/></svg>`;
 /* colored file-tree vector icons — zero emojis, crisp 14px SVGs */
 const TREE_CHEVRON_SVG = `<svg viewBox="0 0 16 16" width="11" height="11" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3.5L10.5 8 6 12.5"/></svg>`;
 function treeFolderColor(name) {
@@ -255,7 +257,7 @@ const I18N = {
     browserCdpLabel: "عنوان CDP (لوضع cdp)", browserCdpPh: "http://localhost:9222",
     browserHeadless: "تشغيل بلا نافذة (Headless)",
     ctxPreview: "عرض الكود / معاينة", ctxOpen: "فتح بالنظام", ctxEdit: "تعديل خارجي", ctxCopy: "نسخ", ctxPaste: "لصق", ctxDelete: "حذف", ctxSelectAll: "تحديد الكل",
-    treeAutoSync: "تحديث تلقائي كل 3 ثوانٍ", treeCollapseAll: "طي كل المجلدات",
+    treeAutoSync: "تحديث تلقائي كل 3 ثوانٍ", treeCollapseAll: "طي كل المجلدات", treeExpandAll: "فتح كل المجلدات",
     fvBack: "العودة للملفات", fvWrap: "التفاف الأسطر", fvCopy: "نسخ الكود", fvCopied: "تم النسخ",
     fvRefresh: "تحديث الملف", fvEdit: "فتح في المحرر الخارجي",
     fvBinary: "ملف ثنائي لا يمكن عرضه كنص", fvEmpty: "ملف فارغ", fvTruncated: "عرض أول 512 KB فقط",
@@ -433,7 +435,7 @@ const I18N = {
     browserCdpLabel: "CDP endpoint (cdp mode)", browserCdpPh: "http://localhost:9222",
     browserHeadless: "Run headless (no window)",
     ctxPreview: "Preview code / file", ctxOpen: "Open externally", ctxEdit: "Edit in Notepad", ctxCopy: "Copy", ctxPaste: "Paste", ctxDelete: "Delete", ctxSelectAll: "Select All",
-    treeAutoSync: "Auto-refresh every 3s", treeCollapseAll: "Collapse all folders",
+    treeAutoSync: "Auto-refresh every 3s", treeCollapseAll: "Collapse all folders", treeExpandAll: "Expand all folders",
     fvBack: "Back to files", fvWrap: "Toggle word wrap", fvCopy: "Copy code", fvCopied: "Copied",
     fvRefresh: "Reload file", fvEdit: "Open in external editor",
     fvBinary: "Binary file cannot be previewed as text", fvEmpty: "Empty file", fvTruncated: "Showing first 512 KB",
@@ -2241,7 +2243,7 @@ function syncPanelI18n() {
   const ts = $("tree-search");
   if (ts) ts.placeholder = I.treeSearch;
   if ($("tree-sync-dot")) $("tree-sync-dot").title = I.treeAutoSync;
-  if ($("btn-tree-collapse-all")) $("btn-tree-collapse-all").title = I.treeCollapseAll;
+  if ($("btn-tree-collapse-all")) syncTreeFoldButton();
   if ($("btn-fv-back")) $("btn-fv-back").title = I.fvBack;
   if ($("btn-fv-wrap")) $("btn-fv-wrap").title = I.fvWrap;
   if ($("btn-fv-copy")) $("btn-fv-copy").title = I.fvCopy;
@@ -2377,6 +2379,23 @@ function treeFilter(node, q) {
   if (!kids.length) return null;
   return Object.assign({}, node, { children: kids });
 }
+function collectTreeDirs(node, out = []) {
+  if (!node) return out;
+  if (node.dir && node.rel) out.push(node.rel);
+  if (Array.isArray(node.children)) {
+    for (const ch of node.children) collectTreeDirs(ch, out);
+  }
+  return out;
+}
+function syncTreeFoldButton() {
+  const btn = $("btn-tree-collapse-all");
+  if (!btn) return;
+  const I = I18N[S.lang] || I18N.ar;
+  const anyOpen = [...treeExpanded].some((p) => p !== "");
+  btn.innerHTML = anyOpen ? TREE_COLLAPSE_SVG : TREE_EXPAND_SVG;
+  btn.title = anyOpen ? I.treeCollapseAll : (I.treeExpandAll || "Expand all folders");
+  btn.setAttribute("aria-label", btn.title);
+}
 function renderTree(q) {
   const el = $("file-tree");
   if (!el || !treeData) return;
@@ -2385,9 +2404,11 @@ function renderTree(q) {
   el.innerHTML = "";
   if (!src) {
     el.innerHTML = '<div class="hint" style="padding:12px;text-align:center">' + esc((I18N[S.lang] || I18N.ar).treeNoResults) + "</div>";
+    syncTreeFoldButton();
     return;
   }
   el.appendChild(treeNodeEl(src, !!query));
+  syncTreeFoldButton();
 }
 function treeNodeEl(node, forceOpen = false) {
   const wrap = document.createElement("div");
@@ -3054,10 +3075,15 @@ function bindTreePane() {
   const colBtn = $("btn-tree-collapse-all");
   if (colBtn) {
     colBtn.onclick = () => {
+      const anyOpen = [...treeExpanded].some((p) => p !== "");
       treeExpanded.clear();
       treeExpanded.add("");
+      if (!anyOpen && treeData) {
+        for (const d of collectTreeDirs(treeData)) treeExpanded.add(d);
+      }
       renderTree(search.value);
     };
+    syncTreeFoldButton();
   }
   // Built-in Code & File Viewer buttons
   if ($("btn-fv-back")) $("btn-fv-back").onclick = () => closeFileViewer();
@@ -3157,7 +3183,14 @@ function bindBrowserToolbar() {
     return j;
   }).catch(() => { /* offline */ });
   fwd.onclick = () => void act({ action: "forward", args: {} });
-  $("btn-browser-reload").onclick = () => void act({ action: "reload", args: {} });
+  $("btn-browser-reload").onclick = () => {
+    const rb = $("btn-browser-reload");
+    if (rb) {
+      rb.classList.add("spinning");
+      setTimeout(() => rb.classList.remove("spinning"), 420);
+    }
+    void act({ action: "reload", args: {} });
+  };
   $("btn-browser-pointer").onclick = () => {
     const wrap = document.querySelector("#pane-browser .browser-frame-wrap");
     const on = wrap.classList.toggle("crosshair");

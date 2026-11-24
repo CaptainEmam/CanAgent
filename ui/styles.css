@@ -1291,16 +1291,26 @@ html[data-lang="en"] .ct-deck { direction: ltr; }
 
 .panel-frame { display: flex; flex-direction: row; flex: 1; min-width: 0; min-height: 0; }
 .panel-rail {
-  display: flex; flex-direction: column; align-items: center; gap: 4px;
-  padding: 8px 4px; border-inline-end: 1px solid var(--border); flex: none;
+  display: flex; flex-direction: column; align-items: center; gap: 5px;
+  padding: 9px 5px; border-inline-end: 1px solid var(--border); flex: none;
 }
 .rail-btn {
-  width: 30px; height: 30px; display: grid; place-items: center;
-  background: none; border: 1px solid transparent; border-radius: var(--r-sm);
-  color: var(--text-faint); cursor: pointer; transition: all var(--t-fast) var(--ease);
+  width: 31px; height: 31px; display: grid; place-items: center;
+  background: none; border: 1px solid transparent; border-radius: 8px;
+  color: var(--text-faint); cursor: pointer;
+  transition: background var(--t-fast) var(--ease), color var(--t-fast) var(--ease), border-color var(--t-fast) var(--ease), box-shadow var(--t-fast) var(--ease);
 }
 .rail-btn:hover { background: var(--hover); color: var(--text); }
-.rail-btn.on { color: var(--text); background: var(--surface-3); border-color: var(--border); }
+.rail-btn.on {
+  color: var(--text); background: var(--surface-3); border-color: var(--border);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06);
+}
+.panel-tabs .icon-btn,
+.tree-toolbar .icon-btn,
+.browser-toolbar .icon-btn {
+  border-radius: 7px;
+  transition: background var(--t-fast) var(--ease), color var(--t-fast) var(--ease);
+}
 
 .panel-main { display: flex; flex-direction: column; flex: 1; min-width: 0; min-height: 0; }
 .panel-tabs {
@@ -1365,7 +1375,8 @@ html[data-lang="en"] .ct-deck { direction: ltr; }
   transition: transform 0.2s var(--ease), opacity 0.2s var(--ease);
 }
 .tree-sync-dot.pulse { transform: scale(1.35); opacity: 1; }
-#btn-tree-refresh.spinning svg { animation: caSpin 0.65s linear infinite; }
+#btn-tree-refresh.spinning svg,
+#btn-browser-reload.spinning svg { animation: caSpin 0.65s linear infinite; }
 
 .file-tree { overflow: auto; flex: 1; font-size: 12px; padding: 6px 6px 14px; user-select: none; }
 .tree-row {
