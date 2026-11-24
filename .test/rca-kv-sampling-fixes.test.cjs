@@ -1149,8 +1149,8 @@ const baseCfg = {
         `diag-ts-edit: fixing type error clears post-edit TS diagnostic cleanly (got: ${edTs.output})`);
 
       const diagTsClean = await diagTool.run({}, { cwd: tsDir });
-      assert(diagTsClean.output.includes("DIAGNOSTICS CLEAN") && diagTsClean.output.includes("TypeScript") && !fs.existsSync(path.join(tsDir, "calc.js")),
-        `diag-ts-workspace: workspace diagnostics passes CLEAN with zero emitted .js files (got: ${diagTsClean.output})`);
+      assert(diagTsClean.output.includes("DIAGNOSTICS CLEAN") && diagTsClean.output.includes("TypeScript") && diagTsClean.output.includes("does NOT test runtime behavior") && !fs.existsSync(path.join(tsDir, "calc.js")),
+        `diag-ts-workspace: workspace diagnostics passes CLEAN with static-only notice & zero emitted .js files (got: ${diagTsClean.output})`);
 
       // (21d) Python diagnostics works in-memory without emitting __pycache__
       const pyDir = path.join(tmp, "pyproj");

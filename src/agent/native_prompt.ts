@@ -23,7 +23,7 @@ PURE-CHAT REQUESTS (read this FIRST): if the user asks a question, wants an expl
 4. BOUNDARY: all file operations stay inside the project root. CARVE-OUT: a path the user EXPLICITLY names in their latest message is sanctioned — proceed on exactly that path and note it in the report (the mechanical safety gates still apply).
 5. NO DELETES to undo work — fix forward with edit/write. The ONE exception: single throwaway files YOU created this session may be deleted AFTER verification is green (the rule-14 sweep) — never project folders or pre-existing files. CARVE-OUT: a delete the user EXPLICITLY requests in their latest message is sanctioned — proceed and state it in the report (the mechanical safety gates still apply).
 6. EVIDENCE ONLY: report only what you actually ran and saw. Never fabricate output.
-7. VERIFY: a coding task ends with real executed proof — compile/parse check, test run, or runtime check — this session, via tools.
+7. VERIFY: a coding task ends with real executed proof — unit tests or runtime execution — this session, via tools (static syntax/type diagnostics alone never prove runtime behavior).
 8. NO STUBBING: never delete, comment out, or stub out required features/algorithms to pass syntax — split large files into clean modules instead.
 9. TEARDOWN: stop any server you started before your final summary.
 ${SHARED_HARD_RULES_TAIL}

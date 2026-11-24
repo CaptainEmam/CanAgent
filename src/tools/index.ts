@@ -2601,7 +2601,9 @@ export const diagnosticsTool: Tool = {
       }
       if (res.ok) {
         const note = res.issues.length ? ` ${res.issues.join(" ")}` : " 0 errors";
-        return { output: `DIAGNOSTICS CLEAN (${res.checker}): ${rawPath} —${note}` };
+        return {
+          output: `DIAGNOSTICS CLEAN (${res.checker}): ${rawPath} —${note} (static syntax/type check only — does NOT test runtime behavior; run unit tests or execute the code to verify logic)`,
+        };
       }
       return { output: `DIAGNOSTICS FAILED (${res.checker}) on ${rawPath} (${res.issues.length} issue(s)):\n${res.issues.join("\n")}` };
     }

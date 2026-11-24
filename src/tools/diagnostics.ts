@@ -463,7 +463,7 @@ export async function runWorkspaceDiagnostics(
     return `DIAGNOSTICS: no supported TypeScript/Python/JavaScript sources detected in ${path.relative(cwd, targetDir) || "."}.`;
   }
   const header = totalIssues === 0
-    ? "DIAGNOSTICS CLEAN — 0 static errors found:"
+    ? "DIAGNOSTICS CLEAN — 0 static errors found (static syntax/type check only — does NOT test runtime behavior; run unit tests or execute the code to verify logic):"
     : `DIAGNOSTICS FOUND ${totalIssues} STATIC ISSUE(S):`;
   return `${header}\n${sections.join("\n\n")}`;
 }
