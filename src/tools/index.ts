@@ -659,6 +659,7 @@ const readTool: Tool = {
       "Read a text file. Returns numbered lines (`   N: text` — the numbers are reference decoration, NEVER part of the file: do not copy them into edit oldString) " +
       "followed by ONE metadata line `[file: N lines total]` (also decoration — NEVER copy it into edit oldString). " +
       "The metadata line is the AUTHORITATIVE line count — never recount it visually. Use `offset`/`limit` (units: lines) for big files. Prefer over bash `cat`. " +
+      "When reading a region with offset/limit, request a full function or class context in one call (e.g. limit: 120-250) instead of nibbling 10-30 lines across multiple rounds. " +
       "For files larger than 300 lines, you MUST call ast_read FIRST to get the table of contents, then read only the specific function or lines you need. Do not read the whole large file.",
     parameters: {
       path: "File path, absolute or relative to project root",
@@ -1907,10 +1908,10 @@ const runTestsTool: Tool = {
   spec: {
     name: "run_tests",
     description:
-      "Detect this project's test framework (pytest/vitest/jest/npm test/go/cargo) and run its tests with the CORRECT command. " +
-      "Pass `path` = a file you just changed to run only the tests related to it first (fast loop); pass `full: true` for the entire suite.",
+      "Detect this project's test framework (pytest/tests/runtests.py/vitest/jest/npm test/go/cargo) and run its tests with the CORRECT command. " +
+      "Pass `path` = a changed source file, a test file (e.g. tests/foo/tests.py), or a test folder (e.g. tests/foo) to run targeted tests first (fast loop); pass `full: true` for the entire suite.",
     parameters: {
-      path: "optional — changed file to target its related tests",
+      path: "optional — changed file, test file, or test directory to target",
       full: "optional — true to always run the FULL suite",
     },
     needsPermission: "bash",
@@ -1940,15 +1941,28 @@ const runTestsTool: Tool = {
       typeof args.path === "string" && !wantFull
         ? pickRelatedTests(String(args.path), ctx.cwd, (abs) => fs.existsSync(abs))
         : [];
-    // the changed file IS itself a test file → target it directly (the
-    // conventional-candidates mapping finds nothing related to a test file)
-    if (
-      rel.length === 0 &&
-      typeof args.path === "string" &&
-      /(?:^|[/\\])(?:test_[^/\\]+\.py|[^/\\]+_test\.py|[^/\\]+\.(?:test|spec)\.[cm]?js)$/i.test(String(args.path)) &&
-      fs.existsSync(path.join(ctx.cwd, String(args.path)))
-    ) {
-      rel = [String(args.path).replace(/\\/g, "/")];
+    // the passed path IS itself a test file or test directory → target it directly
+    if (rel.length === 0 && typeof args.path === "string" && !wantFull) {
+      const rawPath = String(args.path).trim();
+      const normPath = rawPath.replace(/\\/g, "/");
+      const absTarget = path.resolve(ctx.cwd, rawPath);
+      const insideCwd = !path.relative(path.resolve(ctx.cwd), absTarget).startsWith("..");
+      if (insideCwd && fs.existsSync(absTarget)) {
+        const isDirectTestFile =
+          /(?:^|[/\\])(?:test_[^/\\]+\.py|[^/\\]+_test\.py|tests?\.py|[^/\\]+\.(?:test|spec)\.[cm]?[jt]sx?)$/i.test(normPath);
+        const isTestDir =
+          /(?:^|[/\\])tests?(?:[/\\]|$)/i.test(normPath) &&
+          (() => { try { return fs.statSync(absTarget).isDirectory(); } catch { return false; } })();
+        if (isDirectTestFile || isTestDir) {
+          rel = [path.relative(path.resolve(ctx.cwd), absTarget).replace(/\\/g, "/")];
+        }
+      } else if (fw.id === "python-runtests" && /^[A-Za-z_][A-Za-z0-9_.]*$/.test(rawPath)) {
+        // Dotted test label for tests/runtests.py (e.g. "admin_checks" or "forms_tests.widget_tests")
+        const asRel = path.join("tests", ...rawPath.split("."));
+        if (fs.existsSync(path.join(ctx.cwd, asRel)) || fs.existsSync(path.join(ctx.cwd, asRel + ".py"))) {
+          rel = [rawPath];
+        }
+      }
     }
     const command = rel.length > 0 ? fw.targetCommand(rel) : fw.fullCommand;
     const header =

@@ -1313,6 +1313,106 @@ const baseCfg = {
     }
   }
 
+  /* ── 25) ReadSpiralGuard + python-runtests + wider read / stop-when-verified guidance ── */
+  {
+    const {
+      ReadSpiralGuard,
+      DISCOVERY_SPIRAL_FEEDBACK,
+      POST_GREEN_DISCOVERY_FEEDBACK,
+    } = require("../dist/agent/guards.js");
+    const { RoundGuards } = require("../dist/agent/round-guards.js");
+    const { detectTestFramework, toRuntestsLabel } = require("../dist/testmate.js");
+    const { nativeSystemPrompt } = require("../dist/agent/native_prompt.js");
+
+    // 25a) Pre-action discovery spiral triggers at round 12, spaces by 8, caps at 2, resets on action
+    const g = new ReadSpiralGuard();
+    let v;
+    for (let i = 1; i <= 11; i++) {
+      v = g.observe({ toolNames: ["read"], touchedCode: false, verifiedGreen: false });
+      assert(v.inject === null, `spiral 25a.${i}: no nudge before round 12 (r=${i})`);
+    }
+    v = g.observe({ toolNames: ["read"], touchedCode: false, verifiedGreen: false });
+    assert(
+      v.reason === "discovery-spiral" && v.inject === DISCOVERY_SPIRAL_FEEDBACK,
+      "spiral 25b: fires neutral discovery-spiral nudge at round 12",
+    );
+    assert(
+      v.inject.includes("read-only question or audit") && v.inject.includes("150-250"),
+      "spiral 25c: nudge stays safe for read-only/audit tasks and promotes wider reads",
+    );
+    // Rounds 13..19 stay quiet (spacing = 8), round 20 fires nudge #2, round 28 stays quiet (cap 2)
+    for (let i = 13; i <= 19; i++) {
+      v = g.observe({ toolNames: ["read"], touchedCode: false, verifiedGreen: false });
+      assert(v.inject === null, `spiral 25d.${i}: spacing holds before round 20 (r=${i})`);
+    }
+    v = g.observe({ toolNames: ["read"], touchedCode: false, verifiedGreen: false });
+    assert(v.reason === "discovery-spiral", "spiral 25e: second nudge fires at round 20");
+    for (let i = 21; i <= 29; i++) {
+      v = g.observe({ toolNames: ["read"], touchedCode: false, verifiedGreen: false });
+      assert(v.inject === null, `spiral 25f.${i}: cap of 2 nudges per streak respected (r=${i})`);
+    }
+    // Action tool resets streak cleanly
+    v = g.observe({ toolNames: ["edit"], touchedCode: true, verifiedGreen: false });
+    assert(v.inject === null && g.discoveryCount === 0 && g.grepCount === 0, "spiral 25g: edit resets counters");
+
+    // 25h) Grep-burst spiral (>=15 greps in fewer than 12 rounds)
+    for (let i = 0; i < 4; i++) {
+      v = g.observe({ toolNames: ["grep", "grep", "grep", "grep"], touchedCode: false, verifiedGreen: false });
+    }
+    assert(v.reason === "discovery-spiral", "spiral 25h: 16 greps in 4 rounds triggers discovery-spiral");
+
+    // 25i) Post-green over-reading nudge after 6 discovery-only rounds (one-shot, cleared on new edit)
+    const g2 = new ReadSpiralGuard();
+    g2.observe({ toolNames: ["run_tests"], touchedCode: false, verifiedGreen: true });
+    for (let i = 1; i <= 5; i++) {
+      v = g2.observe({ toolNames: ["read"], touchedCode: false, verifiedGreen: false });
+      assert(v.inject === null, `spiral 25i.${i}: no post-green nudge before round 6`);
+    }
+    v = g2.observe({ toolNames: ["read"], touchedCode: false, verifiedGreen: false });
+    assert(
+      v.reason === "post-green" && v.inject === POST_GREEN_DISCOVERY_FEEDBACK,
+      "spiral 25j: post-green nudge fires at 6th read-only round after green verification",
+    );
+    v = g2.observe({ toolNames: ["read"], touchedCode: false, verifiedGreen: false });
+    assert(v.inject === null, "spiral 25k: post-green nudge is one-shot per green verification");
+    // Starting a new edit clears greenVerified so post-green won't misfire during next change
+    g2.observe({ toolNames: ["edit"], touchedCode: true, verifiedGreen: false });
+    for (let i = 1; i <= 6; i++) {
+      v = g2.observe({ toolNames: ["read"], touchedCode: false, verifiedGreen: false });
+      assert(v.reason !== "post-green", `spiral 25l.${i}: new edit disarms post-green nudge`);
+    }
+
+    // 25m) RoundGuards owns & resets readSpiral
+    const rg = new RoundGuards();
+    rg.readSpiral.observe({ toolNames: ["grep", "grep"], touchedCode: false, verifiedGreen: false });
+    assert(rg.readSpiral.discoveryCount === 1 && rg.readSpiral.grepCount === 2, "spiral 25m: RoundGuards tracks readSpiral");
+    rg.reset();
+    assert(rg.readSpiral.discoveryCount === 0 && rg.readSpiral.grepCount === 0, "spiral 25n: RoundGuards.reset clears readSpiral");
+
+    // 25o) testmate python-runtests detection & label conversion
+    const mkProbe = (files) => ({ exists: (r) => files.includes(r.replace(/\\/g, "/")), packageJson: null });
+    const dj = detectTestFramework("C:\\dj", mkProbe(["pyproject.toml", "tests", "tests/runtests.py"]));
+    assert(
+      dj && dj.id === "python-runtests" && dj.fullCommand === "python tests/runtests.py --parallel 1",
+      "testmate 25o: tests/runtests.py beats generic pyproject+tests fallback",
+    );
+    assert(
+      dj.targetCommand(["tests/admin_checks/tests.py", "tests\\forms_tests\\widget_tests\\test_x.py"]) ===
+        'python tests/runtests.py --parallel 1 "admin_checks.tests" "forms_tests.widget_tests.test_x"',
+      "testmate 25p: targetCommand converts test paths to dotted runtests.py labels",
+    );
+    assert(toRuntestsLabel("tests/auth_tests/__init__.py") === "auth_tests", "testmate 25q: strips __init__.py cleanly");
+    const explicitPytest = detectTestFramework("C:\\p", mkProbe(["pytest.ini", "tests/runtests.py"]));
+    assert(explicitPytest && explicitPytest.id === "pytest", "testmate 25r: explicit pytest.ini still takes priority");
+
+    // 25s) Prompt & read tool carry wider-window and native test-runner guidance
+    const np = nativeSystemPrompt("C:\\w", "2026-11-25");
+    assert(
+      np.includes("120-250 lines") && np.includes("tests/runtests.py") && np.includes("stop exploring immediately"),
+      "prompt 25s: nativeSystemPrompt includes wider reads, native test runner, and stop-when-verified guidance",
+    );
+  }
+
   console.log(fail === 0 ? `\nRCA REGRESSION TESTS: ${pass} PASS / 0 FAIL` : `\nRCA REGRESSION TESTS: ${pass} PASS / ${fail} FAIL`);
   process.exit(fail ? 1 : 0);
 })().catch((e) => { console.error("HARNESS ERROR:", e.stack); process.exit(1); });

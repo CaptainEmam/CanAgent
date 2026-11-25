@@ -10,13 +10,26 @@
 import * as path from "node:path";
 
 export interface TestFramework {
-  id: "pytest" | "npm-script" | "jest" | "vitest" | "go" | "cargo";
+  id: "pytest" | "python-runtests" | "npm-script" | "jest" | "vitest" | "go" | "cargo";
   /** FULL suite command (cmd.exe-safe: no POSIX syntax) */
   fullCommand: string;
   /** targeted command for specific test files (relative, double-quoted) */
   targetCommand: (files: string[]) => string;
   /** one-line provenance so the model trusts the detection */
   because: string;
+}
+
+/** Convert a repo-relative test file/dir path (e.g. `tests/admin_checks/tests.py`)
+ *  into a dotted module label for `tests/runtests.py` (`admin_checks.tests`). */
+export function toRuntestsLabel(target: string): string {
+  return target
+    .replace(/\\/g, "/")
+    .replace(/^\.\//, "")
+    .replace(/^tests\//, "")
+    .replace(/\/__init__\.py$/i, "")
+    .replace(/\.py$/i, "")
+    .replace(/\/+$/, "")
+    .replace(/\//g, ".");
 }
 
 export interface FsProbe {
@@ -35,14 +48,36 @@ export function detectTestFramework(cwd: string, probe: FsProbe): TestFramework 
     ...((pkg.devDependencies ?? {}) as Record<string, unknown>),
   };
 
-  // 1) Python/pytest — the dominant case for this agent (ini/conftest are
-  //    unambiguous; tests/ + pyproject is the standard modern layout)
-  const hasPyTests =
+  // 1a) Explicit pytest markers always win (unambiguous)
+  const hasExplicitPytest =
     probe.exists("pytest.ini") ||
     probe.exists("conftest.py") ||
-    probe.exists("tests/conftest.py") ||
-    (probe.exists("pyproject.toml") && (probe.exists("tests") || probe.exists("test")));
-  if (hasPyTests) {
+    probe.exists("tests/conftest.py");
+  if (hasExplicitPytest) {
+    return {
+      id: "pytest",
+      fullCommand: "python -m pytest -q",
+      targetCommand: (files) => `python -m pytest -q ${files.map((f) => `"${f}"`).join(" ")}`,
+      because: "pytest markers found (pytest.ini/conftest.py/tests layout)",
+    };
+  }
+  // 1b) Custom Python test runner (e.g. Django's tests/runtests.py) — must beat
+  //     the generic pyproject.toml + tests fallback so pytest isn't mis-invoked
+  if (probe.exists("tests/runtests.py")) {
+    return {
+      id: "python-runtests",
+      fullCommand: "python tests/runtests.py --parallel 1",
+      targetCommand: (files) => {
+        const labels = [...new Set(files.map(toRuntestsLabel).filter(Boolean))];
+        return labels.length > 0
+          ? `python tests/runtests.py --parallel 1 ${labels.map((l) => `"${l}"`).join(" ")}`
+          : "python tests/runtests.py --parallel 1";
+      },
+      because: "tests/runtests.py runner found",
+    };
+  }
+  // 1c) Standard modern Python layout: pyproject.toml + tests/
+  if (probe.exists("pyproject.toml") && (probe.exists("tests") || probe.exists("test"))) {
     return {
       id: "pytest",
       fullCommand: "python -m pytest -q",

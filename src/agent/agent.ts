@@ -3077,6 +3077,20 @@ export class Agent {
           hadPriorFailure = vres.cleared.hadPriorFailure;
           lastRoundHadError = vres.cleared.lastRoundHadError;
           if (this.supervisorGuards && vres.success) verifiedExecutionSuccess = true;
+
+          // READ-SPIRAL GUARD (non-blocking advisory, 2026-11-25): nudges the
+          // model out of prolonged read/grep spirals or post-green over-reading.
+          if (this.supervisorGuards) {
+            const sv = guards.readSpiral.observe({
+              toolNames: roundCalls.map((c) => c.name),
+              touchedCode,
+              verifiedGreen: Boolean(vres.success || verifiedGreenThisRound),
+            });
+            if (sv.inject) {
+              this.history.push({ role: "user", content: sv.inject });
+              if (sv.warn) this.ui.warn(sv.warn);
+            }
+          }
         }
 
         continue;

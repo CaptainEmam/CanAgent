@@ -8,7 +8,7 @@
  * the 10/11 session died on. Agent.ts wires the observations; this class
  * owns the transitions. Zero logic changes — every threshold and clamp is
  * the live-proven original. */
-import { ChurnBreaker, DupStreakGuard, RoundFailureGuard } from "./guards";
+import { ChurnBreaker, DupStreakGuard, ReadSpiralGuard, RoundFailureGuard } from "./guards";
 
 export interface GreenGrant {
   /** the RAW grant (what the ui warn prints — kept for behavior parity) */
@@ -21,6 +21,7 @@ export class RoundGuards {
   readonly roundFailure = new RoundFailureGuard();
   readonly dupStreak = new DupStreakGuard();
   readonly churn = new ChurnBreaker();
+  readonly readSpiral = new ReadSpiralGuard();
   /** files that ate one 6-fail churn redirect and are one redirect away
    *  from a hard freeze (R5) */
   readonly freezePending = new Set<string>();
@@ -40,6 +41,7 @@ export class RoundGuards {
     this.roundFailure.reset();
     this.dupStreak.reset();
     this.churn.reset();
+    this.readSpiral.reset();
     this.freezePending.clear();
     this.frozenFiles.clear();
     this.budgetBonusValue = 0;

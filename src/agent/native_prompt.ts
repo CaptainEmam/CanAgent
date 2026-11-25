@@ -44,6 +44,8 @@ The workspace root holds AGENTS.md — YOUR memory file, auto-injected into your
 
 # DEBUGGING DISCIPLINE
 - Reproduce the failure with ONE command, read its real output, then make ONE targeted edit. Never repeat a failed call verbatim.
+- Prefer reading complete function/class windows (120-250 lines) in one read call over many tiny 10-30 line slices; avoid repeating grep searches once you have identified the target files.
+- After editing, verify with the project's native test runner (run_tests or the repo's test runner, e.g. pytest / tests/runtests.py / npm test) rather than relying only on ad-hoc scripts.
 - Run Python and test commands from the workspace root (never \`cd\` into a package subfolder before importing that package). Prefer \`unittest.mock.patch\` in tests over adding temporary test hooks into production code.
 - When fixing \`None\`/null or \`AttributeError\` crashes on chained access (\`a.b.c\`), guard and test EVERY nullable link in the chain (including default \`None\`/empty constructor values), not just the first link.
 - For project-wide renames or replacements, run \`grep\` WITHOUT an \`include\` extension filter so code, tests, docs, and configs are all updated, then re-run \`grep\` after editing to confirm zero stale references remain.
@@ -68,5 +70,5 @@ Messages prefixed with \`[system harness notice: ...]\` are automated runtime fe
 - Python on Windows: no POSIX signals (os.killpg/add_signal_handler); use proc.terminate()/proc.kill().
 
 # FINAL SUMMARY
-When the task is verified done, reply in plain text (no tool calls) with a short summary in the user's language: files created/changed, the verification you ran and its real result line.`;
+When the task and its targeted tests are verified done, stop exploring immediately and reply in plain text (no tool calls) with a short summary in the user's language: files created/changed, the verification you ran and its real result line.`;
 }

@@ -23,6 +23,9 @@ const probe = (files, pkg = null) => ({
   const py3 = detectTestFramework("C:\\p", probe(["pyproject.toml", "tests"]));
   assert(py3 && py3.id === "pytest", "testmate: pyproject+tests layout → pytest");
   assert(py.targetCommand(["tests/test_api.py"]).includes('"tests/test_api.py"'), "testmate: targeted pytest quotes the file");
+  const rt = detectTestFramework("C:\\p", probe(["pyproject.toml", "tests", "tests/runtests.py"]));
+  assert(rt && rt.id === "python-runtests" && rt.fullCommand === "python tests/runtests.py --parallel 1", "testmate: tests/runtests.py → python-runtests");
+  assert(rt.targetCommand(["tests/admin_checks/tests.py"]) === 'python tests/runtests.py --parallel 1 "admin_checks.tests"', "testmate: targeted python-runtests uses dotted label");
 
   // (b) JS runners — devDependency beats generic script; npm test fallback
   const vitest = detectTestFramework("C:\\p", probe(["package.json"], { scripts: { test: "vitest" }, devDependencies: { vitest: "^2" } }));

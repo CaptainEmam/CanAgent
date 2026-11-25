@@ -750,3 +750,136 @@ export function isReflectionDeposit(text: string): boolean {
     /(plan|خطة)/i.test(text)
   );
 }
+
+/* ── READ-SPIRAL GUARD (SWE-bench 50-case baseline RCA, 2026-11-25) ───────
+ * Live data across 50 authentic SWE-bench Verified cases showed failing runs
+ * averaged 32.6 read-only calls vs 16.1 on passing runs (including 60–80 call
+ * read/grep spirals that ended with 0 edits or timed out after a passing fix).
+ * Non-blocking advisory guard with two independent triggers:
+ *  1) Pre-action discovery spiral: >=12 consecutive pure-discovery rounds OR
+ *     >=15 cumulative grep calls without any edit/write/bash/test action.
+ *     Explicitly neutral for read-only/audit tasks ("if read-only, summarize
+ *     and finish now"). Re-arms every 8 rounds, capped at 2 nudges per streak.
+ *  2) Post-green over-reading: after a green verification with no further code
+ *     edits, >=6 consecutive pure-discovery rounds nudges the model to stop
+ *     exploring and deliver its concise final summary (one-shot per green). */
+export const DISCOVERY_TOOLS = new Set([
+  "read",
+  "grep",
+  "glob",
+  "list",
+  "walk",
+  "ast_read",
+  "find_symbol",
+  "find_references",
+  "diagnostics",
+]);
+
+export interface ReadSpiralVerdict {
+  inject: string | null;
+  warn: string | null;
+  reason: "discovery-spiral" | "post-green" | null;
+}
+
+const NO_SPIRAL: ReadSpiralVerdict = { inject: null, warn: null, reason: null };
+
+export const DISCOVERY_SPIRAL_FEEDBACK =
+  "[system harness notice: automated guard, NOT user text] [discovery spiral] " +
+  "You have spent many consecutive rounds only searching/reading without editing or running a test/command. " +
+  "If this task requires a code change or bug fix: stop repeating searches, read the full target function/class in ONE call (limit: 150-250 lines instead of small slices), apply your minimal fix or run a focused reproduction now, then verify with the project's native test runner (`run_tests` or the repo test runner). " +
+  "If the user only asked a read-only question or audit: you already have enough context — summarize your findings and finish now.";
+
+export const POST_GREEN_DISCOVERY_FEEDBACK =
+  "[system harness notice: automated guard, NOT user text] [post-verification check] " +
+  "Your changes already passed verification earlier and you have spent 6+ additional rounds only reading files. " +
+  "If all requested requirements are verified done, stop reading and present your concise final summary now; otherwise apply the remaining change directly.";
+
+export class ReadSpiralGuard {
+  private discoveryRounds = 0;
+  private grepStreak = 0;
+  private nudgesInStreak = 0;
+  private lastNudgeAtRound = -999;
+  private greenVerified = false;
+  private postGreenDiscovery = 0;
+  private postGreenNudged = false;
+
+  reset(): void {
+    this.discoveryRounds = 0;
+    this.grepStreak = 0;
+    this.nudgesInStreak = 0;
+    this.lastNudgeAtRound = -999;
+    this.greenVerified = false;
+    this.postGreenDiscovery = 0;
+    this.postGreenNudged = false;
+  }
+
+  get discoveryCount(): number {
+    return this.discoveryRounds;
+  }
+
+  get grepCount(): number {
+    return this.grepStreak;
+  }
+
+  /** Transition for ONE finished tool round. Non-blocking advisory only. */
+  observe(input: {
+    toolNames: string[];
+    touchedCode: boolean;
+    verifiedGreen: boolean;
+  }): ReadSpiralVerdict {
+    const { toolNames, touchedCode, verifiedGreen } = input;
+    if (toolNames.length === 0) return { ...NO_SPIRAL };
+
+    const isDiscoveryOnly = toolNames.every((n) => DISCOVERY_TOOLS.has(n));
+    const grepCalls = toolNames.filter((n) => n === "grep").length;
+
+    if (verifiedGreen) {
+      this.greenVerified = true;
+      this.postGreenDiscovery = 0;
+      this.postGreenNudged = false;
+    } else if (touchedCode) {
+      this.greenVerified = false;
+      this.postGreenDiscovery = 0;
+      this.postGreenNudged = false;
+    }
+
+    if (!isDiscoveryOnly) {
+      this.discoveryRounds = 0;
+      this.grepStreak = 0;
+      this.nudgesInStreak = 0;
+      this.lastNudgeAtRound = -999;
+      if (!verifiedGreen) this.postGreenDiscovery = 0;
+      return { ...NO_SPIRAL };
+    }
+
+    // Pure discovery-only round
+    this.discoveryRounds++;
+    this.grepStreak += grepCalls;
+
+    if (this.greenVerified && !this.postGreenNudged) {
+      this.postGreenDiscovery++;
+      if (this.postGreenDiscovery >= 6) {
+        this.postGreenNudged = true;
+        return {
+          inject: POST_GREEN_DISCOVERY_FEEDBACK,
+          warn: "⚠ [read spiral] 6+ read-only rounds after green verification — finish nudge sent",
+          reason: "post-green",
+        };
+      }
+    }
+
+    const hitThreshold = this.discoveryRounds >= 12 || this.grepStreak >= 15;
+    const spaced = this.discoveryRounds - this.lastNudgeAtRound >= 8;
+    if (hitThreshold && spaced && this.nudgesInStreak < 2) {
+      this.nudgesInStreak++;
+      this.lastNudgeAtRound = this.discoveryRounds;
+      return {
+        inject: DISCOVERY_SPIRAL_FEEDBACK,
+        warn: `⚠ [read spiral] ${this.discoveryRounds} discovery rounds (${this.grepStreak} grep) without action — focus nudge sent`,
+        reason: "discovery-spiral",
+      };
+    }
+
+    return { ...NO_SPIRAL };
+  }
+}
