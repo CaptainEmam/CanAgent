@@ -1,7 +1,8 @@
 /* ═══════════════════════════════════════════════════════════════════════════
    CanAgent — Live Task Plan parser & view-model helper (pure UMD module)
    Consumes the existing `plan` tool state ({ objective, files, nextStep,
-   openIssue }) with zero extra LLM overhead.
+   openIssue }) with zero extra LLM overhead — model-agnostic across all
+   markdown/list/dash/checkbox/array formats.
    Author: CanAgent
    ═══════════════════════════════════════════════════════════════════════════ */
 (function (root, factory) {
@@ -11,12 +12,20 @@
     root.CanTaskPlan = factory();
   }
 })(typeof globalThis !== "undefined" ? globalThis : window, function () {
+  const KNOWN_EXTENSIONLESS =
+    /^(?:makefile|dockerfile|procfile|license|readme|gemfile|rakefile|vagrantfile|jenkinsfile|caddyfile|cmakelists|justfile|taskfile|brewfile|pipfile|authors|notice|changelog)$/i;
+
+  const HEADER_WORDS =
+    /^(?:project|root|dir|directory|folder|workspace|package|files|structure|layout|module|app|repo|repository|tree)$/i;
+
   function stripWorkspacePrefix(filePath, workspace) {
     let norm = String(filePath || "")
       .trim()
-      .replace(/^[-*•]+(?:\s+|$)/, "")
+      .replace(/^[│├└─┬┼┌┐┘┴\s]+/, "")
+      .replace(/^[-*•+]+(?:\s+|$)/, "")
       .replace(/^\d+[.)]\s+/, "")
-      .replace(/^[`"']+|[`"']+$/g, "")
+      .replace(/^\[[^\]]*\]\s*/, "")
+      .replace(/^(?:\*\*|__|[*`"'])+|(?:\*\*|__|[*`"'])+$/g, "")
       .trim()
       .replace(/\\/g, "/");
     if (!norm || /^[-*•.,:;_\s]+$/.test(norm)) return "";
@@ -26,7 +35,7 @@
         norm = norm.slice(ws.length + 1);
       }
     }
-    return norm.replace(/^\.\//, "");
+    return norm.replace(/^\.\//, "").trim();
   }
 
   function normalizeOpenIssue(raw) {
@@ -35,32 +44,79 @@
     return s;
   }
 
-  function classifyStatus(rawStatus) {
-    const s = String(rawStatus || "").trim().toLowerCase();
-    if (!s || /^(pending|todo|queued|planned|waiting)$/.test(s)) {
-      return { state: "pending", key: "pending" };
+  function splitPathAndRest(chunk) {
+    const s = String(chunk || "").trim();
+    let bestIdx = -1;
+    let bestLen = 0;
+
+    for (let i = 2; i < s.length; i++) {
+      if (s[i] === ":") {
+        const next = s[i + 1] || "";
+        if (next !== "\\" && next !== "/") {
+          bestIdx = i;
+          bestLen = 1;
+          break;
+        }
+      }
     }
+
+    const dashMatch = /\s+(?:—|–|-|\|)\s+/.exec(s);
+    if (dashMatch && dashMatch.index > 1 && (bestIdx < 0 || dashMatch.index < bestIdx)) {
+      bestIdx = dashMatch.index;
+      bestLen = dashMatch[0].length;
+    }
+
+    const parenMatch = /\s+\(([^)]*)\)\s*$/.exec(s);
+    if (parenMatch && parenMatch.index > 1 && (bestIdx < 0 || parenMatch.index < bestIdx)) {
+      return {
+        rawPath: s.slice(0, parenMatch.index).trim(),
+        rest: parenMatch[1].trim(),
+      };
+    }
+
+    if (bestIdx > 1) {
+      return {
+        rawPath: s.slice(0, bestIdx).trim(),
+        rest: s.slice(bestIdx + bestLen).trim(),
+      };
+    }
+    return { rawPath: s, rest: "" };
+  }
+
+  function isLikelyFilePath(cleanPath, rest) {
+    if (!cleanPath || cleanPath.endsWith("/")) return false;
+    if (/\s/.test(cleanPath) && !cleanPath.includes("/") && !/\.[a-z0-9]{1,8}$/i.test(cleanPath)) return false;
+    if (HEADER_WORDS.test(cleanPath) && (String(rest || "").endsWith("/") || !cleanPath.includes("."))) return false;
+    const base = cleanPath.split("/").pop() || "";
+    if (!base) return false;
+    return base.includes(".") || KNOWN_EXTENSIONLESS.test(base);
+  }
+
+  function classifyStatus(rawStatus, checkboxDone) {
+    const s = String(rawStatus || "").trim().toLowerCase();
     if (/(?:fail|red|error|broken|blocked)/i.test(s)) {
       return { state: "error", key: "error" };
     }
-    if (/(?:in[_ -]?progress|working|editing|writing|running|active|fixing)/i.test(s)) {
-      return { state: "active", key: "active" };
-    }
-    if (/(?:verified|done|pass|complete|finished)/i.test(s)) {
+    if (checkboxDone || /^(?:verified|done|pass(?:ed)?|complete(?:d)?|finished)\b/i.test(s)) {
       return { state: "done", key: "verified" };
     }
-    if (/(?:created|edited|updated|modified|added|written)/i.test(s)) {
+    if (/^(?:in[_ -]?progress|working|editing|writing|running|active|fixing)\b/i.test(s)) {
+      return { state: "active", key: "active" };
+    }
+    if (/^(?:created|edited|updated|modified|added|written)\b/i.test(s)) {
       return { state: "done", key: s.includes("creat") || s.includes("add") ? "created" : "edited" };
     }
     return { state: "pending", key: "pending" };
   }
 
-  /** Parse the compact `plan.files` string ("a.py: pending; b.py: verified")
-   *  into structured, deduplicated items for the Top-Right Task Plan UI. */
+  /** Parse the compact `plan.files` string (or array) into structured,
+   *  deduplicated items for the Top-Right Task Plan UI. */
   function parseTaskPlan(state, workspace) {
     if (!state || typeof state !== "object") return null;
     const objective = String(state.objective || "").trim();
-    const filesRaw = String(state.files || "").trim();
+    const filesRaw = Array.isArray(state.files)
+      ? state.files.map((x) => String(x || "").trim()).filter(Boolean).join("\n")
+      : String(state.files || "").trim();
     const nextStep = String(state.nextStep || state.next_step || "").trim();
     const openIssue = normalizeOpenIssue(state.openIssue || state.open_issue || "");
     if (!objective && !filesRaw && !nextStep) return null;
@@ -68,25 +124,36 @@
     const items = [];
     const byFile = new Map();
     if (filesRaw) {
-      const chunks = filesRaw.split(/[;\n]+/).map((c) => c.trim()).filter(Boolean);
-      for (const chunk of chunks) {
-        const idx = chunk.lastIndexOf(":");
-        let rawFile = chunk;
-        let rawStatus = "pending";
-        if (idx > 0) {
-          // Guard against Windows drive letters like C:\foo\bar.py (colon at index 1)
-          const after = chunk.slice(idx + 1).trim();
-          if (idx > 1 && after && !after.startsWith("\\") && !after.startsWith("/")) {
-            rawFile = chunk.slice(0, idx).trim();
-            rawStatus = after;
+      const rawChunks = filesRaw.split(/[;\n]+/).map((c) => c.trim()).filter(Boolean);
+      const chunks = [];
+      for (const ch of rawChunks) {
+        if (ch.includes(",") && !/[:—–|]/.test(ch) && !/\s+-\s+/.test(ch) && !/\(/.test(ch)) {
+          const parts = ch.split(",").map((p) => p.trim()).filter(Boolean);
+          if (parts.length > 1 && parts.every((p) => isLikelyFilePath(stripWorkspacePrefix(p, workspace), ""))) {
+            chunks.push(...parts);
+            continue;
           }
         }
-        const file = stripWorkspacePrefix(rawFile, workspace);
-        if (!file) continue;
-        const cls = classifyStatus(rawStatus);
+        chunks.push(ch);
+      }
+
+      for (const chunk of chunks) {
+        const strippedLead = chunk
+          .replace(/^[│├└─┬┼┌┐┘┴\s]+/, "")
+          .replace(/^[-*•+]+\s+/, "")
+          .replace(/^\d+[.)]\s+/, "");
+        const checkboxDone = /^\[([xX✓✔])\]\s*/.test(strippedLead);
+        const withoutCb = strippedLead.replace(/^\[[^\]]*\]\s*/, "").trim();
+        if (!withoutCb || /^[-*•.,:;_\s]+$/.test(withoutCb)) continue;
+
+        const { rawPath, rest } = splitPathAndRest(withoutCb);
+        const file = stripWorkspacePrefix(rawPath, workspace);
+        if (!isLikelyFilePath(file, rest)) continue;
+
+        const cls = classifyStatus(rest, checkboxDone);
         const item = {
           file,
-          rawStatus: rawStatus.trim() || "pending",
+          rawStatus: rest.trim() || (checkboxDone ? "done" : "pending"),
           state: cls.state,
           key: cls.key,
         };

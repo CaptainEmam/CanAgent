@@ -1,0 +1,219 @@
+/* ═══════════════════════════════════════════════════════════════════════════
+ * CanAgent — Model-Agnostic Task Plan Canonicalizer & Boundary-Safe Matcher
+ * Normalizes ANY LLM's free-form `plan.files` output (colons, em-dashes,
+ * hyphens, checkboxes, markdown bold/code, tree glyphs, comma lists, arrays,
+ * folder header lines like `project: foo/`) into a single canonical format
+ * (`path: status`) and matches relative/absolute/subfolder paths safely.
+ * Author: CanAgent
+ * ═══════════════════════════════════════════════════════════════════════════ */
+
+export interface PlanFileEntry {
+  path: string;   // Clean workspace-relative display path (e.g. "engine/activations.py")
+  key: string;    // Lowercased normalized match key
+  status: string; // Canonical status ("pending" | "in_progress" | "created" | "edited" | "done" | "verified" | error string)
+}
+
+const KNOWN_EXTENSIONLESS =
+  /^(?:makefile|dockerfile|procfile|license|readme|gemfile|rakefile|vagrantfile|jenkinsfile|caddyfile|cmakelists|justfile|taskfile|brewfile|pipfile|authors|notice|changelog)$/i;
+
+const HEADER_WORDS =
+  /^(?:project|root|dir|directory|folder|workspace|package|files|structure|layout|module|app|repo|repository|tree)$/i;
+
+const PLACEHOLDER_ISSUE_RE =
+  /^(?:none|n\/a|null|nil|no|empty|-+|—+|لا\s*يوجد|لا)\.?\s*$/i;
+
+const TERMINAL_DONE_RE = /^(?:verified|done|pass(?:ed)?|complete(?:d)?|finished)$/i;
+
+/** Strip workspace prefix + markdown/list decorations from a raw file path. */
+export function normalizePlanPath(raw: string, workspace?: string): string {
+  let s = String(raw || "")
+    .trim()
+    // Tree-drawing glyphs (├──, └──, │)
+    .replace(/^[│├└─┬┼┌┐┘┴\s]+/, "")
+    // List bullets (-, *, •, +) and numbered markers (1., 2))
+    .replace(/^[-*•+]+\s+/, "")
+    .replace(/^\d+[.)]\s+/, "")
+    // Markdown task checkboxes ([ ], [x], [✓])
+    .replace(/^\[[^\]]*\]\s*/, "")
+    // Surrounding markdown emphasis / backticks / quotes
+    .replace(/^(?:\*\*|__|[*`"'])+|(?:\*\*|__|[*`"'])+$/g, "")
+    .trim()
+    .replace(/\\/g, "/");
+  if (!s || /^[-*•.,:;_\s]+$/.test(s)) return "";
+  if (workspace) {
+    const ws = String(workspace).trim().replace(/\\/g, "/").replace(/\/+$/, "");
+    if (ws && s.toLowerCase().startsWith(ws.toLowerCase() + "/")) {
+      s = s.slice(ws.length + 1);
+    }
+  }
+  return s.replace(/^\.\//, "").trim();
+}
+
+export function normalizeOpenIssueText(raw: unknown): string {
+  const s = typeof raw === "string" ? raw.trim() : "";
+  if (!s || PLACEHOLDER_ISSUE_RE.test(s)) return "";
+  return s;
+}
+
+/** Find the earliest description/status separator AFTER index 1 (preserving Windows drive letters like C:\). */
+function splitPathAndRest(chunk: string): { rawPath: string; rest: string } {
+  const s = chunk.trim();
+  let bestIdx = -1;
+  let bestLen = 0;
+
+  // 1) Colon separator (not a Windows drive letter like C:\ or C:/)
+  for (let i = 2; i < s.length; i++) {
+    if (s[i] === ":") {
+      const next = s[i + 1] ?? "";
+      if (next !== "\\" && next !== "/") {
+        bestIdx = i;
+        bestLen = 1;
+        break;
+      }
+    }
+  }
+
+  // 2) Spaced dash / em-dash / en-dash / pipe (preserves hyphenated paths like my-app/foo-bar.py)
+  const dashMatch = /\s+(?:—|–|-|\|)\s+/.exec(s);
+  if (dashMatch && dashMatch.index > 1 && (bestIdx < 0 || dashMatch.index < bestIdx)) {
+    bestIdx = dashMatch.index;
+    bestLen = dashMatch[0].length;
+  }
+
+  // 3) Trailing parenthetical status/description: `app/main.py (pending)`
+  const parenMatch = /\s+\(([^)]*)\)\s*$/.exec(s);
+  if (parenMatch && parenMatch.index > 1 && (bestIdx < 0 || parenMatch.index < bestIdx)) {
+    return {
+      rawPath: s.slice(0, parenMatch.index).trim(),
+      rest: parenMatch[1].trim(),
+    };
+  }
+
+  if (bestIdx > 1) {
+    return {
+      rawPath: s.slice(0, bestIdx).trim(),
+      rest: s.slice(bestIdx + bestLen).trim(),
+    };
+  }
+  return { rawPath: s, rest: "" };
+}
+
+function isLikelyFilePath(cleanPath: string, rest: string): boolean {
+  if (!cleanPath) return false;
+  if (cleanPath.endsWith("/")) return false; // directory entry
+  if (/\s/.test(cleanPath) && !cleanPath.includes("/") && !/\.[a-z0-9]{1,8}$/i.test(cleanPath)) {
+    return false; // prose sentence, not a filename
+  }
+  // Filter header lines like `project: neural_network_studio/` or `root: app/`
+  if (HEADER_WORDS.test(cleanPath) && (rest.endsWith("/") || !cleanPath.includes("."))) {
+    return false;
+  }
+  const base = cleanPath.split("/").pop() || "";
+  if (!base) return false;
+  // Require either a file extension (foo.py, .env, .gitignore) or a known extensionless filename
+  if (base.includes(".") || KNOWN_EXTENSIONLESS.test(base)) return true;
+  return false;
+}
+
+function canonicalizeStatus(rest: string, checkboxDone: boolean): string {
+  const r = String(rest || "").trim();
+  const low = r.toLowerCase();
+  if (/(?:fail|red|error|broken|blocked)/i.test(low)) return r;
+  if (checkboxDone || /^(?:verified|done|pass(?:ed)?|complete(?:d)?|finished)\b/i.test(low)) {
+    return /^done\b/i.test(low) ? "done" : "verified";
+  }
+  if (/^(?:in[_ -]?progress|working|editing|writing|running|active|fixing)\b/i.test(low)) {
+    return "in_progress";
+  }
+  if (/^(?:created|added)\b/i.test(low)) return "created";
+  if (/^(?:edited|updated|modified|written)\b/i.test(low)) return "edited";
+  return "pending";
+}
+
+/** Parse ANY model's `plan.files` (string or string[]) into clean, deduplicated PlanFileEntry[]. */
+export function parseCanonicalPlanFiles(rawFiles: unknown, workspace?: string): PlanFileEntry[] {
+  let text = "";
+  if (Array.isArray(rawFiles)) {
+    text = rawFiles.map((x) => String(x ?? "").trim()).filter(Boolean).join("\n");
+  } else if (typeof rawFiles === "string") {
+    text = rawFiles;
+  }
+  if (!text.trim()) return [];
+
+  const rawChunks = text.split(/[;\n]+/).map((c) => c.trim()).filter(Boolean);
+  const expanded: string[] = [];
+  for (const ch of rawChunks) {
+    // Support bare comma-separated file lists ("a.py, b.py, c.py") ONLY when no status/dash separator exists
+    if (
+      ch.includes(",") &&
+      !/[:—–|]/.test(ch) &&
+      !/\s+-\s+/.test(ch) &&
+      !/\(/.test(ch)
+    ) {
+      const parts = ch.split(",").map((p) => p.trim()).filter(Boolean);
+      if (parts.length > 1 && parts.every((p) => isLikelyFilePath(normalizePlanPath(p, workspace), ""))) {
+        expanded.push(...parts);
+        continue;
+      }
+    }
+    expanded.push(ch);
+  }
+
+  const entries: PlanFileEntry[] = [];
+  const byKey = new Map<string, number>();
+
+  for (const chunk of expanded) {
+    // Detect markdown checkbox completion before stripping decorations
+    const strippedLead = chunk
+      .replace(/^[│├└─┬┼┌┐┘┴\s]+/, "")
+      .replace(/^[-*•+]+\s+/, "")
+      .replace(/^\d+[.)]\s+/, "");
+    const cbMatch = /^\[([xX✓✔])\]\s*/.exec(strippedLead);
+    const checkboxDone = Boolean(cbMatch);
+    const withoutCb = strippedLead.replace(/^\[[^\]]*\]\s*/, "").trim();
+    if (!withoutCb || /^[-*•.,:;_\s]+$/.test(withoutCb)) continue;
+
+    const { rawPath, rest } = splitPathAndRest(withoutCb);
+    const cleanPath = normalizePlanPath(rawPath, workspace);
+    if (!isLikelyFilePath(cleanPath, rest)) continue;
+
+    const status = canonicalizeStatus(rest, checkboxDone);
+    const key = cleanPath.toLowerCase();
+    const item: PlanFileEntry = { path: cleanPath, key, status };
+    if (byKey.has(key)) {
+      entries[byKey.get(key)!] = item;
+    } else {
+      byKey.set(key, entries.length);
+      entries.push(item);
+    }
+  }
+  return entries;
+}
+
+export function formatCanonicalPlanFiles(entries: PlanFileEntry[]): string {
+  return entries.map((e) => `${e.path}: ${e.status}`).join("\n");
+}
+
+/** Boundary-safe path match:
+ *  1) Exact normalized relative path (`engine/activations.py === engine/activations.py`)
+ *  2) Subfolder-prefixed write (`neural_network_studio/engine/activations.py` ends with `/engine/activations.py`)
+ *  3) Reverse suffix match when plan includes project prefix and target has a dir segment or unique basename. */
+export function matchesPlanEntry(
+  planKey: string,
+  targetKey: string,
+  basenameCounts: Map<string, number>,
+): boolean {
+  if (!planKey || !targetKey) return false;
+  if (targetKey === planKey) return true;
+  if (targetKey.endsWith("/" + planKey)) return true;
+  if (planKey.endsWith("/" + targetKey)) {
+    if (targetKey.includes("/")) return true;
+    const base = targetKey.split("/").pop() || "";
+    if (base && (basenameCounts.get(base) ?? 0) === 1) return true;
+  }
+  return false;
+}
+
+export function isTerminalDoneStatus(status: string): boolean {
+  return TERMINAL_DONE_RE.test(String(status || "").trim());
+}

@@ -14,6 +14,14 @@ import { ToolError, type Tool, type ToolContext } from "../types";
 import { getCwd } from "../runtime";
 import { probeSystemEnv, formatSysEnv, type SysEnv } from "../sysprobe";
 import { extractSpawnPorts, teardownSpawned } from "./teardown";
+import {
+  parseCanonicalPlanFiles,
+  formatCanonicalPlanFiles,
+  normalizePlanPath,
+  normalizeOpenIssueText,
+  matchesPlanEntry,
+  isTerminalDoneStatus,
+} from "./taskplan";
 import { commitSnapshot, lastSnapshotHash } from "../snapshot";
 import { estimateMessagesTokens, estimateTokens } from "../tokens";
 import { createSubagent, createReviewerSubagent, runParallelWorkers, type ParallelWorkerTask } from "./subagent";
@@ -1126,61 +1134,35 @@ export class Agent {
    * (the server sidecar persists it). Best-effort: unknown formats and
    * non-pending statuses pass through untouched. */
   private relPlanKey(raw: string): string {
-    let s = String(raw || "")
-      .trim()
-      .replace(/^[-*•]\s+/, "")
-      .replace(/^\d+[.)]\s+/, "")
-      .replace(/^[`"']+|[`"']+$/g, "")
-      .trim()
-      .replace(/\\/g, "/");
-    const ws = getCwd().replace(/\\/g, "/").replace(/\/+$/, "");
-    if (ws && s.toLowerCase().startsWith(ws.toLowerCase() + "/")) {
-      s = s.slice(ws.length + 1);
-    }
-    return s.replace(/^\.\//, "").toLowerCase();
+    return normalizePlanPath(raw, getCwd()).toLowerCase();
   }
 
   private updateTaskFileStatuses(paths: Iterable<string>, nextStatus: "created" | "edited" | "done"): boolean {
     const s = this.taskState;
     if (!s || !s.files) return false;
-    const targets = new Set([...paths].map((p) => this.relPlanKey(p)).filter(Boolean));
-    if (!targets.size) return false;
+    const targets = [...new Set([...paths].map((p) => this.relPlanKey(p)).filter(Boolean))];
+    if (!targets.length) return false;
+    const entries = parseCanonicalPlanFiles(s.files, getCwd());
+    if (!entries.length) return false;
+
+    const baseCounts = new Map<string, number>();
+    for (const e of entries) {
+      const base = e.key.split("/").pop() || "";
+      if (base) baseCounts.set(base, (baseCounts.get(base) ?? 0) + 1);
+    }
+
     let changed = false;
-    const sep = s.files.includes("\n") && !s.files.includes(";") ? "\n" : ";";
-    const entries = s.files.split(/[;\n]+/).map((e) => e.trim()).filter((e) => e && !/^[-*•.,:;_\s]+$/.test(e));
-    const updated = entries.map((entry) => {
-      const idx = entry.lastIndexOf(":");
-      let pathPart = entry;
-      let status = "";
-      if (idx > 1) {
-        const after = entry.slice(idx + 1).trim();
-        if (after && !after.startsWith("\\") && !after.startsWith("/")) {
-          pathPart = entry.slice(0, idx);
-          status = after.toLowerCase();
-        }
-      }
-      const key = this.relPlanKey(pathPart);
-      if (!key || !targets.has(key)) return entry;
-      const alreadyVerified = /^(?:verified|done|pass(?:ed)?|complete(?:d)?|finished)$/i.test(status);
-      if (alreadyVerified || status === nextStatus) return entry;
+    for (const e of entries) {
+      if (!targets.some((t) => matchesPlanEntry(e.key, t, baseCounts))) continue;
+      if (isTerminalDoneStatus(e.status) || e.status === nextStatus) continue;
+      e.status = nextStatus;
       changed = true;
-      const cleanPath = pathPart
-        .trim()
-        .replace(/^[-*•]+(?:\s+|$)/, "")
-        .replace(/^\d+[.)]\s+/, "")
-        .replace(/^[`"']+|[`"']+$/g, "")
-        .trim();
-      return `${cleanPath}: ${nextStatus}`;
-    });
+    }
+
     const allVerified =
       nextStatus === "done" &&
-      updated.length > 0 &&
-      updated.every((entry) => {
-        const idx = entry.lastIndexOf(":");
-        if (idx <= 1) return false;
-        const st = entry.slice(idx + 1).trim().toLowerCase();
-        return /^(?:verified|done|pass(?:ed)?|complete(?:d)?|finished)$/i.test(st);
-      });
+      entries.length > 0 &&
+      entries.every((e) => isTerminalDoneStatus(e.status));
     if (allVerified) {
       if (s.openIssue) {
         s.openIssue = "";
@@ -1192,7 +1174,7 @@ export class Agent {
       }
     }
     if (changed) {
-      s.files = updated.join(sep === ";" ? "; " : "\n");
+      s.files = formatCanonicalPlanFiles(entries);
       this.ui.taskPlanUpdated?.({ ...s });
     }
     return changed;
@@ -4012,11 +3994,37 @@ export class Agent {
         const grab = (k: string, cap: number) =>
           typeof call.args[k] === "string" ? (call.args[k] as string).trim().slice(0, cap) : "";
         if (grab("objective", 400)) s.objective = grab("objective", 400);
-        const rawFiles = grab("files", 2400).replace(/(?:^|\n)\s*[-*•]+\s*$/g, "").trim();
-        if (rawFiles) s.files = rawFiles;
+        const rawFilesInput = Array.isArray(call.args.files)
+          ? (call.args.files as unknown[]).map((x) => String(x ?? "").trim()).filter(Boolean).join("\n").slice(0, 2400)
+          : grab("files", 2400);
+        if (rawFilesInput) {
+          const parsed = parseCanonicalPlanFiles(rawFilesInput, getCwd());
+          if (parsed.length) {
+            // Preserve live progress if model re-calls `plan` after already writing files this session
+            if (this.sessionFiles.size > 0) {
+              const baseCounts = new Map<string, number>();
+              for (const e of parsed) {
+                const base = e.key.split("/").pop() || "";
+                if (base) baseCounts.set(base, (baseCounts.get(base) ?? 0) + 1);
+              }
+              const sessionEntries = [...this.sessionFiles.entries()].map(([p, st]) => ({
+                key: this.relPlanKey(p),
+                st,
+                verified: this.verifiedFiles.has(p),
+              }));
+              for (const e of parsed) {
+                if (e.status !== "pending") continue;
+                const hit = sessionEntries.find((se) => matchesPlanEntry(e.key, se.key, baseCounts));
+                if (hit) e.status = hit.verified ? "done" : hit.st;
+              }
+            }
+            s.files = formatCanonicalPlanFiles(parsed);
+          } else {
+            s.files = rawFilesInput.replace(/(?:^|\n)\s*[-*•]+\s*$/g, "").trim();
+          }
+        }
         if (grab("next_step", 300)) s.nextStep = grab("next_step", 300);
-        const rawIssue = grab("open_issue", 300);
-        s.openIssue = /^(?:none|n\/a|null|nil|no|empty|-+|—+|لا\s*يوجد|لا)\.?\s*$/i.test(rawIssue) ? "" : rawIssue;
+        s.openIssue = normalizeOpenIssueText(grab("open_issue", 300));
         this.ui.toolStarted("plan", call.args);
         this.ui.toolDone("plan", call.args, false);
         this.ui.taskPlanUpdated?.({ ...s });

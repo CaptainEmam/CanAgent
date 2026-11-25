@@ -1540,6 +1540,77 @@ const baseCfg = {
         st26l.openIssue === "" && st26l.nextStep === "All planned files verified" && vm26l.isDone && !vm26l.hasError,
         `taskplan 26l: clears stale round-1 openIssue & updates nextStep once all files are verified (${JSON.stringify(st26l)})`,
       );
+
+      // 26m) Model-agnostic canonicalizer: exact neural_network payload (em-dash descriptions, folder header, subfolder writes)
+      a26.setTaskState({
+        objective: "Build neural_network_studio",
+        files:
+          "- project: neural_network_studio/\n" +
+          "- main.py — single entry point\n" +
+          "- engine/__init__.py\n" +
+          "- engine/neural_network.py — feedforward NN from scratch (NumPy)\n" +
+          "- engine/activations.py — ReLU, Sigmoid, Tanh, Softmax\n" +
+          "- gui/__init__.py\n" +
+          "- requirements.txt",
+        nextStep: "Create project structure",
+        openIssue: "Starting from scratch",
+      });
+      const before26m = parseTaskPlan(a26.getTaskState(), tmp26);
+      a26.updateTaskFileStatuses([
+        path.join(tmp26, "neural_network_studio", "engine", "__init__.py"),
+        path.join(tmp26, "neural_network_studio", "engine", "activations.py"),
+        path.join(tmp26, "neural_network_studio", "engine", "neural_network.py"),
+      ], "created");
+      const mid26m = parseTaskPlan(a26.getTaskState(), tmp26);
+      assert(
+        before26m.total === 6 && !before26m.items.some((i) => i.file === "project") &&
+        before26m.items[0].file === "main.py" &&
+        before26m.items[3].file === "engine/activations.py" &&
+        mid26m.done === 3 &&
+        mid26m.items.find((i) => i.file === "engine/__init__.py")?.key === "created" &&
+        mid26m.items.find((i) => i.file === "engine/activations.py")?.key === "created" &&
+        mid26m.items.find((i) => i.file === "engine/neural_network.py")?.key === "created" &&
+        mid26m.items.find((i) => i.file === "gui/__init__.py")?.state === "pending",
+        `taskplan 26m: filters folder header, strips em-dash desc, matches subfolder writes without __init__.py collision (total=${before26m.total}, done=${mid26m.done})`,
+      );
+
+      // 26n) Exotic multi-model formats: bold/backticks, checkboxes, tree glyphs, parentheses, commas, Dockerfile, array input
+      const exotic = parseTaskPlan({
+        objective: "Multi-model formats",
+        files: [
+          "1. **src/app.ts** (in_progress)",
+          "- [x] `src/done.ts`",
+          "- [ ] src/todo.ts - pending task",
+          "├── src/tree.ts | created",
+          "a.py, b.py",
+          "Dockerfile",
+          "folder: src/",
+        ],
+        nextStep: "Ship",
+        openIssue: "",
+      });
+      assert(
+        exotic.total === 7 &&
+        exotic.items.find((i) => i.file === "src/app.ts")?.state === "active" &&
+        exotic.items.find((i) => i.file === "src/done.ts")?.key === "verified" &&
+        exotic.items.find((i) => i.file === "src/todo.ts")?.state === "pending" &&
+        exotic.items.find((i) => i.file === "src/tree.ts")?.key === "created" &&
+        exotic.items.some((i) => i.file === "a.py") &&
+        exotic.items.some((i) => i.file === "b.py") &&
+        exotic.items.some((i) => i.file === "Dockerfile") &&
+        !exotic.items.some((i) => i.file === "folder"),
+        `taskplan 26n: parses bold, checkboxes, tree glyphs, parens, commas, Dockerfile, and arrays (${JSON.stringify(exotic.items.map((x) => x.file + ':' + x.key))})`,
+      );
+
+      // 26o) Canonical ingest syncs already-written sessionFiles when model re-calls plan mid-turn
+      const { parseCanonicalPlanFiles } = require("../dist/agent/taskplan.js");
+      const parsed26o = parseCanonicalPlanFiles("- app/my-service.py — main service\n- app/sub-dir/helper-util.py: pending", tmp26);
+      assert(
+        parsed26o.length === 2 &&
+        parsed26o[0].path === "app/my-service.py" && parsed26o[0].status === "pending" &&
+        parsed26o[1].path === "app/sub-dir/helper-util.py" && parsed26o[1].status === "pending",
+        `taskplan 26o: preserves hyphenated filenames intact while stripping spaced dashes (${JSON.stringify(parsed26o)})`,
+      );
     } finally {
       setWorkspace(prev26);
       fs.rmSync(tmp26, { recursive: true, force: true });
