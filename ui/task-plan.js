@@ -51,6 +51,13 @@
     return s;
   }
 
+  function isRealIssueText(s) {
+    if (!s) return false;
+    return /(?:error|exception|fail(?:ed|ing|ure)?|traceback|crash|broken|blocked|refused|denied|timeout|missing|invalid|cannot|can't|unable|syntax|assert|bug|conflict|خطأ|فشل|مشكلة|معطل|تعذر)/i.test(
+      s,
+    );
+  }
+
   function splitPathAndRest(chunk) {
     const s = String(chunk || "").trim();
     let bestIdx = -1;
@@ -176,7 +183,8 @@
 
     const total = items.length;
     const done = items.filter((it) => it.state === "done").length;
-    const hasError = items.some((it) => it.state === "error") || Boolean(openIssue);
+    const openIssueIsError = Boolean(openIssue) && isRealIssueText(openIssue);
+    const hasError = items.some((it) => it.state === "error") || openIssueIsError;
     const isDone = total > 0 && done === total && !hasError;
     const pct = total > 0 ? Math.round((done / total) * 100) : 0;
 
@@ -184,6 +192,7 @@
       objective,
       nextStep,
       openIssue,
+      openIssueIsError,
       items,
       total,
       done,

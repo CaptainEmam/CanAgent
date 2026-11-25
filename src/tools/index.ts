@@ -2473,7 +2473,7 @@ export const planTool: Tool = {
       objective: "The user's goal, one line",
       files: "Per-file status, one compact line: path: created/edited/verified/test-RED; ...",
       next_step: "The single next concrete action",
-      open_issue: "The current blocking error (or empty string)",
+      open_issue: "Optional: only set when an actual error, failing test, or blocker occurs; omit otherwise",
     },
   },
   run: async () => ({ output: "task state updated" }), // intercepted on the Agent

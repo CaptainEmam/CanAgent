@@ -4041,7 +4041,9 @@ export class Agent {
           }
         }
         if (grab("next_step", 300)) s.nextStep = grab("next_step", 300);
-        s.openIssue = normalizeOpenIssueText(grab("open_issue", 300));
+        if (typeof call.args.open_issue === "string") {
+          s.openIssue = normalizeOpenIssueText(grab("open_issue", 300));
+        }
         this.ui.toolStarted("plan", call.args);
         this.ui.toolDone("plan", call.args, false);
         this.ui.taskPlanUpdated?.({ ...s });

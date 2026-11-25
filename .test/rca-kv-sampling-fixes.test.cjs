@@ -1632,6 +1632,28 @@ const baseCfg = {
         end26p.isDone && end26p.items.every((i) => i.key === "verified"),
         `taskplan 26p: auto-populates files when plan only listed a folder & hides 'None yet' (mid=${mid26p.done}/${mid26p.total}, endDone=${end26p.isDone})`,
       );
+
+      // 26q) plan.open_issue is OPTIONAL in tool schema & neutral notes never render as red errors or block isDone
+      const planSchema = a26.toolSchemas().find((s) => s.function.name === "plan");
+      const reqFields = planSchema?.function?.parameters?.required || [];
+      const vmNote = parseTaskPlan({
+        objective: "Build studio",
+        files: "main.py: verified",
+        nextStep: "Done",
+        openIssue: "Starting from scratch — no files exist yet",
+      });
+      const vmRealErr = parseTaskPlan({
+        objective: "Build studio",
+        files: "main.py: created",
+        nextStep: "Fix import",
+        openIssue: "ModuleNotFoundError: No module named httpx",
+      });
+      assert(
+        !reqFields.includes("open_issue") &&
+        vmNote.openIssueIsError === false && vmNote.hasError === false && vmNote.isDone === true &&
+        vmRealErr.openIssueIsError === true && vmRealErr.hasError === true && vmRealErr.isDone === false,
+        `taskplan 26q: plan.open_issue is optional in schema and separates neutral notes from real errors (required=${JSON.stringify(reqFields)})`,
+      );
     } finally {
       setWorkspace(prev26);
       fs.rmSync(tmp26, { recursive: true, force: true });

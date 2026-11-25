@@ -6126,13 +6126,16 @@ function renderTopRightTaskPlan(state, opts) {
     if (vm.nextStep || vm.openIssue) {
       footEl.classList.remove("hidden");
       const nextLbl = isAr ? "الخطوة الحالية:" : "Current step:";
-      const issueLbl = isAr ? "مشكلة مفتوحة:" : "Open issue:";
+      const issueLbl = vm.openIssueIsError
+        ? (isAr ? "مشكلة مفتوحة:" : "Open issue:")
+        : (isAr ? "ملاحظة:" : "Note:");
+      const issueCls = vm.openIssueIsError ? "tp-pop-issue" : "tp-pop-note";
       const nextText = (isAr && vm.nextStep === "All planned files verified")
         ? "تم التحقق من جميع الملفات المخططة"
         : vm.nextStep;
       footEl.innerHTML =
         (nextText ? `<div><strong>${esc(nextLbl)}</strong> ${esc(nextText)}</div>` : "") +
-        (vm.openIssue ? `<div class="tp-pop-issue"><strong>${esc(issueLbl)}</strong> ${esc(vm.openIssue)}</div>` : "");
+        (vm.openIssue ? `<div class="${issueCls}"><strong>${esc(issueLbl)}</strong> ${esc(vm.openIssue)}</div>` : "");
     } else {
       footEl.classList.add("hidden");
       footEl.innerHTML = "";
