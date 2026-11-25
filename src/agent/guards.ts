@@ -826,18 +826,19 @@ export class ReadSpiralGuard {
     toolNames: string[];
     touchedCode: boolean;
     verifiedGreen: boolean;
+    verifiedFailed?: boolean;
   }): ReadSpiralVerdict {
-    const { toolNames, touchedCode, verifiedGreen } = input;
+    const { toolNames, touchedCode, verifiedGreen, verifiedFailed } = input;
     if (toolNames.length === 0) return { ...NO_SPIRAL };
 
     const isDiscoveryOnly = toolNames.every((n) => DISCOVERY_TOOLS.has(n));
     const grepCalls = toolNames.filter((n) => n === "grep").length;
 
-    if (verifiedGreen) {
+    if (verifiedGreen && !verifiedFailed) {
       this.greenVerified = true;
       this.postGreenDiscovery = 0;
       this.postGreenNudged = false;
-    } else if (touchedCode) {
+    } else if (touchedCode || verifiedFailed) {
       this.greenVerified = false;
       this.postGreenDiscovery = 0;
       this.postGreenNudged = false;

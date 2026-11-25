@@ -1411,6 +1411,25 @@ const baseCfg = {
       np.includes("120-250 lines") && np.includes("tests/runtests.py") && np.includes("stop exploring immediately"),
       "prompt 25s: nativeSystemPrompt includes wider reads, native test runner, and stop-when-verified guidance",
     );
+
+    // 25t) ReadSpiralGuard resets greenVerified immediately on verifiedFailed=true (never emits false post-green nudge while tests are red!)
+    const gFail = new ReadSpiralGuard();
+    gFail.observe({ toolNames: ["bash"], touchedCode: false, verifiedGreen: true });
+    gFail.observe({ toolNames: ["bash"], touchedCode: false, verifiedGreen: false, verifiedFailed: true });
+    let falsePostGreen = false;
+    for (let i = 1; i <= 7; i++) {
+      const vr = gFail.observe({ toolNames: ["read"], touchedCode: false, verifiedGreen: false });
+      if (vr.reason === "post-green") falsePostGreen = true;
+    }
+    assert(!falsePostGreen, "spiral 25t: verifiedFailed resets greenVerified so 6+ read rounds never emit false post-green nudge");
+
+    // 25u) TestMate detects pytest on requirements.txt + tests/ and on tests/ + hasPyTests()
+    const pyReq = detectTestFramework("C:\\nn", mkProbe(["requirements.txt", "tests"]));
+    const pyRaw = detectTestFramework("C:\\nn", { exists: (r) => r === "tests", packageJson: null, hasPyTests: () => true });
+    assert(
+      pyReq && pyReq.id === "pytest" && pyRaw && pyRaw.id === "pytest",
+      "testmate 25u: detects pytest on requirements.txt+tests/ and tests/ with test_*.py",
+    );
   }
 
   /* ── 26) Top-Right Live Task Plan parser + ServerUi task-plan event ── */
@@ -1706,6 +1725,68 @@ const baseCfg = {
         vm26r.items.find((i) => i.file === "engine.py")?.state === "pending" &&
         vm26r.items.find((i) => i.file === "tests/test_nn.py")?.state === "pending",
         `taskplan 26r: clamps fabricated plan statuses to pending until real write/verify lands (done=${vm26r?.done}/${vm26r?.total}, items=${JSON.stringify(vm26r?.items?.map((x) => x.file + ':' + x.key))})`,
+      );
+
+      // 26s) markTaskTestFailure marks failed test file test-RED + real openIssue; passing verification restores green
+      a26.setTaskState({
+        objective: "Build NN Studio",
+        files: "neural_network.py: created\ntests/test_nn.py: created",
+        nextStep: "Run tests",
+        openIssue: "",
+      });
+      a26.markTaskTestFailure(["FAILED tests/test_nn.py::test_xor\n=== 1 failed, 5 passed in 0.4s ==="]);
+      const red26s = parseTaskPlan(a26.getTaskState(), tmp26);
+      a26.markTaskFilesDone(["neural_network.py", "tests/test_nn.py"]);
+      const green26s = parseTaskPlan(a26.getTaskState(), tmp26);
+      assert(
+        red26s.hasError && !red26s.isDone &&
+        red26s.items.find((i) => i.file === "tests/test_nn.py")?.state === "error" &&
+        red26s.openIssue.includes("1 failed") &&
+        green26s.isDone && !green26s.hasError && green26s.openIssue === "",
+        `taskplan 26s: reflects red test failure then restores green on pass (redErr=${red26s.hasError}, greenDone=${green26s.isDone})`,
+      );
+
+      // 26t) Mid-turn overlapping sub-plan merges with existing project files instead of erasing them
+      a26r.setTaskState({
+        objective: "Build full app",
+        files: "main.py: created\napp.py: created\nengine.py: created\ntests/test_nn.py: created",
+        nextStep: "Test",
+        openIssue: "",
+      });
+      let step26t = 0;
+      a26r.provider = {
+        chatTools: async () => {
+          if (step26t === 0) {
+            step26t++;
+            return {
+              content: "",
+              toolCalls: [{
+                id: "p2",
+                name: "plan",
+                args: {
+                  objective: "Fix engine bug",
+                  files: "engine.py: in_progress\ntests/test_nn.py: test-RED",
+                  next_step: "Fix engine.py",
+                },
+              }],
+            };
+          }
+          return { content: "Sub-plan recorded.", toolCalls: [] };
+        },
+        chatToolsStream: async (_m, _t, onDelta) => {
+          const r = await a26r.provider.chatTools();
+          if (r.content) onDelta(r.content);
+          return r;
+        },
+      };
+      await a26r.run("Fix engine bug");
+      const vm26t = parseTaskPlan(a26r.getTaskState(), tmp26);
+      assert(
+        vm26t && vm26t.total === 4 &&
+        vm26t.items.some((i) => i.file === "main.py") &&
+        vm26t.items.some((i) => i.file === "app.py") &&
+        vm26t.items.find((i) => i.file === "tests/test_nn.py")?.state === "error",
+        `taskplan 26t: overlapping sub-plan preserves existing project files (total=${vm26t?.total})`,
       );
     } finally {
       setWorkspace(prev26);

@@ -36,6 +36,8 @@ export interface FsProbe {
   exists: (relPath: string) => boolean;
   /** package.json parsed (or null when absent/unparsable) */
   packageJson: Record<string, unknown> | null;
+  /** Optional check: does tests/ or test/ contain Python test_*.py / *_test.py files? */
+  hasPyTests?: () => boolean;
 }
 
 /** Pure detection from workspace markers, in priority order. */
@@ -76,13 +78,21 @@ export function detectTestFramework(cwd: string, probe: FsProbe): TestFramework 
       because: "tests/runtests.py runner found",
     };
   }
-  // 1c) Standard modern Python layout: pyproject.toml + tests/
-  if (probe.exists("pyproject.toml") && (probe.exists("tests") || probe.exists("test"))) {
+  // 1c) Standard Python layout: pyproject.toml / requirements.txt / setup.py / test_*.py + tests/
+  const hasTestsDir = probe.exists("tests") || probe.exists("test");
+  if (
+    hasTestsDir &&
+    (probe.exists("pyproject.toml") ||
+      probe.exists("requirements.txt") ||
+      probe.exists("setup.py") ||
+      probe.exists("setup.cfg") ||
+      probe.hasPyTests?.() === true)
+  ) {
     return {
       id: "pytest",
       fullCommand: "python -m pytest -q",
       targetCommand: (files) => `python -m pytest -q ${files.map((f) => `"${f}"`).join(" ")}`,
-      because: "pytest markers found (pytest.ini/conftest.py/tests layout)",
+      because: "Python project with tests/ directory found",
     };
   }
   // 2) JS runners — explicit devDependency beats the generic npm script

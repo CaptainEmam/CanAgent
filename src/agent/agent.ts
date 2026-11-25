@@ -1204,6 +1204,49 @@ export class Agent {
     }
   }
 
+  /** Reflect a real failing verification run in Task Plan so the UI never shows
+   *  false green progress while tests are red. Marks failed test files as `test-RED`
+   *  and records a crisp 1-line failure summary in `openIssue`. */
+  private markTaskTestFailure(roundOutputs: string[]): void {
+    const s = this.taskState;
+    if (!s) return;
+    const joined = roundOutputs.join("\n");
+    const summaryMatch =
+      /(\d+\s+failed(?:,\s*\d+\s+passed)?|\d+\s+errors?)/i.exec(joined) ||
+      /(AssertionError[^\n]{0,120}|ModuleNotFoundError[^\n]{0,120}|ImportError[^\n]{0,120}|SyntaxError[^\n]{0,120})/i.exec(joined);
+    const failedFiles: string[] = [];
+    for (const m of joined.matchAll(/FAILED\s+([^\s:]+?\.py)\b/g)) {
+      const norm = normalizePlanPath(m[1], getCwd()).toLowerCase();
+      if (norm && !failedFiles.includes(norm)) failedFiles.push(norm);
+    }
+    let changed = false;
+    const entries = parseCanonicalPlanFiles(s.files || "", getCwd());
+    if (entries.length && failedFiles.length) {
+      const baseCounts = new Map<string, number>();
+      for (const e of entries) {
+        const base = e.key.split("/").pop() || "";
+        if (base) baseCounts.set(base, (baseCounts.get(base) ?? 0) + 1);
+      }
+      for (const e of entries) {
+        if (failedFiles.some((f) => matchesPlanEntry(e.key, f, baseCounts))) {
+          if (e.status !== "test-RED") {
+            e.status = "test-RED";
+            changed = true;
+          }
+        }
+      }
+      if (changed) s.files = formatCanonicalPlanFiles(entries);
+    }
+    const nextIssue = summaryMatch ? `Tests failed: ${summaryMatch[1].trim()}` : "Verification failed";
+    if (s.openIssue !== nextIssue) {
+      s.openIssue = nextIssue;
+      changed = true;
+    }
+    if (changed) {
+      this.ui.taskPlanUpdated?.({ ...s });
+    }
+  }
+
   /* ── ROADMAP 2.4 — cloud rescue (opt-in, advice-mode) ─────────────
    * Called at the dead-round give-up sites. Max ONE per turn; any failure
    * returns null and the honest give-up proceeds untouched. The payload is
@@ -2894,7 +2937,10 @@ export class Agent {
           !roundOutputs[i].startsWith("NO TEST FRAMEWORK DETECTED") &&
           !verificationOutputOk(roundOutputs[i]),
       );
-      if (redVerifyThisRound) guards.armRed(); // R7: lone-red rounds arm too (guard-sim S3b)
+      if (redVerifyThisRound) {
+        guards.armRed(); // R7: lone-red rounds arm too (guard-sim S3b)
+        this.markTaskTestFailure(roundOutputs);
+      }
       let verifiedGreenThisRound = false;
       if (roundHasFailure) {
         // the latest state has an error → nothing written this turn is
@@ -3176,6 +3222,7 @@ export class Agent {
               toolNames: roundCalls.map((c) => c.name),
               touchedCode,
               verifiedGreen: Boolean(vres.success || verifiedGreenThisRound),
+              verifiedFailed: Boolean(redVerifyThisRound || roundHasFailure),
             });
             if (sv.inject) {
               this.history.push({ role: "user", content: sv.inject });
@@ -4052,7 +4099,28 @@ export class Agent {
                 e.status = "pending";
               }
             }
-            s.files = formatCanonicalPlanFiles(parsed);
+            // Merge with existing active project files when this `plan` call is
+            // a sub-plan / bugfix subset of the SAME project (at least one overlapping
+            // file), so mid-turn debugging never erases already-built project files.
+            const prevEntries = parseCanonicalPlanFiles(s.files || "", getCwd());
+            let merged = parsed;
+            if (prevEntries.length > parsed.length) {
+              const prevBaseCounts = new Map<string, number>();
+              for (const pe of prevEntries) {
+                const b = pe.key.split("/").pop() || "";
+                if (b) prevBaseCounts.set(b, (prevBaseCounts.get(b) ?? 0) + 1);
+              }
+              const overlaps = parsed.some((ne) => prevEntries.some((pe) => matchesPlanEntry(pe.key, ne.key, prevBaseCounts)));
+              if (overlaps) {
+                merged = prevEntries.map((pe) => ({ ...pe }));
+                for (const ne of parsed) {
+                  const idx = merged.findIndex((pe) => matchesPlanEntry(pe.key, ne.key, prevBaseCounts));
+                  if (idx >= 0) merged[idx].status = ne.status;
+                  else merged.push(ne);
+                }
+              }
+            }
+            s.files = formatCanonicalPlanFiles(merged);
           } else {
             s.files = rawFilesInput.replace(/(?:^|\n)\s*[-*•]+\s*$/g, "").trim();
           }

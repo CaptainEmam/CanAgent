@@ -664,7 +664,7 @@ const readTool: Tool = {
     parameters: {
       path: "File path, absolute or relative to project root",
       offset: "1-based line number to start from (optional)",
-      limit: "max lines to show, default 2000 (optional)",
+      limit: "max lines to show — prefer wide 150-250 line windows instead of tiny 10-30 line slices (optional)",
       allow_full: "Optional boolean — bypass the ast_read-first rule and read the whole file",
     },
   },
@@ -692,9 +692,13 @@ const readTool: Tool = {
     if (!args.offset && args.limit === undefined && !allowFull) {
       const lineCount = content.split("\n").length;
       if (lineCount > 300) {
+        const chunkHint =
+          lineCount <= 550
+            ? ` (e.g. offset=1, limit=250 then offset=251, limit=${lineCount - 250})`
+            : " (use wide windows: limit=150-250, NOT tiny 10-30 line slices)";
         throw new ToolError(
           `REFUSED: ${p} is ${lineCount} lines. You MUST call ast_read FIRST to get the TOC, ` +
-            "then read specific symbols or use offset/limit. " +
+            `then read specific symbols or use offset/limit${chunkHint}. ` +
             "To read the entire file anyway, pass allow_full: true.",
         );
       }
@@ -1927,6 +1931,16 @@ const runTestsTool: Tool = {
           return null;
         }
       })(),
+      hasPyTests: () => {
+        for (const dirName of ["tests", "test"]) {
+          const dir = path.join(ctx.cwd, dirName);
+          try {
+            if (!fs.statSync(dir).isDirectory()) continue;
+            if (fs.readdirSync(dir).some((f) => /^(?:test_.*\.py|.*_test\.py)$/i.test(f))) return true;
+          } catch { /* ignore */ }
+        }
+        return false;
+      },
     };
     const fw = detectTestFramework(ctx.cwd, probe);
     if (!fw) {
