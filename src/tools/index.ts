@@ -2471,7 +2471,7 @@ export const planTool: Tool = {
       "Update YOUR task state (objective / files / next step / open issue). The latest state is always re-injected to you as [TASK STATE] and survives context compaction. Call it at every meaningful milestone: file created, tests pass/fail, decision made, next step changed.",
     parameters: {
       objective: "The user's goal, one line",
-      files: "Per-file status, one compact line: path: created/edited/verified/test-RED; ...",
+      files: "Per-file status, one compact line: path: pending|in_progress|created|edited|verified|test-RED; ... (start new files as pending)",
       next_step: "The single next concrete action",
       open_issue: "Optional: only set when an actual error, failing test, or blocker occurs; omit otherwise",
     },

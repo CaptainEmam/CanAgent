@@ -1654,6 +1654,59 @@ const baseCfg = {
         vmRealErr.openIssueIsError === true && vmRealErr.hasError === true && vmRealErr.isDone === false,
         `taskplan 26q: plan.open_issue is optional in schema and separates neutral notes from real errors (required=${JSON.stringify(reqFields)})`,
       );
+
+      // 26r) Ground-truth enforcement: model claiming `: created` / `: verified` on round 1 before writing files clamps to `pending`
+      const a26r = new Agent26({
+        ...DEF26,
+        nativeTools: true,
+        permissions: { bash: "allow", write: "allow", edit: "allow" },
+      }, {
+        assistantStreamStart() { return { onDelta() {}, end() {} }; },
+        toolStarted() {}, toolStatus() {}, toolDone() {}, toolError() {}, warn() {},
+        approveTool: async () => true, renderMarkdown() {},
+      });
+      let step26r = 0;
+      a26r.provider = {
+        chatTools: async () => {
+          if (step26r === 0) {
+            step26r++;
+            return {
+              content: "",
+              toolCalls: [{
+                id: "p1",
+                name: "plan",
+                args: {
+                  objective: "Build NN Studio",
+                  files: "- main.py: created\n- engine.py: verified\n- tests/test_nn.py: created",
+                  next_step: "Start writing",
+                },
+              }],
+            };
+          }
+          if (step26r === 1) {
+            step26r++;
+            return {
+              content: "",
+              toolCalls: [{ id: "w1", name: "write", args: { path: "main.py", content: "print('hi')\n" } }],
+            };
+          }
+          return { content: "Done step 1.", toolCalls: [] };
+        },
+        chatToolsStream: async (_m, _t, onDelta) => {
+          const r = await a26r.provider.chatTools();
+          if (r.content) onDelta(r.content);
+          return r;
+        },
+      };
+      await a26r.run("Build NN Studio");
+      const vm26r = parseTaskPlan(a26r.getTaskState(), tmp26);
+      assert(
+        vm26r && vm26r.total === 3 && vm26r.done === 1 &&
+        vm26r.items.find((i) => i.file === "main.py")?.key === "created" &&
+        vm26r.items.find((i) => i.file === "engine.py")?.state === "pending" &&
+        vm26r.items.find((i) => i.file === "tests/test_nn.py")?.state === "pending",
+        `taskplan 26r: clamps fabricated plan statuses to pending until real write/verify lands (done=${vm26r?.done}/${vm26r?.total}, items=${JSON.stringify(vm26r?.items?.map((x) => x.file + ':' + x.key))})`,
+      );
     } finally {
       setWorkspace(prev26);
       fs.rmSync(tmp26, { recursive: true, force: true });

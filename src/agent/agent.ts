@@ -4017,22 +4017,39 @@ export class Agent {
         if (rawFilesInput) {
           const parsed = parseCanonicalPlanFiles(rawFilesInput, getCwd());
           if (parsed.length) {
-            // Preserve live progress if model re-calls `plan` after already writing files this session
-            if (this.sessionFiles.size > 0) {
-              const baseCounts = new Map<string, number>();
-              for (const e of parsed) {
-                const base = e.key.split("/").pop() || "";
-                if (base) baseCounts.set(base, (baseCounts.get(base) ?? 0) + 1);
-              }
-              const sessionEntries = [...this.sessionFiles.entries()].map(([p, st]) => ({
-                key: this.relPlanKey(p),
-                st,
-                verified: this.verifiedFiles.has(p),
-              }));
-              for (const e of parsed) {
-                if (e.status !== "pending") continue;
-                const hit = sessionEntries.find((se) => matchesPlanEntry(e.key, se.key, baseCounts));
-                if (hit) e.status = hit.verified ? "done" : hit.st;
+            // GROUND-TRUTH ENFORCEMENT (Deep RCA 2026-11-26): the model must NEVER
+            // fabricate `created`/`edited`/`verified`/`done` for files that have NOT
+            // actually been written or verified in this session (e.g. Qwen sent all 8
+            // files as `: created` on round 1 before a single write ran). Sync every
+            // entry against real tool-execution ledgers (`sessionFiles` & `verifiedFiles`):
+            // untouched files claiming completion clamp back to `pending`, while real
+            // written/verified files never lose their earned status on a mid-turn re-plan.
+            const baseCounts = new Map<string, number>();
+            for (const e of parsed) {
+              const base = e.key.split("/").pop() || "";
+              if (base) baseCounts.set(base, (baseCounts.get(base) ?? 0) + 1);
+            }
+            const sessionEntries = [...this.sessionFiles.entries()].map(([p, st]) => ({
+              key: this.relPlanKey(p),
+              st,
+              verified: this.verifiedFiles.has(p),
+            }));
+            for (const e of parsed) {
+              const hit = sessionEntries.find((se) => matchesPlanEntry(e.key, se.key, baseCounts));
+              if (hit) {
+                if (e.status === "pending" || e.status === "in_progress") {
+                  e.status = hit.verified ? "done" : hit.st;
+                } else if (isTerminalDoneStatus(e.status) && !hit.verified) {
+                  // Written, not yet verified by tests → keep honest `created`/`edited`
+                  e.status = hit.st;
+                }
+              } else if (
+                e.status === "created" ||
+                e.status === "edited" ||
+                isTerminalDoneStatus(e.status)
+              ) {
+                // Model claimed completion before any write/edit landed on disk → clamp to pending
+                e.status = "pending";
               }
             }
             s.files = formatCanonicalPlanFiles(parsed);
