@@ -3344,15 +3344,9 @@ function bindPanel() {
   bindBrowserToolbar();
 
   // COLLAPSE: hide the panel entirely; a floating chip reopens it
-  const setCollapsed = (c) => {
-    if (c && browserFullscreen) setBrowserFullscreen(false);
-    panel.classList.toggle("collapsed", c);
-    $("btn-panel-expand").classList.toggle("hidden", !c);
-    store.set("ca-panel-collapsed", c ? "1" : "");
-  };
-  $("btn-panel-collapse").onclick = () => setCollapsed(true);
-  $("btn-panel-expand").onclick = () => setCollapsed(false);
-  if (store.get("ca-panel-collapsed")) setCollapsed(true);
+  $("btn-panel-collapse").onclick = () => setRightPanelCollapsed(true, { persist: true });
+  $("btn-panel-expand").onclick = () => setRightPanelCollapsed(false, { persist: true });
+  if (store.get("ca-panel-collapsed")) setRightPanelCollapsed(true, { persist: false, fromTaskPlan: true });
 
   // RESIZE: drag the panel's inner edge → width (persisted, up to 75% of viewport)
   const maxPanelW = () => Math.max(520, Math.round(window.innerWidth * 0.75));
@@ -4141,12 +4135,7 @@ function handleEvent(ev) {
       // so the user sees live navigation/clicks without hijacking manual tab switches later
       if (typeof ev.name === "string" && ev.name.startsWith("browser_") && !browserAutoOpenedThisTurn) {
         browserAutoOpenedThisTurn = true;
-        const panel = $("activity-panel");
-        if (panel && panel.classList.contains("collapsed")) {
-          panel.classList.remove("collapsed");
-          if ($("btn-panel-expand")) $("btn-panel-expand").classList.add("hidden");
-          store.set("ca-panel-collapsed", "");
-        }
+        setRightPanelCollapsed(false, { persist: true });
         startBrowserStream._retried = false;
         if (S.panelTab !== "browser") openPtab("browser");
         else if (!browserStreamEs) startBrowserStream();
@@ -4544,6 +4533,18 @@ function handleEvent(ev) {
         evidenceTracker.feed({ type: "done", outcome: ev.stopped ? "stopped" : ev.outcome });
         try { appendEvidenceCard(evidenceTracker.snapshot()); } catch { /* card is best-effort */ }
         evidenceTracker = null;
+      }
+      // TASK PLAN AUTO-COLLAPSE ON COMPLETION: once a Build-mode task finishes
+      // cleanly, keep the green completed state visible briefly (~1.8s) and then
+      // fold it away (restoring the Right Sidebar if Task Plan had auto-hidden it).
+      if (
+        tpPopoverOpen &&
+        !ev.stopped &&
+        ev.outcome === "completed" &&
+        ev.mode !== "plan" &&
+        S.mode !== "plan"
+      ) {
+        scheduleTaskPlanAutoCollapse(1800);
       }
       // PLAN-TO-BUILD HANDOFF BAR: when a turn finishes cleanly in Plan mode,
       // offer a quiet one-click Approve & Build or Revise Plan bar below the reply.
@@ -5898,6 +5899,9 @@ async function loadSession(name) {
   S.activeSession = name;
   const { messages, taskState } = await r.json();
   renderRestored(messages, name);
+  setTaskPlanPopoverOpen(false, { restoreRightPanel: true });
+  tpAutoOpenedForSession = false;
+  tpUserDismissed = false;
   renderTopRightTaskPlan(taskState || null, { autoOpen: false });
   refreshSessions();
   scrollBottom();
@@ -5906,13 +5910,72 @@ async function loadSession(name) {
 /* ─── Top-Right Live Task Plan & Plan-to-Build Handoff ─────── */
 let tpPopoverOpen = false;
 let tpAutoOpenedForSession = false;
+let tpUserDismissed = false;
+let tpHidRightPanel = false;
+let tpAutoCollapseTimer = null;
 let tpLastState = null;
 
-function setTaskPlanPopoverOpen(open) {
+function setRightPanelCollapsed(collapsed, opts) {
+  const panel = $("activity-panel");
+  if (!panel) return;
+  const c = Boolean(collapsed);
+  const persist = opts?.persist !== false;
+  const fromTaskPlan = Boolean(opts?.fromTaskPlan);
+  if (c && browserFullscreen) setBrowserFullscreen(false);
+  panel.classList.toggle("collapsed", c);
+  if ($("btn-panel-expand")) $("btn-panel-expand").classList.toggle("hidden", !c);
+  if (persist) store.set("ca-panel-collapsed", c ? "1" : "");
+  // Mutual exclusion (Option A): opening the Right Sidebar (user click or browser
+  // auto-open) immediately collapses Task Plan so the two panels never overlap.
+  if (!c && !fromTaskPlan) {
+    tpHidRightPanel = false;
+    if (tpPopoverOpen) setTaskPlanPopoverOpen(false, { restoreRightPanel: false });
+  } else if (c && !fromTaskPlan) {
+    tpHidRightPanel = false;
+  }
+}
+
+function cancelTaskPlanAutoCollapse() {
+  if (tpAutoCollapseTimer) {
+    clearTimeout(tpAutoCollapseTimer);
+    tpAutoCollapseTimer = null;
+  }
+}
+
+function scheduleTaskPlanAutoCollapse(delayMs) {
+  cancelTaskPlanAutoCollapse();
+  tpAutoCollapseTimer = setTimeout(() => {
+    tpAutoCollapseTimer = null;
+    if (tpPopoverOpen && !S.busy) {
+      setTaskPlanPopoverOpen(false, { restoreRightPanel: true });
+    }
+  }, delayMs);
+}
+
+function setTaskPlanPopoverOpen(open, opts) {
   const pop = $("tp-popover");
   const trig = $("tp-trigger");
   if (!pop || !trig) return;
-  tpPopoverOpen = Boolean(open);
+  cancelTaskPlanAutoCollapse();
+  const next = Boolean(open);
+  if (next) {
+    if (opts?.manual) tpUserDismissed = false;
+    // Mutual exclusion (Option A): if the Right Sidebar is currently open,
+    // temporarily fold it while Task Plan is open (without overwriting user preference).
+    const panel = $("activity-panel");
+    if (panel && !panel.classList.contains("collapsed")) {
+      tpHidRightPanel = true;
+      setRightPanelCollapsed(true, { persist: false, fromTaskPlan: true });
+    }
+  } else {
+    if (opts?.manual) tpUserDismissed = true;
+    const shouldRestore = opts?.restoreRightPanel !== false && tpHidRightPanel;
+    tpHidRightPanel = false;
+    if (shouldRestore) {
+      setRightPanelCollapsed(false, { persist: false, fromTaskPlan: true });
+    }
+  }
+  tpPopoverOpen = next;
   pop.classList.toggle("hidden", !tpPopoverOpen);
   trig.classList.toggle("open", tpPopoverOpen);
   trig.setAttribute("aria-expanded", tpPopoverOpen ? "true" : "false");
@@ -5922,12 +5985,14 @@ function renderTopRightTaskPlan(state, opts) {
   const trig = $("tp-trigger");
   const pop = $("tp-popover");
   if (!trig || !pop || !window.CanTaskPlan) return;
+  cancelTaskPlanAutoCollapse();
   tpLastState = state || null;
   const vm = window.CanTaskPlan.parseTaskPlan(state, S.cwd || "");
   if (!vm) {
     trig.classList.add("hidden");
-    setTaskPlanPopoverOpen(false);
+    setTaskPlanPopoverOpen(false, { restoreRightPanel: true });
     tpAutoOpenedForSession = false;
+    tpUserDismissed = false;
     return;
   }
   const isAr = S.lang === "ar";
@@ -6001,7 +6066,7 @@ function renderTopRightTaskPlan(state, opts) {
     }
   }
 
-  if (opts?.autoOpen && !tpAutoOpenedForSession) {
+  if (opts?.autoOpen && !tpAutoOpenedForSession && !tpUserDismissed) {
     tpAutoOpenedForSession = true;
     setTaskPlanPopoverOpen(true);
   }
@@ -6049,20 +6114,17 @@ function appendPlanHandoffBar(replyEl) {
   scrollBottom();
 }
 
-// Bind Top-Right Task Plan trigger, close button, outside click, and Escape
+// Bind Top-Right Task Plan trigger, close button, and Escape.
+// Sticky by design: clicking elsewhere in the workspace NEVER collapses Task Plan
+// while you inspect chat cards — close it via the trigger, `–`, Escape, opening the
+// Right Sidebar, or let it auto-collapse cleanly when the Build turn completes.
 {
   const trig = $("tp-trigger");
-  const pop = $("tp-popover");
   const cls = $("tp-pop-close");
-  if (trig) trig.addEventListener("click", (e) => { e.stopPropagation(); setTaskPlanPopoverOpen(!tpPopoverOpen); });
-  if (cls) cls.addEventListener("click", () => setTaskPlanPopoverOpen(false));
-  document.addEventListener("click", (e) => {
-    if (tpPopoverOpen && pop && trig && !pop.contains(e.target) && !trig.contains(e.target)) {
-      setTaskPlanPopoverOpen(false);
-    }
-  });
+  if (trig) trig.addEventListener("click", (e) => { e.stopPropagation(); setTaskPlanPopoverOpen(!tpPopoverOpen, { manual: true }); });
+  if (cls) cls.addEventListener("click", () => setTaskPlanPopoverOpen(false, { manual: true }));
   document.addEventListener("keydown", (e) => {
-    if (e.key === "Escape" && tpPopoverOpen) setTaskPlanPopoverOpen(false);
+    if (e.key === "Escape" && tpPopoverOpen) setTaskPlanPopoverOpen(false, { manual: true });
   });
 }
 
