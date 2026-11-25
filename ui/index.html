@@ -103,12 +103,46 @@
           <span id="top-mode-badge" class="top-mode-badge mono">Build</span>
         </div>
         <div class="top-right">
+          <button type="button" id="tp-trigger" class="tp-trigger hidden" title="Show / Hide live task plan" aria-expanded="false">
+            <span class="tp-trig-ico">
+              <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M7.5 4.2h6M7.5 8.2h6M7.5 12.2h6"/>
+                <path d="M2.4 4.3l1.1 1.1 2-2.1M2.4 8.3l1.1 1.1 2-2.1M2.4 12.3l1.1 1.1 2-2.1"/>
+              </svg>
+            </span>
+            <span id="tp-trig-label">Task Plan</span>
+            <span class="tp-trig-count mono" id="tp-trig-count">0 / 0</span>
+            <span class="tp-trig-chev">
+              <svg viewBox="0 0 16 16" width="12.5" height="12.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 6.5 8 10l3.5-3.5"/></svg>
+            </span>
+          </button>
           <button type="button" id="top-style-pill" class="top-style-btn" data-i18n-title="cycleThemeTitle" title="Switch Dark / Light / System"></button>
           <button type="button" id="btn-panel-expand" class="icon-btn panel-expand hidden" title="Open side panel" aria-label="Open side panel">
             <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="2.5" width="12" height="11" rx="2"/><path d="M10 2.5v11"/></svg>
           </button>
         </div>
       </header>
+
+      <!-- Top-Right Floating Live Task Plan Card (reads straight from `plan` tool state) -->
+      <section class="tp-popover hidden" id="tp-popover" aria-label="Live Task Plan">
+        <div class="tp-pop-head">
+          <span class="tp-trig-ico">
+            <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M7.5 4.2h6M7.5 8.2h6M7.5 12.2h6"/>
+              <path d="M2.4 4.3l1.1 1.1 2-2.1M2.4 8.3l1.1 1.1 2-2.1M2.4 12.3l1.1 1.1 2-2.1"/>
+            </svg>
+          </span>
+          <span class="tp-pop-kicker" id="tp-pop-kicker">TASK PLAN</span>
+          <span class="tp-pop-count mono" id="tp-pop-count">0 / 0</span>
+          <button type="button" class="tp-pop-close" id="tp-pop-close" title="Collapse">
+            <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M4 8h8"/></svg>
+          </button>
+        </div>
+        <div class="tp-bar-track"><div class="tp-bar-fill" id="tp-bar-fill" style="width:0%"></div></div>
+        <div class="tp-pop-obj" id="tp-pop-obj" dir="auto"></div>
+        <div class="tp-pop-list" id="tp-pop-list"></div>
+        <div class="tp-pop-foot hidden" id="tp-pop-foot" dir="auto"></div>
+      </section>
 
       <!-- Mission Control live phase strip (auto-shown only in Mission theme) -->
       <div id="mission-strip" class="mission-strip hidden"></div>
@@ -877,6 +911,7 @@
   <script src="vendor/addon-fit.js"></script>
   <script src="vendor/lucide-tool-icons.js"></script>
   <script src="evidence-card.js"></script>
+  <script src="task-plan.js"></script>
   <script src="timeline-cards.js"></script>
   <script src="app.js"></script>
   <div id="model-picker" class="model-picker hidden"></div>

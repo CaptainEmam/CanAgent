@@ -726,6 +726,8 @@ async function refreshState() {
       $("mode-build").classList.toggle("active", S.mode !== "plan");
       $("mode-plan").classList.toggle("active", S.mode === "plan");
     }
+    document.querySelector(".composer-card")?.classList.toggle("plan-active", S.mode === "plan");
+    renderTopRightTaskPlan(st.taskState || null, { autoOpen: false });
     // VIDEO-SPEC composer chrome: mode pill + model pill follow server truth
     if (typeof $ !== "undefined" && $("mode-pill")) syncModeChrome(S.mode);
     syncModelPill();
@@ -762,6 +764,7 @@ async function loadHistory() {
   const setModeUi = (mode) => {
     $("mode-build").classList.toggle("active", mode !== "plan");
     $("mode-plan").classList.toggle("active", mode === "plan");
+    document.querySelector(".composer-card")?.classList.toggle("plan-active", mode === "plan");
     $("input").placeholder = mode === "plan"
       ? I18N[S.lang].planPlaceholder
       : I18N[S.lang].inputPlaceholder;
@@ -808,7 +811,7 @@ function bindUI() {
       for (let i = 0; i < 40 && S.busy; i++) await new Promise((r) => setTimeout(r, 250));
     }
     await baseFetch("/api/new", { method: "POST" });
-    chat.innerHTML = ""; tlReset(); S.activeSession = null; showWelcome(); refreshSessions();
+    chat.innerHTML = ""; tlReset(); S.activeSession = null; renderTopRightTaskPlan(null); showWelcome(); refreshSessions();
   };
   $("btn-settings").onclick = openSettings;
   $("btn-close-settings").onclick = closeSettings;
@@ -4374,6 +4377,10 @@ function handleEvent(ev) {
       handleWorkflowEvent(ev);
       break;
     }
+    case "task-plan": {
+      renderTopRightTaskPlan(ev.state || null, { autoOpen: true });
+      break;
+    }
     case "done": {
       stopThinking(); // freeze any live counter
       hideSpinner();
@@ -4463,6 +4470,18 @@ function handleEvent(ev) {
         evidenceTracker.feed({ type: "done", outcome: ev.stopped ? "stopped" : ev.outcome });
         try { appendEvidenceCard(evidenceTracker.snapshot()); } catch { /* card is best-effort */ }
         evidenceTracker = null;
+      }
+      // PLAN-TO-BUILD HANDOFF BAR: when a turn finishes cleanly in Plan mode,
+      // offer a quiet one-click Approve & Build or Revise Plan bar below the reply.
+      if (
+        (ev.mode === "plan" || S.mode === "plan") &&
+        !ev.stopped &&
+        ev.outcome === "completed" &&
+        lastAssistantEl &&
+        document.body.contains(lastAssistantEl) &&
+        (lastAssistantText || "").trim().length >= 60
+      ) {
+        appendPlanHandoffBar(lastAssistantEl);
       }
       // MEMORY CAP (final-audit 4 P3): chip bookkeeping is per-turn — entries
       // past the newest 300 can no longer receive updates, prune them so a
@@ -5803,10 +5822,171 @@ async function loadSession(name) {
   });
   if (!r.ok) return;
   S.activeSession = name;
-  const { messages } = await r.json();
+  const { messages, taskState } = await r.json();
   renderRestored(messages, name);
+  renderTopRightTaskPlan(taskState || null, { autoOpen: false });
   refreshSessions();
   scrollBottom();
+}
+
+/* ─── Top-Right Live Task Plan & Plan-to-Build Handoff ─────── */
+let tpPopoverOpen = false;
+let tpAutoOpenedForSession = false;
+let tpLastState = null;
+
+function setTaskPlanPopoverOpen(open) {
+  const pop = $("tp-popover");
+  const trig = $("tp-trigger");
+  if (!pop || !trig) return;
+  tpPopoverOpen = Boolean(open);
+  pop.classList.toggle("hidden", !tpPopoverOpen);
+  trig.classList.toggle("open", tpPopoverOpen);
+  trig.setAttribute("aria-expanded", tpPopoverOpen ? "true" : "false");
+}
+
+function renderTopRightTaskPlan(state, opts) {
+  const trig = $("tp-trigger");
+  const pop = $("tp-popover");
+  if (!trig || !pop || !window.CanTaskPlan) return;
+  tpLastState = state || null;
+  const vm = window.CanTaskPlan.parseTaskPlan(state, S.cwd || "");
+  if (!vm) {
+    trig.classList.add("hidden");
+    setTaskPlanPopoverOpen(false);
+    tpAutoOpenedForSession = false;
+    return;
+  }
+  const isAr = S.lang === "ar";
+  const badgeText = (key, raw) => {
+    if (isAr) {
+      if (key === "verified") return "تم التحقق";
+      if (key === "created") return "تم الإنشاء";
+      if (key === "edited") return "تم التعديل";
+      if (key === "active") return "جاري التنفيذ";
+      if (key === "error") return "خطأ";
+      return "قيد الانتظار";
+    }
+    if (key === "verified") return "verified";
+    if (key === "created") return "created";
+    if (key === "edited") return "edited";
+    if (key === "active") return "in progress";
+    if (key === "error") return raw || "error";
+    return "pending";
+  };
+  const iconSvg = (st) => {
+    if (st === "done") return '<svg viewBox="0 0 16 16" width="13.5" height="13.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="6"/><path d="M5.4 8.2 7.2 10 10.8 6.2"/></svg>';
+    if (st === "active") return '<svg class="ca-spin" viewBox="0 0 16 16" width="13.5" height="13.5" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="8" cy="8" r="5.5" opacity="0.22"/><path d="M13.5 8A5.5 5.5 0 0 0 8 2.5" stroke-linecap="round"/></svg>';
+    if (st === "error") return '<svg viewBox="0 0 16 16" width="13.5" height="13.5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><circle cx="8" cy="8" r="6"/><path d="M5.7 5.7 10.3 10.3M10.3 5.7 5.7 10.3"/></svg>';
+    return '<svg viewBox="0 0 16 16" width="13.5" height="13.5" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="8" cy="8" r="5.5" opacity="0.5"/></svg>';
+  };
+
+  trig.classList.remove("hidden");
+  trig.classList.toggle("done", vm.isDone);
+  const countStr = vm.total > 0 ? `${vm.done} / ${vm.total}` : (vm.isDone ? "✓" : "…");
+  if ($("tp-trig-label")) $("tp-trig-label").textContent = isAr ? "خطة المهمة" : "Task Plan";
+  if ($("tp-trig-count")) $("tp-trig-count").textContent = countStr;
+  if ($("tp-pop-kicker")) $("tp-pop-kicker").textContent = "TASK PLAN";
+  const pc = $("tp-pop-count");
+  if (pc) {
+    pc.textContent = countStr;
+    pc.classList.toggle("done", vm.isDone);
+  }
+  const fill = $("tp-bar-fill");
+  if (fill) {
+    fill.style.width = `${vm.pct}%`;
+    fill.classList.toggle("done", vm.isDone);
+  }
+  const objEl = $("tp-pop-obj");
+  if (objEl) objEl.textContent = vm.objective || (isAr ? "خطة التنفيذ الحالية" : "Current task plan");
+
+  const listEl = $("tp-pop-list");
+  if (listEl) {
+    listEl.innerHTML = vm.items.map((it) => `
+      <div class="tp-item ${it.state}">
+        <span class="tp-st-ico ${it.state}">${iconSvg(it.state)}</span>
+        <span class="tp-file" title="${esc(it.file)}">${esc(it.file)}</span>
+        <span class="tp-badge ${it.state}">${esc(badgeText(it.key, it.rawStatus))}</span>
+      </div>`).join("");
+  }
+
+  const footEl = $("tp-pop-foot");
+  if (footEl) {
+    if (vm.nextStep || vm.openIssue) {
+      footEl.classList.remove("hidden");
+      const nextLbl = isAr ? "الخطوة الحالية:" : "Current step:";
+      const issueLbl = isAr ? "مشكلة مفتوحة:" : "Open issue:";
+      footEl.innerHTML =
+        (vm.nextStep ? `<div><strong>${esc(nextLbl)}</strong> ${esc(vm.nextStep)}</div>` : "") +
+        (vm.openIssue ? `<div class="tp-pop-issue"><strong>${esc(issueLbl)}</strong> ${esc(vm.openIssue)}</div>` : "");
+    } else {
+      footEl.classList.add("hidden");
+      footEl.innerHTML = "";
+    }
+  }
+
+  if (opts?.autoOpen && !tpAutoOpenedForSession) {
+    tpAutoOpenedForSession = true;
+    setTaskPlanPopoverOpen(true);
+  }
+}
+
+function appendPlanHandoffBar(replyEl) {
+  if (!replyEl || replyEl.querySelector(".plan-handoff")) return;
+  const isAr = S.lang === "ar";
+  const bar = document.createElement("div");
+  bar.className = "plan-handoff";
+  const shieldSvg = '<svg viewBox="0 0 16 16" width="13.5" height="13.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2 13 4v4c0 3.2-2.2 5.2-5 6-2.8-.8-5-2.8-5-6V4l5-2z"/></svg>';
+  const boltSvg = '<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M9 1.8L3.5 9h4.2L7 14.2 12.5 7H8.3z"/></svg>';
+  const okSvg = '<svg viewBox="0 0 16 16" width="13.5" height="13.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="6"/><path d="M5.4 8.2 7.2 10 10.8 6.2"/></svg>';
+
+  bar.innerHTML = `
+    <div class="plan-handoff-note" dir="auto">${shieldSvg}<span>${esc(isAr ? "لن يتم تعديل أي ملف إلا بعد موافقتك." : "No files will be touched until you approve.")}</span></div>
+    <div class="plan-handoff-actions">
+      <button type="button" class="plan-handoff-btn secondary" data-act="revise">${esc(isAr ? "تعديل الخطة" : "Revise Plan")}</button>
+      <button type="button" class="plan-handoff-btn primary" data-act="approve">${boltSvg}<span>${esc(isAr ? "الموافقة والتنفيذ (Build)" : "Approve & Build")}</span></button>
+    </div>
+  `;
+
+  bar.querySelector('[data-act="revise"]')?.addEventListener("click", () => {
+    const inp = $("input");
+    if (!inp) return;
+    inp.value = isAr ? "عدّل الخطة: " : "Revise the plan: ";
+    inp.focus();
+  });
+
+  bar.querySelector('[data-act="approve"]')?.addEventListener("click", async () => {
+    if (S.busy) return;
+    bar.classList.add("approved");
+    bar.innerHTML = `<div class="plan-handoff-approved" dir="auto">${okSvg}<span>${esc(isAr ? "تمت الموافقة — جاري التنفيذ في وضع Build" : "Approved — executing in Build mode")}</span></div>`;
+    if (S.mode !== "build") {
+      S.mode = "build";
+      await switchMode("build");
+    }
+    const prompt = isAr
+      ? "نفّذ الخطة المعتمدة خطوة بخطوة وتحقّق بالاختبارات."
+      : "Execute the approved plan step by step and verify with tests.";
+    void send(prompt);
+  });
+
+  replyEl.appendChild(bar);
+  scrollBottom();
+}
+
+// Bind Top-Right Task Plan trigger, close button, outside click, and Escape
+{
+  const trig = $("tp-trigger");
+  const pop = $("tp-popover");
+  const cls = $("tp-pop-close");
+  if (trig) trig.addEventListener("click", (e) => { e.stopPropagation(); setTaskPlanPopoverOpen(!tpPopoverOpen); });
+  if (cls) cls.addEventListener("click", () => setTaskPlanPopoverOpen(false));
+  document.addEventListener("click", (e) => {
+    if (tpPopoverOpen && pop && trig && !pop.contains(e.target) && !trig.contains(e.target)) {
+      setTaskPlanPopoverOpen(false);
+    }
+  });
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && tpPopoverOpen) setTaskPlanPopoverOpen(false);
+  });
 }
 
 async function deleteSession(name) {

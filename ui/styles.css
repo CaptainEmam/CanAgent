@@ -507,7 +507,7 @@ body.no-chrome .tb-win { display: none; }
 .select { cursor: pointer; }
 
 /* ─── 6. Main Topbar & Mission Strip ────────────────────────────────────── */
-.main { flex: 1; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+.main { flex: 1; display: flex; flex-direction: column; min-width: 0; min-height: 0; position: relative; }
 
 .topbar {
   height: 44px; flex: none; display: flex; align-items: center; justify-content: space-between;
@@ -2166,4 +2166,140 @@ html[dir="rtl"] .toast .t-bar { transform-origin: right center; }
 }
 @media (prefers-reduced-motion: reduce) {
   .ca-spin, .ct-sweep::after, .ct-card { animation: none; }
+}
+
+/* ── Top-Right Live Task Plan Pill & Popover + Plan-to-Build Handoff Bar ── */
+.composer-card.plan-active {
+  border-color: var(--accent-line);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+.tp-trigger {
+  display: inline-flex; align-items: center; gap: 7px; height: 28px;
+  padding: 0 9px 0 8px; border-radius: var(--r-pill);
+  border: 1px solid var(--border-strong); background: var(--surface-2);
+  color: var(--text); font-family: inherit; font-size: 12px; font-weight: 550;
+  cursor: pointer; direction: ltr;
+  transition: background var(--t-fast) var(--ease), border-color var(--t-fast) var(--ease);
+}
+.tp-trigger:hover { background: var(--surface-3); border-color: var(--accent-line); }
+.tp-trigger.open { border-color: var(--accent-line); }
+.tp-trig-ico { color: var(--accent); display: inline-flex; flex-shrink: 0; }
+.tp-trigger.done .tp-trig-ico { color: var(--success); }
+.tp-trig-count {
+  font-size: 11px; font-weight: 650; padding: 1px 6px; border-radius: var(--r-pill);
+  background: var(--accent-soft); color: var(--accent);
+}
+.tp-trigger.done .tp-trig-count { background: var(--success-soft); color: var(--success); }
+.tp-trig-chev {
+  color: var(--text-faint); display: inline-flex;
+  transition: transform var(--t-med) var(--ease);
+}
+.tp-trigger.open .tp-trig-chev { transform: rotate(180deg); }
+
+.tp-popover {
+  position: absolute; top: 52px; right: 16px; left: auto;
+  width: 356px; max-width: calc(100% - 32px);
+  background: var(--surface-2); border: 1px solid var(--border-strong);
+  border-radius: var(--r-md); box-shadow: var(--shadow);
+  z-index: 40; overflow: hidden; direction: ltr;
+  transform-origin: top right;
+  transition: opacity var(--t-fast) var(--ease), transform var(--t-med) var(--ease);
+}
+.tp-popover.hidden { display: none; }
+.tp-pop-head {
+  display: flex; align-items: center; gap: 8px; padding: 10px 12px 9px;
+  border-bottom: 1px solid var(--border);
+}
+.tp-pop-kicker {
+  font-size: 10.5px; font-weight: 700; letter-spacing: 0.05em;
+  text-transform: uppercase; color: var(--text-faint);
+}
+.tp-pop-count { margin-left: auto; font-size: 11px; font-weight: 600; color: var(--text-dim); }
+.tp-pop-count.done { color: var(--success); }
+.tp-pop-close {
+  width: 24px; height: 24px; border-radius: var(--r-sm); border: 0;
+  background: transparent; color: var(--text-faint);
+  display: inline-flex; align-items: center; justify-content: center; cursor: pointer;
+}
+.tp-pop-close:hover { background: var(--hover); color: var(--text); }
+.tp-bar-track { height: 2px; background: var(--surface-3); width: 100%; }
+.tp-bar-fill {
+  height: 100%; background: var(--accent);
+  transition: width 280ms var(--ease), background 220ms var(--ease);
+}
+.tp-bar-fill.done { background: var(--success); }
+.tp-pop-obj {
+  padding: 9px 12px 4px; font-size: 12.5px; font-weight: 600;
+  color: var(--text); line-height: 1.45;
+}
+.tp-pop-list {
+  padding: 5px 8px 9px; display: flex; flex-direction: column; gap: 3px;
+  max-height: 240px; overflow-y: auto;
+}
+.tp-item {
+  display: flex; align-items: center; gap: 8px; padding: 5px 8px;
+  border-radius: 8px; font-size: 12px;
+}
+.tp-item.active { background: var(--bg); border: 1px solid var(--border); }
+.tp-st-ico {
+  width: 15px; height: 15px; display: inline-flex; align-items: center;
+  justify-content: center; flex-shrink: 0;
+}
+.tp-st-ico.pending { color: var(--text-faint); }
+.tp-st-ico.active { color: var(--accent); }
+.tp-st-ico.done { color: var(--success); }
+.tp-st-ico.error { color: var(--danger); }
+.tp-file {
+  font-family: var(--font-mono); font-size: 11.5px; color: var(--text);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.tp-item.done .tp-file { color: var(--text-dim); }
+.tp-badge {
+  margin-left: auto; font-size: 10.5px; font-weight: 550; padding: 1px 7px;
+  border-radius: var(--r-pill); color: var(--text-faint); background: var(--surface-3);
+  flex-shrink: 0;
+}
+.tp-badge.active { color: var(--accent); background: var(--accent-soft); }
+.tp-badge.done { color: var(--success); background: var(--success-soft); }
+.tp-badge.error { color: var(--danger); background: var(--danger-soft); }
+.tp-pop-foot {
+  padding: 8px 12px 10px; border-top: 1px solid var(--border);
+  background: var(--bg); font-size: 11.8px; color: var(--text-dim); line-height: 1.5;
+}
+.tp-pop-foot strong { color: var(--text); font-weight: 600; }
+.tp-pop-issue { color: var(--danger); margin-top: 3px; font-size: 11.5px; }
+
+/* Plan-to-Build Handoff Bar inside Plan Mode replies */
+.plan-handoff {
+  display: flex; align-items: center; justify-content: space-between;
+  gap: 12px; padding: 10px 13px; margin-top: 12px; border-radius: 11px;
+  background: var(--surface-1); border: 1px solid var(--border);
+  flex-wrap: wrap; direction: ltr;
+}
+.plan-handoff-note {
+  display: flex; align-items: center; gap: 7px;
+  font-size: 12.2px; color: var(--text-dim);
+}
+.plan-handoff-actions { display: flex; align-items: center; gap: 8px; direction: ltr; }
+.plan-handoff-btn {
+  display: inline-flex; align-items: center; gap: 6px;
+  font-family: inherit; font-size: 12.2px; font-weight: 600;
+  padding: 6.5px 12px; border-radius: 9px; cursor: pointer;
+  transition: background var(--t-fast) var(--ease), border-color var(--t-fast) var(--ease);
+}
+.plan-handoff-btn.primary {
+  border: 0; background: var(--accent); color: var(--accent-ink);
+}
+.plan-handoff-btn.primary:hover { background: var(--accent-strong); }
+.plan-handoff-btn.secondary {
+  border: 1px solid var(--border-strong); background: var(--surface-2);
+  color: var(--text); font-weight: 500;
+}
+.plan-handoff-btn.secondary:hover { background: var(--hover); }
+.plan-handoff.approved {
+  border-color: rgba(52, 211, 153, 0.25); background: var(--success-soft);
+}
+.plan-handoff-approved {
+  display: inline-flex; align-items: center; gap: 6px;
+  font-size: 12.2px; font-weight: 600; color: var(--success);
 }

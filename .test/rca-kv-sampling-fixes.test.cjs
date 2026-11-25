@@ -1413,6 +1413,53 @@ const baseCfg = {
     );
   }
 
+  /* ── 26) Top-Right Live Task Plan parser + ServerUi task-plan event ── */
+  {
+    const { parseTaskPlan } = require("../ui/task-plan.js");
+    const { ServerUi } = require("../dist/server/ui.js");
+
+    assert(parseTaskPlan(null) === null, "taskplan 26a: null state returns null");
+    assert(parseTaskPlan({ objective: "", files: "", nextStep: "", openIssue: "" }) === null, "taskplan 26b: empty state returns null");
+
+    const vm = parseTaskPlan(
+      {
+        objective: "Add rate limiting",
+        files: "C:\\proj\\src\\rate_limit.py: created; src/routes/auth.py: in_progress; src/config.py: pending; src/rate_limit.py: verified",
+        nextStep: "Wire into auth route",
+        openIssue: "",
+      },
+      "C:\\proj",
+    );
+    assert(vm && vm.total === 3 && vm.done === 1 && vm.pct === 33 && !vm.isDone, `taskplan 26c: deduplicates Windows/rel paths & counts progress (got ${JSON.stringify(vm)})`);
+    assert(vm.items[0].file === "src/rate_limit.py" && vm.items[0].state === "done" && vm.items[0].key === "verified", "taskplan 26d: latest status wins on duplicate file");
+    assert(vm.items[1].state === "active" && vm.items[2].state === "pending", "taskplan 26e: classifies active and pending statuses");
+
+    const vmDone = parseTaskPlan({
+      objective: "Done task",
+      files: "a.py: verified; b.py: done",
+      nextStep: "",
+      openIssue: "",
+    });
+    assert(vmDone && vmDone.isDone && vmDone.pct === 100, "taskplan 26f: all verified with no openIssue → isDone=true, pct=100");
+
+    const vmBlocked = parseTaskPlan({
+      objective: "Blocked task",
+      files: "a.py: verified; b.py: test-RED",
+      nextStep: "Fix test",
+      openIssue: "AssertionError",
+    });
+    assert(vmBlocked && !vmBlocked.isDone && vmBlocked.hasError && vmBlocked.items[1].state === "error", "taskplan 26g: test-RED / openIssue marks hasError and blocks isDone");
+
+    // ServerUi emits { type: "task-plan", state }
+    const emitted = [];
+    const sui = new ServerUi((ev) => emitted.push(ev));
+    sui.taskPlanUpdated({ objective: "Obj", files: "x.py: pending", nextStep: "Edit x.py", openIssue: "" });
+    assert(
+      emitted.length === 1 && emitted[0].type === "task-plan" && emitted[0].state.objective === "Obj",
+      "taskplan 26h: ServerUi.taskPlanUpdated emits task-plan SSE event",
+    );
+  }
+
   console.log(fail === 0 ? `\nRCA REGRESSION TESTS: ${pass} PASS / 0 FAIL` : `\nRCA REGRESSION TESTS: ${pass} PASS / ${fail} FAIL`);
   process.exit(fail ? 1 : 0);
 })().catch((e) => { console.error("HARNESS ERROR:", e.stack); process.exit(1); });

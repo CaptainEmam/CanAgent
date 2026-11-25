@@ -29,9 +29,10 @@ export type ServerEvent =
     }
   | { type: "warn"; msg: string }
   | { type: "final"; text: string }
-  | { type: "done"; stopped: boolean; outcome?: string }
+  | { type: "done"; stopped: boolean; outcome?: string; mode?: "build" | "plan" }
   | { type: "usage"; requests: number; retries: number; tokensIn: number; tokensOut: number }
   | { type: "reflection-triggered" }
+  | { type: "task-plan"; state: { objective: string; files: string; nextStep: string; openIssue: string } | null }
   | { type: "fatal"; error: string };
 
 type Emitter = (ev: ServerEvent) => void;
@@ -268,5 +269,9 @@ export class ServerUi implements AgentUi {
   /** STRUCTURED REFLECTION: the churn verdict armed the analysis gate. */
   reflectionTriggered() {
     this.emit({ type: "reflection-triggered" });
+  }
+
+  taskPlanUpdated(state: { objective: string; files: string; nextStep: string; openIssue: string } | null) {
+    this.emit({ type: "task-plan", state });
   }
 }

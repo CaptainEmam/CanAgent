@@ -802,6 +802,7 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
         // F9: the at-rest sealing hint (Settings shows "stored encrypted").
         apiKeySealed: storedApiKeyIsSealed(),
         serverCtxTokens: agent.getServerCtxTokens(),
+        taskState: agent.getTaskState(),
         queue: steerQueue, // pending steering notes — the UI re-renders chips after refresh
       });
     }
@@ -1571,7 +1572,7 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
         await persistSession();
         // Honest turn-end: the UI must NOT print "task completed" when the turn
         // died on an empty response / protocol collapse / skipped verification.
-        emit({ type: "done", stopped, outcome: agent.turnOutcome });
+        emit({ type: "done", stopped, outcome: agent.turnOutcome, mode: agentMode });
         // ROADMAP 0.3: per-turn usage telemetry (session-cumulative since /api/new)
         const u = getUsage();
         emit({ type: "usage", requests: u.requests, retries: u.retries, tokensIn: u.tokensIn, tokensOut: u.tokensOut });
@@ -1711,7 +1712,7 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
       currentSessionFile = name; // continuing this conversation keeps auto-saving into the same file
       await restoreTaskState(name); // ROADMAP 1.1: the plan-tool state rides with its session
       await restoreGoalAnchor(name); // final audit P1: the rotated goal anchor rides too
-      return json(res, 200, { ok: true, messages: agent.visibleMessages(), unverified: loaded.verdict === "unsigned" });
+      return json(res, 200, { ok: true, messages: agent.visibleMessages(), taskState: agent.getTaskState(), unverified: loaded.verdict === "unsigned" });
     }
 
     // ROADMAP 0.6 — TRASH: deleting a session moves it to .sessions/.trash

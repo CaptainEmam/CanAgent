@@ -265,6 +265,8 @@ export interface AgentUi {
   /** STRUCTURED REFLECTION: fired once each time the churn verdict arms the
    *  reflection gate (telemetry — how often failures demand analysis). */
   reflectionTriggered?(): void;
+  /** Live Task Plan update (from the `plan` tool or auto-verified file completion). */
+  taskPlanUpdated?(state: { objective: string; files: string; nextStep: string; openIssue: string } | null): void;
 }
 
 /* TOOL_BLOCK_RE lives in ./toolparse (imported above). */
@@ -1143,7 +1145,10 @@ export class Agent {
         return `${pathPart}: done`;
       })
       .join(";");
-    if (changed) this.ui.toolStatus("plan: verified files auto-marked done");
+    if (changed) {
+      this.ui.toolStatus("plan: verified files auto-marked done");
+      this.ui.taskPlanUpdated?.({ ...s });
+    }
   }
 
   /* ── ROADMAP 2.4 — cloud rescue (opt-in, advice-mode) ─────────────
@@ -3892,6 +3897,7 @@ export class Agent {
         s.openIssue = grab("open_issue", 300);
         this.ui.toolStarted("plan", call.args);
         this.ui.toolDone("plan", call.args, false);
+        this.ui.taskPlanUpdated?.({ ...s });
         putResult("task state updated (objective and next step recorded).");
         return;
       }
