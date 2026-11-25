@@ -14,12 +14,12 @@
   function stripWorkspacePrefix(filePath, workspace) {
     let norm = String(filePath || "")
       .trim()
-      .replace(/^[-*•]\s+/, "")
+      .replace(/^[-*•]+(?:\s+|$)/, "")
       .replace(/^\d+[.)]\s+/, "")
       .replace(/^[`"']+|[`"']+$/g, "")
       .trim()
       .replace(/\\/g, "/");
-    if (!norm) return "";
+    if (!norm || /^[-*•.,:;_\s]+$/.test(norm)) return "";
     if (workspace) {
       const ws = String(workspace).trim().replace(/\\/g, "/").replace(/\/+$/, "");
       if (ws && norm.toLowerCase().startsWith(ws.toLowerCase() + "/")) {

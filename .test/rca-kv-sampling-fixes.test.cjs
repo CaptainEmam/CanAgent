@@ -1492,6 +1492,39 @@ const baseCfg = {
         afterDone.done === 2 && afterDone.isDone && planUpdates.length === 2,
         `taskplan 26j: matches Windows absolute paths against bulleted newline plan entries live (${afterCreate.done}->${afterDone.done}, updates=${planUpdates.length})`,
       );
+
+      // 26k) Descriptive statuses (e.g. "dependencies", "async DB setup"), no-colon lines, and trailing "-" ghost item
+      a26.setTaskState({
+        objective: "Build team_tracker_final",
+        files:
+          "- requirements.txt: dependencies\n" +
+          "- pyproject.toml: project config\n" +
+          "- team_tracker_final/database.py: async DB setup\n" +
+          "- team_tracker_final/models.py\n" +
+          "-",
+        nextStep: "Create files",
+        openIssue: "",
+      });
+      const before26k = parseTaskPlan(a26.getTaskState(), tmp26);
+      a26.updateTaskFileStatuses([
+        path.join(tmp26, "requirements.txt"),
+        path.join(tmp26, "team_tracker_final", "database.py"),
+        path.join(tmp26, "team_tracker_final", "models.py"),
+      ], "created");
+      const mid26k = parseTaskPlan(a26.getTaskState(), tmp26);
+      a26.markTaskFilesDone([path.join(tmp26, "requirements.txt"), "team_tracker_final/database.py"]);
+      const end26k = parseTaskPlan(a26.getTaskState(), tmp26);
+      assert(
+        before26k.total === 4 && before26k.done === 0 &&
+        mid26k.total === 4 && mid26k.done === 3 &&
+        mid26k.items.find((i) => i.file === "requirements.txt")?.key === "created" &&
+        mid26k.items.find((i) => i.file === "team_tracker_final/database.py")?.key === "created" &&
+        mid26k.items.find((i) => i.file === "team_tracker_final/models.py")?.key === "created" &&
+        mid26k.items.find((i) => i.file === "pyproject.toml")?.state === "pending" &&
+        end26k.items.find((i) => i.file === "requirements.txt")?.key === "verified" &&
+        end26k.items.find((i) => i.file === "team_tracker_final/database.py")?.key === "verified",
+        `taskplan 26k: live-updates descriptive statuses + bare paths + ignores trailing '-' (total=${before26k.total}, mid=${mid26k.done}, end=${end26k.done})`,
+      );
     } finally {
       setWorkspace(prev26);
       fs.rmSync(tmp26, { recursive: true, force: true });

@@ -1147,21 +1147,29 @@ export class Agent {
     if (!targets.size) return false;
     let changed = false;
     const sep = s.files.includes("\n") && !s.files.includes(";") ? "\n" : ";";
-    const entries = s.files.split(/[;\n]+/);
+    const entries = s.files.split(/[;\n]+/).map((e) => e.trim()).filter((e) => e && !/^[-*•.,:;_\s]+$/.test(e));
     const updated = entries.map((entry) => {
       const idx = entry.lastIndexOf(":");
-      if (idx < 0) return entry;
-      const pathPart = entry.slice(0, idx);
-      const status = entry.slice(idx + 1).trim().toLowerCase();
+      let pathPart = entry;
+      let status = "";
+      if (idx > 1) {
+        const after = entry.slice(idx + 1).trim();
+        if (after && !after.startsWith("\\") && !after.startsWith("/")) {
+          pathPart = entry.slice(0, idx);
+          status = after.toLowerCase();
+        }
+      }
       const key = this.relPlanKey(pathPart);
       if (!key || !targets.has(key)) return entry;
-      if (nextStatus === "done") {
-        if (!["pending", "in progress", "in_progress", "created", "edited", "updated"].includes(status)) return entry;
-      } else {
-        if (!["pending", "in progress", "in_progress"].includes(status)) return entry;
-      }
+      const alreadyVerified = /^(?:verified|done|pass(?:ed)?|complete(?:d)?|finished)$/i.test(status);
+      if (alreadyVerified || status === nextStatus) return entry;
       changed = true;
-      const cleanPath = pathPart.trim().replace(/^[-*•]\s+/, "").replace(/^\d+[.)]\s+/, "").replace(/^[`"']+|[`"']+$/g, "");
+      const cleanPath = pathPart
+        .trim()
+        .replace(/^[-*•]+(?:\s+|$)/, "")
+        .replace(/^\d+[.)]\s+/, "")
+        .replace(/^[`"']+|[`"']+$/g, "")
+        .trim();
       return `${cleanPath}: ${nextStatus}`;
     });
     if (changed) {
@@ -3978,7 +3986,8 @@ export class Agent {
         const grab = (k: string, cap: number) =>
           typeof call.args[k] === "string" ? (call.args[k] as string).trim().slice(0, cap) : "";
         if (grab("objective", 400)) s.objective = grab("objective", 400);
-        if (grab("files", 600)) s.files = grab("files", 600);
+        const rawFiles = grab("files", 2400).replace(/(?:^|\n)\s*[-*•]+\s*$/g, "").trim();
+        if (rawFiles) s.files = rawFiles;
         if (grab("next_step", 300)) s.nextStep = grab("next_step", 300);
         const rawIssue = grab("open_issue", 300);
         s.openIssue = /^(?:none|n\/a|null|nil|no|empty|-+|—+|لا\s*يوجد|لا)\.?\s*$/i.test(rawIssue) ? "" : rawIssue;
