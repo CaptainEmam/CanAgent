@@ -54,6 +54,21 @@ export interface ToolContext {
     status: (msg: string) => void,
     signal?: AbortSignal,
   ) => Promise<{ summary: string; rounds: number; aborted: boolean }>;
+  /** Opt-in isolated Reviewer subagent (active when subagents.mode is sequential or parallel). */
+  review?: (
+    focus: string,
+    status: (msg: string) => void,
+    signal?: AbortSignal,
+  ) => Promise<{ summary: string; rounds: number; aborted: boolean }>;
+  /** Opt-in Parallel Coding Workers (active only when subagents.mode === "parallel"). */
+  spawnWorkers?: (
+    tasks: Array<{ name: string; task: string }>,
+    status: (msg: string) => void,
+    signal?: AbortSignal,
+  ) => Promise<{
+    summary: string;
+    workers: Array<{ name: string; branch?: string; ok: boolean; rounds: number; diffSummary: string; summary: string }>;
+  }>;
 }
 
 /** F1 (production hardening 2026-11-11): permission gate for workflow-run

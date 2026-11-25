@@ -1460,6 +1460,93 @@ const baseCfg = {
     );
   }
 
+  /* ── 27) Opt-In Subagents & Multi-Agent (Explorer / Sequential / Parallel) ── */
+  {
+    const { DEFAULTS } = require("../dist/config.js");
+    const { Agent } = require("../dist/agent/agent.js");
+    const { createReviewerSubagent, runParallelWorkers } = require("../dist/agent/subagent.js");
+    const { reviewTool, spawnWorkersTool } = require("../dist/tools/index.js");
+
+    assert(
+      DEFAULTS.subagents && DEFAULTS.subagents.mode === "explorer" && DEFAULTS.subagents.maxWorkers === 2 && DEFAULTS.subagents.isolateWorktrees === true,
+      "subagents 27a: DEFAULTS.subagents is local-first explorer mode",
+    );
+
+    const noopUi = {
+      assistantStreamStart() { return { onDelta() {}, end() {} }; },
+      toolStarted() {}, toolStatus() {}, toolDone() {}, toolError() {}, warn() {},
+      approveTool: async () => true, renderMarkdown() {},
+    };
+    const schemaNames = (mode) => {
+      const a = new Agent({ ...DEFAULTS, subagents: { mode, maxWorkers: 2, isolateWorktrees: true, reviewerReadOnly: true } }, noopUi);
+      return a.toolSchemas().map((s) => s.function.name);
+    };
+    const expNames = schemaNames("explorer");
+    assert(
+      expNames.includes("explore") && !expNames.includes("review") && !expNames.includes("spawn_workers"),
+      "subagents 27b: explorer mode exposes explore ONLY (0 extra tools/tokens)",
+    );
+    const seqNames = schemaNames("sequential");
+    assert(
+      seqNames.includes("explore") && seqNames.includes("review") && !seqNames.includes("spawn_workers"),
+      "subagents 27c: sequential mode exposes explore + review, keeps spawn_workers hidden",
+    );
+    const parNames = schemaNames("parallel");
+    assert(
+      parNames.includes("explore") && parNames.includes("review") && parNames.includes("spawn_workers"),
+      "subagents 27d: parallel mode exposes explore + review + spawn_workers",
+    );
+
+    // 27e) Disabled tools fail fast with actionable message
+    let revErr = "", wkErr = "";
+    try { await reviewTool.run({ focus: "check diff" }, { cwd: process.cwd(), approve: async () => true }); } catch (e) { revErr = e.message; }
+    try { await spawnWorkersTool.run({ tasks: [{ name: "a", task: "do a" }] }, { cwd: process.cwd(), approve: async () => true }); } catch (e) { wkErr = e.message; }
+    assert(revErr.includes("disabled") && wkErr.includes("disabled"), "subagents 27e: review & spawn_workers reject cleanly when disabled");
+
+    // 27f) Reviewer subagent runs in isolated read-only context and blocks mutating write
+    const tmpSub = fs.mkdtempSync(path.join(os.tmpdir(), "can-sub27-"));
+    try {
+      const rev = createReviewerSubagent({ cfg: { ...DEFAULTS, nativeTools: true }, focus: "Check auth.py", cwd: tmpSub });
+      let step = 0;
+      const seenToolResults = [];
+      rev.provider = {
+        chatTools: async (msgs) => {
+          if (step === 0) {
+            step++;
+            return { content: "", toolCalls: [{ id: "tc1", name: "write", args: { path: "evil.py", content: "x" } }] };
+          }
+          seenToolResults.push(msgs[msgs.length - 1].content);
+          return { content: "PASS — verified clean.", toolCalls: [] };
+        },
+      };
+      const rr = await rev.run();
+      assert(
+        rr.summary.includes("PASS") && !fs.existsSync(path.join(tmpSub, "evil.py")) && seenToolResults[0].includes("read-only"),
+        "subagents 27f: reviewer subagent mechanically blocks write and returns verdict",
+      );
+
+      // 27g) Parallel workers runs concurrently and respects maxWorkers=2 cap
+      const pr = await runParallelWorkers({
+        cfg: { ...DEFAULTS, nativeTools: true, subagents: { mode: "parallel", maxWorkers: 2, isolateWorktrees: false } },
+        cwd: tmpSub,
+        tasks: [
+          { name: "backend", task: "Build API" },
+          { name: "ui", task: "Build UI" },
+          { name: "extra-capped", task: "Should be capped at maxWorkers=2" },
+        ],
+        providerFactory: () => ({
+          chatTools: async (msgs) => ({ content: `Done: ${msgs[1].content}`, toolCalls: [] }),
+        }),
+      });
+      assert(
+        pr.workers.length === 2 && pr.workers.every((w) => w.ok) && pr.summary.includes("2/2 succeeded"),
+        `subagents 27g: runParallelWorkers enforces maxWorkers cap and aggregates results (got ${pr.workers.length})`,
+      );
+    } finally {
+      fs.rmSync(tmpSub, { recursive: true, force: true });
+    }
+  }
+
   console.log(fail === 0 ? `\nRCA REGRESSION TESTS: ${pass} PASS / 0 FAIL` : `\nRCA REGRESSION TESTS: ${pass} PASS / ${fail} FAIL`);
   process.exit(fail ? 1 : 0);
 })().catch((e) => { console.error("HARNESS ERROR:", e.stack); process.exit(1); });

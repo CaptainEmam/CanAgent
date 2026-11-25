@@ -123,6 +123,17 @@ export interface BrowserConfig {
   cdpEndpoint?: string;
 }
 
+/** OPT-IN SUBAGENTS & MULTI-AGENT CONFIG (local-first default = "explorer"):
+ *  - "explorer"   : main agent + read-only `explore` only (0 extra tools/tokens)
+ *  - "sequential" : adds isolated neutral `review` subagent (safe for -np 1 local)
+ *  - "parallel"   : adds `review` + `spawn_workers` (2-3 parallel git worktree workers) */
+export interface SubagentsConfig {
+  mode?: "explorer" | "sequential" | "parallel";
+  maxWorkers?: 2 | 3;
+  isolateWorktrees?: boolean;
+  reviewerReadOnly?: boolean;
+}
+
 /** Phase 3 — ROLE ROUTING (refactor plan, session RCA 10/11): a dedicated
  *  endpoint/model for a SUPPORTING role. Absent → that role uses the main
  *  model exactly as before. The main coding loop is NEVER routed — only the
@@ -182,6 +193,8 @@ export interface Config {
   roles?: RolesConfig;
   /** External plugins + skills (see PluginsConfig). Deep-merged like fallback. */
   plugins?: PluginsConfig;
+  /** Opt-in Subagents & Multi-Agent mode (see SubagentsConfig). Default "explorer". */
+  subagents?: SubagentsConfig;
   /** ROADMAP 2.2 — record every chat turn (tools/warns/outcome/usage) as an
    *  append-only JSONL under .sessions/.telemetry/. Local-only data. */
   telemetry?: boolean;
@@ -317,6 +330,7 @@ export const DEFAULTS: Config = {
   // stealth Playwright-Chromium, headless (the side panel is the UI) — the
   // CDP connect mode (engine:"cdp") rides the user's own Chrome on demand.
   browser: { engine: "stealth", headless: true, cdpEndpoint: "http://localhost:9222" },
+  subagents: { mode: "explorer", maxWorkers: 2, isolateWorktrees: true, reviewerReadOnly: true },
 };
 
 /** Where the config file lives (next to package.json, not dist). */
@@ -375,6 +389,8 @@ export function loadConfig(): Config {
     plugins: { ...(DEFAULTS.plugins ?? {}), ...(raw.plugins ?? {}) },
     // deep-merge the browser engine config the same way
     browser: { ...(DEFAULTS.browser ?? {}), ...(raw.browser ?? {}) },
+    // deep-merge opt-in subagents config (default "explorer" = zero local overhead)
+    subagents: { ...(DEFAULTS.subagents ?? {}), ...(raw.subagents ?? {}) },
   };
 
   // F9: the stored key may be SEALED at rest ("enc1:..." — AES-256-GCM under

@@ -6238,6 +6238,59 @@ function openSettings() {
   document.querySelectorAll("#cfg-tool-protocol button").forEach((b) => {
     b.onclick = () => syncToolProtoUI(b.getAttribute("data-v") === "text" ? "text" : "native");
   });
+  // OPT-IN SUBAGENTS & MULTI-AGENT (explorer | sequential | parallel)
+  {
+    const sub = c.subagents || {};
+    const curSubMode = ["explorer", "sequential", "parallel"].includes(sub.mode) ? sub.mode : "explorer";
+    const curMaxW = sub.maxWorkers === 3 ? 3 : 2;
+    const isLocalHost = (urlStr) => /^https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\]|0\.0\.0\.0)(?:[:/]|$)/i.test(String(urlStr || "").trim());
+    const syncSubagentsUI = (mode) => {
+      document.querySelectorAll("#cfg-subagents-mode .subagent-mode-card").forEach((card) => {
+        card.classList.toggle("active", card.getAttribute("data-v") === mode);
+      });
+      const pill = $("snav-pill-subagents");
+      if (pill) pill.textContent = mode === "parallel" ? "Parallel" : mode === "sequential" ? "Sequential" : "Explorer";
+      const urlNow = ($("cfg-url")?.value || c.baseURL || "").trim();
+      const warn = $("cfg-subagents-local-warn");
+      if (warn) warn.classList.toggle("hidden", !(mode === "parallel" && isLocalHost(urlNow)));
+      $("cfg-sub-row-maxw")?.classList.toggle("sub-disabled", mode !== "parallel");
+      $("cfg-sub-row-wt")?.classList.toggle("sub-disabled", mode !== "parallel");
+      $("cfg-sub-row-revro")?.classList.toggle("sub-disabled", mode === "explorer");
+      const note = $("cfg-subagents-note");
+      if (note) {
+        const isAr = S.lang === "ar";
+        note.innerHTML = mode === "parallel"
+          ? (isAr
+            ? "<strong>الوضع النشط (Parallel Workers):</strong> تُضاف أداتا <code>review</code> و<code>spawn_workers</code> لإطلاق 2–3 وكلاء كاتبين بالتوازي داخل <code>git worktree</code> معزولة."
+            : "<strong>Active (Parallel Workers):</strong> exposes <code>review</code> and <code>spawn_workers</code> (2–3 concurrent coding workers in isolated git worktrees).")
+          : mode === "sequential"
+            ? (isAr
+              ? "<strong>الوضع النشط (Sequential Specialists):</strong> تُضاف أداة <code>review</code> فقط لمراجعة الـ diff والاختبارات في سياق معزول — طلب واحد في كل لحظة، آمن لـ <code>llama-server -np 1</code>."
+              : "<strong>Active (Sequential Specialists):</strong> exposes <code>review</code> for impartial diff &amp; test review in a fresh context — safe for local <code>-np 1</code> servers.")
+            : (isAr
+              ? "<strong>الوضع النشط (Explorer Only):</strong> أداتا <code>review</code> و<code>spawn_workers</code> غير مُرسَلتين نهائياً — صفر توكنز زيادة وتطابق تام مع الأداء المحلي."
+              : "<strong>Active (Explorer Only):</strong> <code>review</code> and <code>spawn_workers</code> are completely omitted from tool schemas — zero token overhead.");
+      }
+    };
+    if ($("cfg-subagents-wt")) $("cfg-subagents-wt").checked = sub.isolateWorktrees !== false;
+    if ($("cfg-subagents-revro")) $("cfg-subagents-revro").checked = sub.reviewerReadOnly !== false;
+    document.querySelectorAll("#cfg-subagents-maxw button").forEach((b) => {
+      b.className = Number(b.getAttribute("data-v")) === curMaxW ? "active" : "";
+      b.onclick = () => {
+        document.querySelectorAll("#cfg-subagents-maxw button").forEach((x) => (x.className = ""));
+        b.className = "active";
+        if (typeof scheduleAutoSave === "function") scheduleAutoSave(250);
+      };
+    });
+    document.querySelectorAll("#cfg-subagents-mode .subagent-mode-card").forEach((card) => {
+      card.onclick = () => {
+        const m = card.getAttribute("data-v") || "explorer";
+        syncSubagentsUI(m);
+        if (typeof scheduleAutoSave === "function") scheduleAutoSave(250);
+      };
+    });
+    syncSubagentsUI(curSubMode);
+  }
   if ($("cfg-temperature")) $("cfg-temperature").value = typeof c.temperature === "number" ? String(c.temperature) : "";
   if ($("cfg-topP")) $("cfg-topP").value = typeof c.topP === "number" ? String(c.topP) : "";
   if ($("cfg-minP")) $("cfg-minP").value = typeof c.minP === "number" ? String(c.minP) : "";
@@ -6534,6 +6587,17 @@ async function saveSettings() {
   // REASONING CONTROLLER — the selected level rides the config patch
   const rActive = document.querySelector("#cfg-reasoning button.active");
   if (rActive) patch.reasoning = { level: rActive.getAttribute("data-v") };
+  // OPT-IN SUBAGENTS & MULTI-AGENT
+  const subActive = document.querySelector("#cfg-subagents-mode .subagent-mode-card.active");
+  if (subActive) {
+    const mwActive = document.querySelector("#cfg-subagents-maxw button.active");
+    patch.subagents = {
+      mode: subActive.getAttribute("data-v") || "explorer",
+      maxWorkers: mwActive && mwActive.getAttribute("data-v") === "3" ? 3 : 2,
+      isolateWorktrees: $("cfg-subagents-wt") ? $("cfg-subagents-wt").checked === true : true,
+      reviewerReadOnly: $("cfg-subagents-revro") ? $("cfg-subagents-revro").checked === true : true,
+    };
+  }
   // PLUGIN SYSTEM — FULL explicit allow array + workflowsEnabled + allowSkills
   const boxes = document.querySelectorAll("#cfg-plugins-list input[type=checkbox][data-name]");
   const wfBox = document.querySelector('#cfg-plugins-list input[type=checkbox][data-workflows="1"]');

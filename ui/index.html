@@ -439,6 +439,7 @@
         <button type="button" class="snav" data-sec="sec-connection"><span class="snav-ico"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M5.5 1.8v3M10.5 1.8v3"/><path d="M3.8 4.8h8.4v3.2a4.2 4.2 0 01-8.4 0V4.8z"/><path d="M8 12.2v2"/></svg></span><span class="snav-lbl" data-i18n="secConnection">الاتصال</span></button>
         <button type="button" class="snav" data-sec="sec-reasoning"><span class="snav-ico"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2l1.3 3.7L13 7l-3.7 1.3L8 12l-1.3-3.7L3 7l3.7-1.3z"/></svg></span><span class="snav-lbl" data-i18n="secReasoning">مستوى التفكير</span><span id="snav-pill-reasoning" class="snav-pill mono"></span></button>
         <button type="button" class="snav" data-sec="sec-generation"><span class="snav-ico"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><path d="M2.2 5h5.6M10.6 5h3.2M2.2 11h3.2M8.2 11h5.6"/><circle cx="9.2" cy="5" r="1.7"/><circle cx="6.2" cy="11" r="1.7"/></svg></span><span class="snav-lbl" data-i18n="secGen">التوليد والسياق</span></button>
+        <button type="button" class="snav" data-sec="sec-subagents"><span class="snav-ico"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="3.5" r="1.7"/><circle cx="3.5" cy="12" r="1.7"/><circle cx="12.5" cy="12" r="1.7"/><path d="M6.8 5 4.6 10.3M9.2 5l2.2 5.3"/></svg></span><span class="snav-lbl">Subagents</span><span id="snav-pill-subagents" class="snav-pill mono"></span></button>
 
         <div class="snav-group-label" data-i18n="sgrpTools">التحكم والأدوات</div>
         <button type="button" class="snav" data-sec="sec-permissions"><span class="snav-ico"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M8 1.7l5.2 1.9v3.5c0 3.3-2.2 5.6-5.2 7.2-3-1.6-5.2-3.9-5.2-7.2V3.6L8 1.7z"/></svg></span><span class="snav-lbl" data-i18n="secPermissions">الصلاحيات</span></button>
@@ -704,6 +705,83 @@
             </div>
             <div class="sampling-hint" id="cfg-tool-protocol-hint" data-i18n="toolProtoNativeHint">يستخدم مصفوفة tools القياسية (llama-server --jinja، Ollama، LM Studio، وكل نماذج السحابة). إذا رفض السيرفر tools ينتقل تلقائيًا للوضع النصي.</div>
           </div>
+        </section>
+
+        <!-- 4b. Subagents & Multi-Agent (Opt-In: Local-First Default = Explorer Only) -->
+        <section class="settings-group hidden" data-sec-group="sec-subagents">
+          <div class="sg-head sg-head-flex">
+            <span class="sg-head-ico"><svg viewBox="0 0 16 16" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="3.5" r="1.7"/><circle cx="3.5" cy="12" r="1.7"/><circle cx="12.5" cy="12" r="1.7"/><path d="M6.8 5 4.6 10.3M9.2 5l2.2 5.3"/></svg></span>
+            <div class="sg-head-text">
+              <h3>Subagents &amp; Multi-Agent</h3>
+              <p class="sg-sub" dir="auto">تحكّم في الوكلاء الفرعيين حسب بيئة التشغيل — أوقفهم للمحلي السريع أو فعّلهم للسحابي والمشاريع الكبيرة.</p>
+            </div>
+          </div>
+
+          <div class="subagent-mode-grid" id="cfg-subagents-mode">
+            <button type="button" class="subagent-mode-card active" data-v="explorer">
+              <div class="smc-top">
+                <span class="smc-ico"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="7" cy="7" r="4.5"/><path d="m10.5 10.5 3 3" stroke-linecap="round"/></svg></span>
+                <span class="smc-badge local">Default · Local</span>
+              </div>
+              <div class="smc-title">Explorer Only</div>
+              <div class="smc-desc" dir="auto">الوكيل الرئيسي + باحث القراءة فقط (`explore`). صفر عبء إضافي ومثالي لـ `llama-server -np 1`.</div>
+              <div class="smc-chips"><span class="smc-chip mono">explore</span><span class="smc-chip mono">0 extra tokens</span></div>
+            </button>
+
+            <button type="button" class="subagent-mode-card" data-v="sequential">
+              <div class="smc-top">
+                <span class="smc-ico"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="6"/><path d="M5.4 8.2 7.2 10 10.8 6.2"/></svg></span>
+                <span class="smc-badge local">Local + Cloud</span>
+              </div>
+              <div class="smc-title">Sequential Specialists</div>
+              <div class="smc-desc" dir="auto">وكيل واحد في كل لحظة بسياقات معزولة: يضيف وكيل مراجعة وتحقق محايد (`review`) للـ diff والاختبارات.</div>
+              <div class="smc-chips"><span class="smc-chip mono">explore</span><span class="smc-chip mono">review</span></div>
+            </button>
+
+            <button type="button" class="subagent-mode-card" data-v="parallel">
+              <div class="smc-top">
+                <span class="smc-ico"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><circle cx="8" cy="3.5" r="1.6"/><circle cx="3.5" cy="12" r="1.6"/><circle cx="12.5" cy="12" r="1.6"/><path d="M6.8 5 4.6 10.3M9.2 5l2.2 5.3"/></svg></span>
+                <span class="smc-badge cloud">Cloud / Multi-Slot</span>
+              </div>
+              <div class="smc-title">Parallel Workers</div>
+              <div class="smc-desc" dir="auto">إطلاق 2–3 وكلاء كاتبين بالتوازي داخل `git worktree` معزولة لكل مهمة مستقلة.</div>
+              <div class="smc-chips"><span class="smc-chip mono">explore</span><span class="smc-chip mono">review</span><span class="smc-chip mono">spawn_workers</span></div>
+            </button>
+          </div>
+
+          <div class="subagent-local-warn hidden" id="cfg-subagents-local-warn">
+            <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" style="flex:none;margin-top:2px"><path d="M8 2.2 14 13H2L8 2.2z"/><path d="M8 6.4v3M8 11.4h.01"/></svg>
+            <div dir="auto"><strong>تنبيه السيرفر المحلي:</strong> وضع <b>Parallel Workers</b> يرسل عدة طلبات في نفس اللحظة؛ لو `llama-server` شغال بـ `-np 1` الطلبات ستنتظر وتفقد الـ KV Cache. يُنصح بـ <b>Sequential Specialists</b> للمحلي، و<b>Parallel Workers</b> للـ Cloud API أو `-np &gt;= 2`.</div>
+          </div>
+
+          <div class="perm-card sampling-card">
+            <div class="perm-row" id="cfg-sub-row-maxw">
+              <div class="perm-meta">
+                <span class="perm-name">Max parallel workers</span>
+                <span class="perm-desc">Upper cap on simultaneous coding workers in Parallel mode.</span>
+              </div>
+              <div class="perm-seg" id="cfg-subagents-maxw">
+                <button type="button" data-v="2" class="active">2</button>
+                <button type="button" data-v="3">3</button>
+              </div>
+            </div>
+            <div class="perm-row" id="cfg-sub-row-wt">
+              <div class="perm-meta">
+                <span class="perm-name">Isolate workers in Git worktrees</span>
+                <span class="perm-desc">Each parallel worker edits its own temporary branch so files never collide.</span>
+              </div>
+              <input id="cfg-subagents-wt" class="st-switch" type="checkbox" checked />
+            </div>
+            <div class="perm-row" id="cfg-sub-row-revro">
+              <div class="perm-meta">
+                <span class="perm-name">Read-only Reviewer access</span>
+                <span class="perm-desc">The `review` subagent inspects git diff and runs tests without modifying source files.</span>
+              </div>
+              <input id="cfg-subagents-revro" class="st-switch" type="checkbox" checked />
+            </div>
+          </div>
+
+          <div class="subagent-arch-note" id="cfg-subagents-note" dir="auto"></div>
         </section>
 
         <!-- 5. Permissions -->

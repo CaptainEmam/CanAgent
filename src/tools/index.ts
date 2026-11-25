@@ -2508,6 +2508,84 @@ export const exploreTool: Tool = {
   },
 };
 
+export const reviewTool: Tool = {
+  spec: {
+    name: "review",
+    description:
+      "Delegate an impartial, READ-ONLY code review & verification check to an isolated Reviewer subagent with a fresh context. " +
+      "It inspects the current git diff, reads modified files, runs targeted tests, and reports bugs, edge cases, or a clean PASS verdict.",
+    parameters: {
+      focus: "What to review and verify (e.g. files changed, edge cases, acceptance criteria)",
+    },
+  },
+  async run(args, ctx) {
+    const focus = String(args.focus ?? args.task ?? "").trim();
+    if (!focus) throw new ToolError("review requires a non-empty 'focus' describing what to review");
+    if (!ctx.review) throw new ToolError("review subagent is disabled — enable Sequential or Parallel mode in Settings → Subagents");
+    const r = await ctx.review(focus, (m) => ctx.status?.(m), ctx.signal);
+    return {
+      output: r.summary,
+      truncated: r.summary.length > 3800,
+      meta: { rounds: r.rounds, aborted: r.aborted, subagentKind: "reviewer" },
+    };
+  },
+};
+
+export const spawnWorkersTool: Tool = {
+  spec: {
+    name: "spawn_workers",
+    description:
+      "Launch up to 2-3 autonomous coding workers IN PARALLEL, each in an isolated git worktree branch so edits never collide. " +
+      "Use ONLY for independent multi-component slices (e.g. backend + UI + tests). After workers finish, inspect and merge their worktrees then run tests.",
+    parameters: {
+      tasks: "array of { name, task } objects describing each independent worker slice",
+    },
+    needsPermission: "write",
+    jsonSchema: {
+      type: "object",
+      properties: {
+        tasks: {
+          type: "array",
+          description: "List of 1-3 independent coding tasks to run concurrently in isolated git worktrees",
+          items: {
+            type: "object",
+            properties: {
+              name: { type: "string", description: "Short worker slug (e.g. backend, ui, tests)" },
+              task: { type: "string", description: "Clear self-contained coding assignment for this worker" },
+            },
+            required: ["name", "task"],
+          },
+        },
+      },
+      required: ["tasks"],
+    },
+  },
+  async run(args, ctx) {
+    const rawTasks = Array.isArray(args.tasks) ? args.tasks : [];
+    const tasks = rawTasks
+      .map((item, idx) => {
+        if (!item || typeof item !== "object") return null;
+        const obj = item as Record<string, unknown>;
+        const name = String(obj.name ?? `worker-${idx + 1}`).trim();
+        const task = String(obj.task ?? "").trim();
+        return task ? { name, task } : null;
+      })
+      .filter((x): x is { name: string; task: string } => x !== null);
+    if (tasks.length === 0) {
+      throw new ToolError("spawn_workers requires a non-empty 'tasks' array of { name, task } items");
+    }
+    if (!ctx.spawnWorkers) {
+      throw new ToolError("spawn_workers is disabled — enable Parallel Workers mode in Settings → Subagents");
+    }
+    const r = await ctx.spawnWorkers(tasks, (m) => ctx.status?.(m), ctx.signal);
+    return {
+      output: r.summary,
+      truncated: r.summary.length > 3800,
+      meta: { subagentKind: "parallel-workers", workers: r.workers },
+    };
+  },
+};
+
 import { formatPostEditTsDiagnostic, runFileDiagnostics, runWorkspaceDiagnostics } from "./diagnostics";
 import { findSymbolsInWorkspace, findReferencesInWorkspace } from "./symbol-nav";
 import { createWorktree, listWorktrees, diffWorktree, mergeWorktree, removeWorktree } from "../worktree";
@@ -2670,7 +2748,7 @@ export const worktreeTool: Tool = {
   },
 };
 
-export const TOOLS: Tool[] = [readTool, writeTool, editTool, listTool, globTool, grepTool, walkTool, bashTool, runTestsTool, diagnosticsTool, findSymbolTool, findReferencesTool, worktreeTool, snapDiffTool, researchTool, astReadTool, planTool, exploreTool, ...workflowTools];
+export const TOOLS: Tool[] = [readTool, writeTool, editTool, listTool, globTool, grepTool, walkTool, bashTool, runTestsTool, diagnosticsTool, findSymbolTool, findReferencesTool, worktreeTool, snapDiffTool, researchTool, astReadTool, planTool, exploreTool, reviewTool, spawnWorkersTool, ...workflowTools];
 export { pyrunTool, researchTool };
 
 export function toolSpecifications(extra: readonly import("../types").Tool[] = []): string {

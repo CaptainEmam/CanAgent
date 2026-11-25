@@ -176,6 +176,22 @@
         iconKey: "terminal",
       };
     }
+    if (name === "review") {
+      return {
+        title: t("مراجعة مستقلة · Subagent Reviewer", "Subagent · Reviewer"),
+        subtitle: clipText(String(a.focus || a.task || t("فحص التغييرات والاختبارات", "Impartial diff & test review")), 72),
+        iconKey: "ok",
+      };
+    }
+    if (name === "spawn_workers") {
+      const list = Array.isArray(a.tasks) ? a.tasks : [];
+      const names = list.map((x) => x && x.name).filter(Boolean).slice(0, 3).join(", ");
+      return {
+        title: `${t("وكلاء متوازون", "Parallel Workers")} (${list.length || "?"})`,
+        subtitle: names || t("تشغيل مهام مستقلة في worktrees معزولة", "Concurrent isolated git worktrees"),
+        iconKey: "worktree",
+      };
+    }
     if (Array.isArray(a.steps) && a.steps.length) {
       return {
         title: a.title ? String(a.title) : t("تحديث خطة التنفيذ", "Update execution plan"),

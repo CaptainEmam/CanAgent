@@ -16,7 +16,7 @@ import { probeSystemEnv, formatSysEnv, type SysEnv } from "../sysprobe";
 import { extractSpawnPorts, teardownSpawned } from "./teardown";
 import { commitSnapshot, lastSnapshotHash } from "../snapshot";
 import { estimateMessagesTokens, estimateTokens } from "../tokens";
-import { createSubagent } from "./subagent";
+import { createSubagent, createReviewerSubagent, runParallelWorkers, type ParallelWorkerTask } from "./subagent";
 // F1: workflow subagents must ride the SAME permission gates as this loop —
 // the engine module has no path back into agent.ts (no cycle; it lazily
 // imports toolparse only), so the gate flows outward through configure().
@@ -1575,12 +1575,22 @@ export class Agent {
     // tool); plugin MCP tools join the legacy text prompt's tool list (the
     // native wire carries them through the API `tools` array instead).
     const skillsSection = this.pluginHost.skills.discoveryLine();
+    const subMode = this.cfg.subagents?.mode ?? "explorer";
+    const subagentsSection =
+      subMode === "parallel"
+        ? "\n\n# SUBAGENTS (PARALLEL MODE ENABLED)\n" +
+          "- Use `review` after substantial edits to run an impartial, isolated read-only diff & test check.\n" +
+          "- Use `spawn_workers` ONLY when a task naturally splits into 2-3 independent coding slices (e.g. backend + UI + tests); each worker runs in an isolated git worktree, then you review, merge, and run final tests."
+        : subMode === "sequential"
+          ? "\n\n# SUBAGENTS (SEQUENTIAL MODE ENABLED)\n" +
+            "- After substantial multi-file edits, you may call `review` to run an impartial read-only diff & test review in a fresh context before your final summary."
+          : "";
     const pluginTools = [...this.pluginHost.tools];
     if (this.gemmaFamily) {
       const base = this.nativeTools
         ? gemmaSystemPrompt(getCwd(), new Date().toDateString())
         : systemPrompt(getCwd(), new Date().toDateString(), pluginTools);
-      return base + envSection + memory + map + skillsSection + modeSection + GEMMA_THOUGHT_TAIL;
+      return base + envSection + memory + map + skillsSection + subagentsSection + modeSection + GEMMA_THOUGHT_TAIL;
     }
     const base = this.nativeTools
       ? nativeSystemPrompt(getCwd(), new Date().toDateString())
@@ -1591,8 +1601,8 @@ export class Agent {
     // rides INSIDE the system prompt every round (langTail keys on the last
     // real user message), not only on harness notices.
     return (this.harmonyModel
-      ? base + HARMONY_PLAN_SECTION + envSection + memory + map + skillsSection + modeSection
-      : base + envSection + memory + map + skillsSection + modeSection) +
+      ? base + HARMONY_PLAN_SECTION + envSection + memory + map + skillsSection + subagentsSection + modeSection
+      : base + envSection + memory + map + skillsSection + subagentsSection + modeSection) +
       "\n\n# LANGUAGE LAW (refreshed every round — overrides ALL other signals)" + langTail(this.history);
   }
 
@@ -1602,6 +1612,14 @@ export class Agent {
    *  tool. Instance method so tests can script it without a real model. */
   spawnSubagent(task: string, status?: (msg: string) => void, signal?: AbortSignal) {
     return createSubagent({ cfg: this.cfg, task, cwd: getCwd(), signal, onStatus: status }).run();
+  }
+
+  spawnReviewer(focus: string, status?: (msg: string) => void, signal?: AbortSignal) {
+    return createReviewerSubagent({ cfg: this.cfg, focus, cwd: getCwd(), signal, onStatus: status }).run();
+  }
+
+  spawnParallelWorkers(tasks: ParallelWorkerTask[], status?: (msg: string) => void, signal?: AbortSignal) {
+    return runParallelWorkers({ cfg: this.cfg, cwd: getCwd(), tasks, signal, onStatus: status });
   }
 
   private toolSchemas(): object[] {
@@ -1624,8 +1642,16 @@ export class Agent {
       return { type: "string", description: desc };
     };
     const hideWorkflows = this.cfg.plugins?.workflowsEnabled !== true;
+    const subMode = this.cfg.subagents?.mode ?? "explorer";
+    const hideReview = subMode === "explorer";
+    const hideWorkers = subMode !== "parallel";
     return [...this.tools.values()]
-      .filter((t) => !t.spec.internal && (!hideWorkflows || !WORKFLOW_LIFECYCLE_TOOLS.has(t.spec.name)))
+      .filter((t) =>
+        !t.spec.internal &&
+        (!hideWorkflows || !WORKFLOW_LIFECYCLE_TOOLS.has(t.spec.name)) &&
+        (!hideReview || t.spec.name !== "review") &&
+        (!hideWorkers || t.spec.name !== "spawn_workers"),
+      )
       .map((t) => ({
       type: "function",
       function: {
@@ -3870,6 +3896,7 @@ export class Agent {
       // navigate) stay available so the model can still EXPLORE in plan mode.
       const planBlocked =
         call.name === "write" || call.name === "edit" || call.name === "pyrun" ||
+        call.name === "spawn_workers" ||
         call.name === "browser_click" || call.name === "browser_type" ||
         call.name === "browser_key" || call.name === "browser_scroll" ||
         call.name === "computer_click" || call.name === "computer_type" ||
@@ -4137,6 +4164,12 @@ export class Agent {
         // budget, its own bounded loop; progress surfaces as tool-status.
         // (spawnSubagent is an instance method so tests can script it.)
         explore: (task, status, sig) => this.spawnSubagent(task, status, sig ?? signal),
+        ...((this.cfg.subagents?.mode ?? "explorer") !== "explorer"
+          ? { review: (focus, status, sig) => this.spawnReviewer(focus, status, sig ?? signal) }
+          : {}),
+        ...((this.cfg.subagents?.mode ?? "explorer") === "parallel"
+          ? { spawnWorkers: (tasks, status, sig) => this.spawnParallelWorkers(tasks, status, sig ?? signal) }
+          : {}),
       };
 
       if (this.supervisorGuards && (call.name === "write" || call.name === "edit")) {

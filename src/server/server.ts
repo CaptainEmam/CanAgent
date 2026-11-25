@@ -455,6 +455,23 @@ function patchConfig(patch: Record<string, unknown>): { ok: boolean; error?: str
     patch.reasoning = merged;
   }
 
+  // OPT-IN SUBAGENTS — explorer (default) | sequential | parallel, deep-merged.
+  if (patch.subagents && typeof patch.subagents === "object") {
+    const p = patch.subagents as Record<string, unknown>;
+    const prev = (cfg.subagents ?? {}) as NonNullable<Config["subagents"]>;
+    const merged: NonNullable<Config["subagents"]> = { ...prev };
+    if (typeof p.mode === "string" && ["explorer", "sequential", "parallel"].includes(p.mode)) {
+      merged.mode = p.mode as NonNullable<Config["subagents"]>["mode"];
+    }
+    if (p.maxWorkers === 2 || p.maxWorkers === 3) {
+      merged.maxWorkers = p.maxWorkers;
+    }
+    if (typeof p.isolateWorktrees === "boolean") merged.isolateWorktrees = p.isolateWorktrees;
+    if (typeof p.reviewerReadOnly === "boolean") merged.reviewerReadOnly = p.reviewerReadOnly;
+    next.subagents = merged;
+    patch.subagents = merged;
+  }
+
   const endpointChanged = cfg.baseURL !== next.baseURL || cfg.model !== next.model;
   cfg = next as unknown as Config;
   saveConfigPartial(patch as Partial<Config>);

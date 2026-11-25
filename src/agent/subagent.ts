@@ -13,6 +13,8 @@ import { OpenAIProvider, type ChatMessage } from "../providers/openai";
 import { TOOLS } from "../tools";
 import { extractToolCalls } from "./toolparse";
 import { resolveExplorer } from "./roles";
+import { createWorktree, diffWorktree } from "../worktree";
+import { execFile } from "node:child_process";
 import type { Config } from "../config";
 import type { ToolContext } from "../types";
 
@@ -155,4 +157,339 @@ export function createSubagent(opts: SubagentOpts): { run(): Promise<SubagentRes
   };
 
   return api;
+}
+
+/* ── SEQUENTIAL SPECIALIST: ISOLATED REVIEWER SUBAGENT ────────────────────
+ * Runs in a fresh, unbiased context (default 6 rounds) to inspect the current
+ * git diff, read touched files, run the project's test runner, and report any
+ * bugs, regressions, or missing edge cases. Strictly read-only + test execution. */
+const REVIEW_TOOLS_LIST = [
+  "read",
+  "list",
+  "glob",
+  "grep",
+  "walk",
+  "ast_read",
+  "find_symbol",
+  "find_references",
+  "diagnostics",
+  "run_tests",
+  "snap_diff",
+] as const;
+
+function buildSchemas(tools: typeof TOOLS) {
+  return tools.map((t) => ({
+    type: "function",
+    function: {
+      name: t.spec.name,
+      description: t.spec.description,
+      parameters: {
+        type: "object",
+        properties: Object.fromEntries(
+          Object.entries(t.spec.parameters).map(([k, desc]) => [k, { type: argType(k), description: desc }]),
+        ),
+        required: Object.entries(t.spec.parameters)
+          .filter(([, desc]) => !/\boptional\b/i.test(desc))
+          .map(([k]) => k),
+      },
+    },
+  }));
+}
+
+function captureGitDiffSnapshot(cwd: string): Promise<string> {
+  return new Promise((resolve) => {
+    execFile("git", ["diff", "HEAD"], { cwd, timeout: 10_000, maxBuffer: 2 * 1024 * 1024, windowsHide: true }, (err, stdout) => {
+      if (err || !stdout) { resolve(""); return; }
+      resolve(String(stdout).slice(0, 6000));
+    });
+  });
+}
+
+export interface ReviewerOpts {
+  cfg: Config;
+  focus: string;
+  cwd: string;
+  signal?: AbortSignal;
+  onStatus?: (msg: string) => void;
+  approve?: (toolName: string, args: Record<string, unknown>) => Promise<boolean>;
+  maxRounds?: number;
+}
+
+export function createReviewerSubagent(opts: ReviewerOpts): { run(): Promise<SubagentResult>; provider: OpenAIProvider } {
+  const maxRounds = opts.maxRounds ?? 6;
+  const revTools = TOOLS.filter((t) => (REVIEW_TOOLS_LIST as readonly string[]).includes(t.spec.name));
+  const revNames = revTools.map((t) => t.spec.name).join(", ");
+  const revSchemas = buildSchemas(revTools);
+  const native = opts.cfg.nativeTools !== false;
+
+  const systemPrompt =
+    `You are an impartial, READ-ONLY Code Reviewer & Verifier subagent running in a fresh context. ` +
+    `Your job: inspect the recent changes (git diff + touched files), verify edge cases/regressions, ` +
+    `and run targeted tests with run_tests when appropriate. Available tools: ${revNames}. ` +
+    `You CANNOT modify files. End with a crisp verdict: PASS (no issues) or ISSUES FOUND with exact file:line findings.`;
+
+  const execCall = async (name: string, args: Record<string, unknown>): Promise<string> => {
+    const tool = revTools.find((t) => t.spec.name === name);
+    if (!tool) {
+      return `ERROR: reviewer subagent is read-only — "${name}" is not available. Use only: ${revNames}.`;
+    }
+    const ctx: ToolContext = {
+      cwd: opts.cwd,
+      approve: opts.approve ?? (async () => true),
+      signal: opts.signal,
+    };
+    try {
+      const r = await tool.run(args, ctx);
+      return (r.output || "(empty result)").slice(0, TOOL_RESULT_CAP);
+    } catch (err) {
+      return `ERROR: ${err instanceof Error ? err.message : String(err)}`.slice(0, TOOL_RESULT_CAP);
+    }
+  };
+
+  const api = {
+    provider: new OpenAIProvider(opts.cfg) as OpenAIProvider,
+    async run(): Promise<SubagentResult> {
+      const diffSnap = await captureGitDiffSnapshot(opts.cwd);
+      const userTask =
+        `Review focus:\n${opts.focus}` +
+        (diffSnap ? `\n\nCurrent git diff (HEAD):\n\`\`\`diff\n${diffSnap}\n\`\`\`` : "");
+      const messages: ChatMessage[] = [
+        { role: "system", content: systemPrompt },
+        { role: "user", content: userTask },
+      ];
+      let rounds = 0;
+      let lastContent = "";
+      for (; rounds < maxRounds; rounds++) {
+        if (opts.signal?.aborted) {
+          return { summary: (lastContent || "review aborted").slice(0, SUMMARY_CAP) + "\n[reviewer aborted]", rounds, aborted: true };
+        }
+        opts.onStatus?.(`reviewer round ${rounds + 1}/${maxRounds}`);
+        let content = "";
+        let calls: Array<{ name: string; args: Record<string, unknown>; id?: string }> = [];
+        if (native) {
+          const choice = await api.provider.chatTools(messages, revSchemas, opts.signal);
+          content = (choice?.content ?? "").trim();
+          calls = (choice?.toolCalls ?? []).map((c) => ({ name: c.name, args: c.args, id: c.id }));
+        } else {
+          const choice = await api.provider.chatAuto(messages, () => { }, opts.signal);
+          content = (choice?.content ?? "").trim();
+          calls = extractToolCalls(content);
+        }
+        lastContent = content;
+        if (!calls.length) {
+          return { summary: (content || "PASS — no issues reported").slice(0, SUMMARY_CAP), rounds: rounds + 1, aborted: false };
+        }
+        if (native) {
+          messages.push({ role: "assistant", content, toolCalls: calls.map((c) => ({ id: c.id ?? `r${rounds}-${c.name}`, name: c.name, args: c.args })) });
+          for (const c of calls) {
+            const out = await execCall(c.name, c.args);
+            messages.push({ role: "tool", content: out, tool_call_id: c.id ?? `r${rounds}-${c.name}` });
+          }
+        } else {
+          const results = [];
+          for (const c of calls) {
+            const out = await execCall(c.name, c.args);
+            results.push(`<mresult tool="${c.name}">\n${out}\n</mresult>`);
+          }
+          messages.push({ role: "assistant", content });
+          messages.push({ role: "user", content: results.join("\n\n") });
+        }
+      }
+      return {
+        summary: (lastContent || "review incomplete").slice(0, SUMMARY_CAP) + "\n[reviewer budget exhausted]",
+        rounds,
+        aborted: false,
+      };
+    },
+  };
+
+  return api;
+}
+
+/* ── PARALLEL WORKERS: ISOLATED GIT WORKTREE CODING WORKERS ───────────────
+ * Opt-in for Cloud APIs / multi-slot servers (`subagents.mode === "parallel"`).
+ * Spawns up to `maxWorkers` (2..3) bounded coding workers concurrently, each
+ * inside its own isolated `git worktree` (via src/worktree.ts) so edits never
+ * collide. Returns per-worker summaries & branch names to the coordinator. */
+const WORKER_TOOLS_LIST = [
+  "read",
+  "write",
+  "edit",
+  "list",
+  "glob",
+  "grep",
+  "walk",
+  "ast_read",
+  "find_symbol",
+  "find_references",
+  "diagnostics",
+  "run_tests",
+] as const;
+
+export interface ParallelWorkerTask {
+  name: string;
+  task: string;
+}
+
+export interface WorkerOutcome {
+  name: string;
+  branch?: string;
+  ok: boolean;
+  rounds: number;
+  diffSummary: string;
+  summary: string;
+}
+
+export interface ParallelWorkersOpts {
+  cfg: Config;
+  cwd: string;
+  tasks: ParallelWorkerTask[];
+  signal?: AbortSignal;
+  onStatus?: (msg: string) => void;
+  approve?: (toolName: string, args: Record<string, unknown>) => Promise<boolean>;
+  maxRoundsPerWorker?: number;
+  providerFactory?: (cfg: Config) => OpenAIProvider;
+}
+
+export async function runParallelWorkers(opts: ParallelWorkersOpts): Promise<{ summary: string; workers: WorkerOutcome[] }> {
+  const cap = opts.cfg.subagents?.maxWorkers === 3 ? 3 : 2;
+  const isolate = opts.cfg.subagents?.isolateWorktrees !== false;
+  const maxRounds = opts.maxRoundsPerWorker ?? 10;
+  const slice = opts.tasks.slice(0, cap);
+
+  const workerTools = TOOLS.filter((t) => (WORKER_TOOLS_LIST as readonly string[]).includes(t.spec.name));
+  const workerToolNames = workerTools.map((t) => t.spec.name).join(", ");
+  const workerSchemas = buildSchemas(workerTools);
+  const native = opts.cfg.nativeTools !== false;
+
+  const runOne = async (spec: ParallelWorkerTask, idx: number): Promise<WorkerOutcome> => {
+    const cleanName = String(spec.name || `worker-${idx + 1}`).trim().replace(/[^a-zA-Z0-9_-]+/g, "-").slice(0, 32) || `worker-${idx + 1}`;
+    const wtName = `${cleanName}-${Date.now().toString(36).slice(-4)}`;
+    let workDir = opts.cwd;
+    let branch: string | undefined;
+    let usedWorktree = false;
+
+    if (isolate) {
+      try {
+        const wt = await createWorktree(opts.cwd, wtName);
+        workDir = wt.path;
+        branch = wt.branch;
+        usedWorktree = true;
+      } catch {
+        // Fallback cleanly when workspace is not a git repo (or has no commits yet)
+        workDir = opts.cwd;
+      }
+    }
+
+    opts.onStatus?.(`worker ${cleanName}: started${branch ? ` (${branch})` : ""}`);
+    const provider = opts.providerFactory ? opts.providerFactory(opts.cfg) : new OpenAIProvider(opts.cfg);
+    const sys =
+      `You are an autonomous coding worker ("${cleanName}") inside CanAgent. ` +
+      `Complete ONLY your assigned slice inside your working directory (${workDir}) using: ${workerToolNames}. ` +
+      `Stay strictly within your assigned files, verify your work with diagnostics/run_tests, and end with a compact factual summary of files changed and test results.`;
+    const messages: ChatMessage[] = [
+      { role: "system", content: sys },
+      { role: "user", content: spec.task },
+    ];
+
+    const execCall = async (name: string, args: Record<string, unknown>): Promise<string> => {
+      const tool = workerTools.find((t) => t.spec.name === name);
+      if (!tool) return `ERROR: worker tool "${name}" is not available.`;
+      const ctx: ToolContext = {
+        cwd: workDir,
+        approve: opts.approve ?? (async () => true),
+        signal: opts.signal,
+      };
+      try {
+        const r = await tool.run(args, ctx);
+        return (r.output || "(empty result)").slice(0, TOOL_RESULT_CAP);
+      } catch (err) {
+        return `ERROR: ${err instanceof Error ? err.message : String(err)}`.slice(0, TOOL_RESULT_CAP);
+      }
+    };
+
+    let rounds = 0;
+    let lastContent = "";
+    try {
+      for (; rounds < maxRounds; rounds++) {
+        if (opts.signal?.aborted) {
+          return { name: cleanName, branch, ok: false, rounds, diffSummary: "aborted", summary: "Worker aborted." };
+        }
+        opts.onStatus?.(`worker ${cleanName}: round ${rounds + 1}/${maxRounds}`);
+        let content = "";
+        let calls: Array<{ name: string; args: Record<string, unknown>; id?: string }> = [];
+        if (native) {
+          const choice = await provider.chatTools(messages, workerSchemas, opts.signal);
+          content = (choice?.content ?? "").trim();
+          calls = (choice?.toolCalls ?? []).map((c) => ({ name: c.name, args: c.args, id: c.id }));
+        } else {
+          const choice = await provider.chatAuto(messages, () => { }, opts.signal);
+          content = (choice?.content ?? "").trim();
+          calls = extractToolCalls(content);
+        }
+        lastContent = content;
+        if (!calls.length) {
+          rounds++;
+          break;
+        }
+        if (native) {
+          messages.push({ role: "assistant", content, toolCalls: calls.map((c) => ({ id: c.id ?? `w${idx}-${rounds}-${c.name}`, name: c.name, args: c.args })) });
+          for (const c of calls) {
+            const out = await execCall(c.name, c.args);
+            messages.push({ role: "tool", content: out, tool_call_id: c.id ?? `w${idx}-${rounds}-${c.name}` });
+          }
+        } else {
+          const results = [];
+          for (const c of calls) {
+            const out = await execCall(c.name, c.args);
+            results.push(`<mresult tool="${c.name}">\n${out}\n</mresult>`);
+          }
+          messages.push({ role: "assistant", content });
+          messages.push({ role: "user", content: results.join("\n\n") });
+        }
+      }
+    } catch (err) {
+      return {
+        name: cleanName,
+        branch,
+        ok: false,
+        rounds,
+        diffSummary: "error",
+        summary: `Worker error: ${err instanceof Error ? err.message : String(err)}`.slice(0, 800),
+      };
+    }
+
+    let diffSummary = "shared workspace";
+    if (usedWorktree) {
+      try {
+        const d = await diffWorktree(opts.cwd, wtName);
+        diffSummary = d.split("\n").slice(0, 6).join(" | ").slice(0, 240);
+      } catch {
+        diffSummary = `worktree ${wtName}`;
+      }
+    }
+    opts.onStatus?.(`worker ${cleanName}: done (${rounds}r)`);
+    return {
+      name: cleanName,
+      branch: usedWorktree ? wtName : undefined,
+      ok: true,
+      rounds,
+      diffSummary,
+      summary: (lastContent || "Completed.").slice(0, 1200),
+    };
+  };
+
+  const workers = await Promise.all(slice.map((t, i) => runOne(t, i)));
+  const lines = workers.map(
+    (w) =>
+      `### Worker: ${w.name} (${w.ok ? "OK" : "FAILED"}, ${w.rounds}r${w.branch ? `, worktree: ${w.branch}` : ""})\n` +
+      `Diff: ${w.diffSummary}\n${w.summary}`,
+  );
+  const tail = workers.some((w) => w.branch)
+    ? `\n\nNext: inspect each worktree with \`worktree(action="diff", name="...")\` and merge with \`worktree(action="merge", name="...")\`, then run tests.`
+    : "";
+  return {
+    summary: (`Parallel workers report (${workers.filter((w) => w.ok).length}/${workers.length} succeeded):\n\n` + lines.join("\n\n") + tail).slice(0, 3900),
+    workers,
+  };
 }
