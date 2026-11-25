@@ -40,7 +40,14 @@
 
   function normalizeOpenIssue(raw) {
     const s = String(raw || "").trim();
-    if (!s || /^(?:none|n\/a|null|nil|no|empty|-+|—+|لا\s*يوجد|لا)\.?\s*$/i.test(s)) return "";
+    if (
+      !s ||
+      /^(?:none(?:\s+yet|\s+so\s+far|\s+currently)?|n\/a|null|nil|no(?:\s+(?:open\s+|blocking\s+|current\s+)?issues?(?:\s+yet)?)?|nothing(?:\s+yet)?|empty|-+|—+|لا\s*يوجد(?:\s+حالياً|\s+حاليًا|\s+بعد)?|لا)\.?\s*$/i.test(
+        s,
+      )
+    ) {
+      return "";
+    }
     return s;
   }
 

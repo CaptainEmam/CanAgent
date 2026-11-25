@@ -1139,11 +1139,13 @@ export class Agent {
 
   private updateTaskFileStatuses(paths: Iterable<string>, nextStatus: "created" | "edited" | "done"): boolean {
     const s = this.taskState;
-    if (!s || !s.files) return false;
-    const targets = [...new Set([...paths].map((p) => this.relPlanKey(p)).filter(Boolean))];
-    if (!targets.length) return false;
-    const entries = parseCanonicalPlanFiles(s.files, getCwd());
-    if (!entries.length) return false;
+    if (!s) return false;
+    const rawTargets = [...paths]
+      .map((p) => normalizePlanPath(p, getCwd()))
+      .filter((p) => p && !p.startsWith(".sessions/") && !p.startsWith(".canagent/"));
+    if (!rawTargets.length) return false;
+    const targetPairs = rawTargets.map((p) => ({ path: p, key: p.toLowerCase() }));
+    const entries = parseCanonicalPlanFiles(s.files || "", getCwd());
 
     const baseCounts = new Map<string, number>();
     for (const e of entries) {
@@ -1152,11 +1154,26 @@ export class Agent {
     }
 
     let changed = false;
+    const matchedTargets = new Set<string>();
     for (const e of entries) {
-      if (!targets.some((t) => matchesPlanEntry(e.key, t, baseCounts))) continue;
+      const hit = targetPairs.find((t) => matchesPlanEntry(e.key, t.key, baseCounts));
+      if (!hit) continue;
+      matchedTargets.add(hit.key);
       if (isTerminalDoneStatus(e.status) || e.status === nextStatus) continue;
       e.status = nextStatus;
       changed = true;
+    }
+
+    // Auto-populate newly created/edited workspace files into the Task Plan when
+    // the model omitted individual filenames (e.g. wrote only a folder placeholder
+    // like `neural_network_studio/: pending`) or added extra helper files.
+    if (nextStatus === "created" || nextStatus === "edited") {
+      for (const t of targetPairs) {
+        if (matchedTargets.has(t.key)) continue;
+        if (entries.some((e) => e.key === t.key)) continue;
+        entries.push({ path: t.path, key: t.key, status: nextStatus });
+        changed = true;
+      }
     }
 
     const allVerified =

@@ -20,7 +20,7 @@ const HEADER_WORDS =
   /^(?:project|root|dir|directory|folder|workspace|package|files|structure|layout|module|app|repo|repository|tree)$/i;
 
 const PLACEHOLDER_ISSUE_RE =
-  /^(?:none|n\/a|null|nil|no|empty|-+|—+|لا\s*يوجد|لا)\.?\s*$/i;
+  /^(?:none(?:\s+yet|\s+so\s+far|\s+currently)?|n\/a|null|nil|no(?:\s+(?:open\s+|blocking\s+|current\s+)?issues?(?:\s+yet)?)?|nothing(?:\s+yet)?|empty|-+|—+|لا\s*يوجد(?:\s+حالياً|\s+حاليًا|\s+بعد)?|لا)\.?\s*$/i;
 
 const TERMINAL_DONE_RE = /^(?:verified|done|pass(?:ed)?|complete(?:d)?|finished)$/i;
 

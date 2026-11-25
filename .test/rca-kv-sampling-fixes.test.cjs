@@ -1611,6 +1611,27 @@ const baseCfg = {
         parsed26o[1].path === "app/sub-dir/helper-util.py" && parsed26o[1].status === "pending",
         `taskplan 26o: preserves hyphenated filenames intact while stripping spaced dashes (${JSON.stringify(parsed26o)})`,
       );
+
+      // 26p) Folder-only plan placeholder + "None yet" openIssue: auto-populates written files live and hides placeholder issue
+      a26.setTaskState({
+        objective: "Build Neural Network Studio",
+        files: "neural_network_studio/: pending - multi-file project",
+        nextStep: "Explore workspace",
+        openIssue: "None yet",
+      });
+      const before26p = parseTaskPlan(a26.getTaskState(), tmp26);
+      a26.updateTaskFileStatuses([path.join(tmp26, "neural_network_studio", "engine", "nn.py")], "created");
+      a26.updateTaskFileStatuses([path.join(tmp26, "neural_network_studio", "main.py")], "created");
+      const mid26p = parseTaskPlan(a26.getTaskState(), tmp26);
+      a26.markTaskFilesDone(["neural_network_studio/engine/nn.py", "neural_network_studio/main.py"]);
+      const end26p = parseTaskPlan(a26.getTaskState(), tmp26);
+      assert(
+        before26p.openIssue === "" && before26p.total === 0 &&
+        mid26p.total === 2 && mid26p.done === 2 &&
+        mid26p.items[0].file === "neural_network_studio/engine/nn.py" && mid26p.items[0].key === "created" &&
+        end26p.isDone && end26p.items.every((i) => i.key === "verified"),
+        `taskplan 26p: auto-populates files when plan only listed a folder & hides 'None yet' (mid=${mid26p.done}/${mid26p.total}, endDone=${end26p.isDone})`,
+      );
     } finally {
       setWorkspace(prev26);
       fs.rmSync(tmp26, { recursive: true, force: true });
