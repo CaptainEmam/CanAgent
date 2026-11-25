@@ -13,55 +13,64 @@ const PTAB_ICONS = {
 };
 const TREE_COLLAPSE_SVG = `<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M5 3.8 8 6.5l3-2.7"/><path d="M5 12.2 8 9.5l3 2.7"/></svg>`;
 const TREE_EXPAND_SVG = `<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M5 6.2 8 3.5l3 2.7"/><path d="M5 9.8 8 12.5l3-2.7"/></svg>`;
-/* colored file-tree vector icons — zero emojis, crisp 14px SVGs */
+/* Studio Language Glyphs — clean-room original CanAgent 15px SVGs, zero emojis */
 const TREE_CHEVRON_SVG = `<svg viewBox="0 0 16 16" width="11" height="11" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3.5L10.5 8 6 12.5"/></svg>`;
 function treeFolderColor(name) {
   const n = String(name || "").toLowerCase();
-  if (n === "src" || n === "lib" || n === "core" || n === "app") return "#38bdf8";
-  if (n === "ui" || n === "web" || n === "public" || n === "styles" || n === "components") return "#a78bfa";
+  if (n === "src" || n === "lib" || n === "core" || n === "app") return "#60a5fa";
+  if (n === "ui" || n === "web" || n === "public" || n === "styles" || n === "components") return "#c084fc";
   if (n === "test" || n === "tests" || n === ".test" || n === "__tests__" || n === "spec") return "#34d399";
-  if (n === "docs" || n === "doc") return "#2dd4bf";
+  if (n === "docs" || n === "doc") return "#f59e0b";
   if (n === "assets" || n === "images" || n === "img" || n === "media" || n === "icons") return "#f472b6";
   if (n === "config" || n === "scripts" || n === ".tools" || n === "tools") return "#fb923c";
+  if (n === ".git" || n === ".github") return "#f97316";
   if (n === "dist" || n === "build" || n === "out") return "#94a3b8";
-  return "#eab308";
+  return "#a8a29e";
 }
 function treeFileMeta(name) {
   const lower = String(name || "").toLowerCase();
   const ext = lower.includes(".") ? lower.split(".").pop() : "";
-  if (lower === "dockerfile" || lower.startsWith("dockerfile.")) return { color: "#38bdf8", kind: "box", lang: "Docker" };
-  if (lower === "package.json" || lower === "tsconfig.json") return { color: "#f59e0b", kind: "braces", lang: "JSON" };
+  if (lower === "dockerfile" || lower.startsWith("dockerfile.")) return { color: "#0ea5e9", kind: "docker", lang: "Docker" };
+  if (lower === "package.json") return { color: "#ef4444", kind: "pkg", lang: "JSON" };
+  if (lower === "package-lock.json" || lower === "yarn.lock" || lower === "pnpm-lock.yaml") return { color: "#94a3b8", kind: "lock", lang: "Lock" };
+  if (lower === "tsconfig.json" || lower === "jsconfig.json") return { color: "#3b82f6", kind: "json", lang: "JSON" };
   if (lower === "makefile" || lower === "cmakelists.txt") return { color: "#fb923c", kind: "term", lang: "Make" };
-  if (lower.startsWith(".env")) return { color: "#c084fc", kind: "gear", lang: "ENV" };
+  if (lower.startsWith(".env")) return { color: "#eab308", kind: "env", lang: "ENV" };
+  if (lower === ".gitignore" || lower === ".gitattributes" || lower === ".gitmodules") return { color: "#f97316", kind: "git", lang: "Git" };
+  if (lower === "license" || lower.startsWith("license.")) return { color: "#a8a29e", kind: "license", lang: "License" };
   switch (ext) {
-    case "py": case "pyw": case "pyi": return { color: "#3b82f6", accent: "#facc15", kind: "code", lang: "Python" };
-    case "js": case "mjs": case "cjs": return { color: "#facc15", kind: "code", lang: "JavaScript" };
-    case "ts": case "mts": case "cts": return { color: "#3b82f6", kind: "code", lang: "TypeScript" };
-    case "tsx": case "jsx": return { color: "#38bdf8", kind: "atom", lang: ext.toUpperCase() };
-    case "html": case "htm": return { color: "#f97316", kind: "tag", lang: "HTML" };
-    case "css": return { color: "#38bdf8", kind: "hash", lang: "CSS" };
-    case "scss": case "sass": case "less": return { color: "#f472b6", kind: "hash", lang: ext.toUpperCase() };
-    case "json": case "jsonc": return { color: "#fbbf24", kind: "braces", lang: "JSON" };
-    case "md": case "mdx": return { color: "#60a5fa", kind: "doc", lang: "Markdown" };
+    case "py": case "pyw": case "pyi": return { color: "#3b82f6", accent: "#facc15", kind: "py", lang: "Python" };
+    case "js": case "mjs": case "cjs": return { color: "#eab308", kind: "js", lang: "JavaScript" };
+    case "ts": case "mts": case "cts": return { color: "#3178c6", kind: "ts", lang: "TypeScript" };
+    case "tsx": case "jsx": return { color: "#38bdf8", kind: "react", lang: ext.toUpperCase() };
+    case "html": case "htm": return { color: "#f97316", kind: "html", lang: "HTML" };
+    case "xml": return { color: "#f97316", kind: "html", lang: "XML" };
+    case "css": return { color: "#38bdf8", kind: "css", lang: "CSS" };
+    case "scss": case "sass": case "less": return { color: "#f472b6", kind: "css", lang: ext.toUpperCase() };
+    case "json": case "jsonc": return { color: "#f59e0b", kind: "json", lang: "JSON" };
+    case "md": case "mdx": return { color: "#60a5fa", kind: "md", lang: "Markdown" };
     case "txt": case "log": return { color: "#94a3b8", kind: "doc", lang: "Text" };
     case "sh": case "bash": case "zsh": case "ps1": case "bat": case "cmd": return { color: "#22c55e", kind: "term", lang: ext.toUpperCase() };
-    case "yml": case "yaml": case "toml": case "ini": case "cfg": case "conf": return { color: "#c084fc", kind: "gear", lang: ext.toUpperCase() };
-    case "sql": case "db": case "sqlite": return { color: "#14b8a6", kind: "db", lang: "SQL" };
-    case "png": case "jpg": case "jpeg": case "gif": case "webp": case "bmp": case "ico": return { color: "#f472b6", kind: "img", lang: ext.toUpperCase() };
+    case "yml": case "yaml": case "toml": case "ini": case "cfg": case "conf": return { color: "#f43f5e", kind: "yaml", lang: ext.toUpperCase() };
+    case "sql": case "db": case "sqlite": return { color: "#10b981", kind: "db", lang: "SQL" };
+    case "png": case "jpg": case "jpeg": case "gif": case "webp": case "bmp": case "ico": return { color: "#c084fc", kind: "img", lang: ext.toUpperCase() };
     case "svg": return { color: "#fb923c", kind: "img", lang: "SVG" };
-    case "xml": return { color: "#f97316", kind: "tag", lang: "XML" };
-    case "rs": return { color: "#fb923c", kind: "code", lang: "Rust" };
-    case "go": return { color: "#22d3ee", kind: "code", lang: "Go" };
-    case "java": case "kt": return { color: "#ef4444", kind: "code", lang: ext === "kt" ? "Kotlin" : "Java" };
-    case "c": case "h": return { color: "#60a5fa", kind: "code", lang: "C" };
-    case "cpp": case "hpp": case "cc": case "cxx": return { color: "#38bdf8", kind: "code", lang: "C++" };
-    case "cs": return { color: "#a855f7", kind: "code", lang: "C#" };
-    case "php": return { color: "#818cf8", kind: "code", lang: "PHP" };
-    case "rb": return { color: "#f43f5e", kind: "code", lang: "Ruby" };
-    case "swift": return { color: "#fb923c", kind: "code", lang: "Swift" };
-    case "dart": return { color: "#38bdf8", kind: "code", lang: "Dart" };
-    case "csv": case "tsv": return { color: "#34d399", kind: "doc", lang: ext.toUpperCase() };
-    case "lock": return { color: "#64748b", kind: "lock", lang: "Lock" };
+    case "rs": return { color: "#fb923c", kind: "rs", lang: "Rust" };
+    case "go": return { color: "#06b6d4", kind: "go", lang: "Go" };
+    case "java": return { color: "#ef4444", kind: "badge", badge: "JV", lang: "Java" };
+    case "kt": return { color: "#a855f7", kind: "badge", badge: "KT", lang: "Kotlin" };
+    case "c": case "h": return { color: "#60a5fa", kind: "badge", badge: "C", lang: "C" };
+    case "cpp": case "hpp": case "cc": case "cxx": return { color: "#38bdf8", kind: "badge", badge: "C+", lang: "C++" };
+    case "cs": return { color: "#a855f7", kind: "badge", badge: "C#", lang: "C#" };
+    case "php": return { color: "#818cf8", kind: "badge", badge: "PH", lang: "PHP" };
+    case "rb": return { color: "#f43f5e", kind: "badge", badge: "RB", lang: "Ruby" };
+    case "swift": return { color: "#fb923c", kind: "badge", badge: "SW", lang: "Swift" };
+    case "dart": return { color: "#38bdf8", kind: "badge", badge: "DT", lang: "Dart" };
+    case "csv": case "tsv": case "xlsx": return { color: "#10b981", kind: "sheet", lang: ext.toUpperCase() };
+    case "pdf": return { color: "#ef4444", kind: "doc", lang: "PDF" };
+    case "docx": case "doc": return { color: "#3b82f6", kind: "doc", lang: "DOCX" };
+    case "pptx": case "ppt": return { color: "#f97316", kind: "doc", lang: "PPTX" };
+    case "lock": return { color: "#94a3b8", kind: "lock", lang: "Lock" };
     default: return { color: "#94a3b8", kind: "file", lang: ext ? ext.toUpperCase() : "File" };
   }
 }
@@ -69,39 +78,61 @@ function treeFileIcon(name, isDir, isOpen) {
   if (isDir) {
     const c = treeFolderColor(name);
     if (isOpen) {
-      return `<svg viewBox="0 0 16 16" width="14" height="14" fill="none" style="display:block"><path d="M1.8 4.2c0-.7.55-1.2 1.25-1.2h2.9l1.35 1.4h5.45c.7 0 1.25.55 1.25 1.25v1H2.6l-.8 5.2V4.2z" fill="${c}" fill-opacity="0.22" stroke="${c}" stroke-width="1.25" stroke-linejoin="round"/><path d="M2.6 6.6h11.6l-1.15 5.65c-.12.55-.6.95-1.18.95H3.05c-.68 0-1.2-.58-1.08-1.25L2.6 6.6z" fill="${c}" fill-opacity="0.34" stroke="${c}" stroke-width="1.25" stroke-linejoin="round"/></svg>`;
+      return `<svg viewBox="0 0 16 16" width="15" height="15" fill="none" style="display:block"><path d="M1.5 4.2A1.3 1.3 0 0 1 2.8 2.9h2.9l1.4 1.4h5.7a1.3 1.3 0 0 1 1.3 1.3v1.1H2.4l-.9 5.5V4.2z" fill="${c}" fill-opacity="0.52"/><path d="M2.4 6.5h11.9l-1.15 5.8a1.2 1.2 0 0 1-1.18 1H2.75a1.1 1.1 0 0 1-1.08-1.3L2.4 6.5z" fill="${c}"/></svg>`;
     }
-    return `<svg viewBox="0 0 16 16" width="14" height="14" fill="none" style="display:block"><path d="M1.8 4.1c0-.7.6-1.3 1.3-1.3h2.9l1.4 1.5h5.5c.7 0 1.3.6 1.3 1.3v6.2c0 .7-.6 1.3-1.3 1.3H3.1c-.7 0-1.3-.6-1.3-1.3V4.1z" fill="${c}" fill-opacity="0.24" stroke="${c}" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+    return `<svg viewBox="0 0 16 16" width="15" height="15" fill="none" style="display:block"><path d="M1.5 4.1A1.3 1.3 0 0 1 2.8 2.8h3l1.4 1.5h5.7a1.3 1.3 0 0 1 1.3 1.3v6.3a1.3 1.3 0 0 1-1.3 1.3H2.8a1.3 1.3 0 0 1-1.3-1.3V4.1z" fill="${c}" fill-opacity="0.9"/><path d="M1.5 6.2h12.7v5.7a1.3 1.3 0 0 1-1.3 1.3H2.8a1.3 1.3 0 0 1-1.3-1.3V6.2z" fill="#fff" fill-opacity="0.09"/></svg>`;
   }
   const m = treeFileMeta(name);
   const c = m.color;
   switch (m.kind) {
-    case "code":
-      return `<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="${c}" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" style="display:block"><path d="M5.4 4.5 2 8l3.4 3.5"/><path d="M10.6 4.5 14 8l-3.4 3.5"/><path d="M9.1 3.3 6.9 12.7" stroke="${m.accent || c}"/></svg>`;
-    case "tag":
-      return `<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="${c}" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" style="display:block"><path d="M5.2 4.3 1.8 8l3.4 3.7M10.8 4.3 14.2 8l-3.4 3.7"/></svg>`;
-    case "braces":
-      return `<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="${c}" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" style="display:block"><path d="M6 2.8c-1.1 0-1.5.5-1.5 1.5v2.2c0 .9-.6 1.5-1.5 1.5.9 0 1.5.6 1.5 1.5v2.2c0 1 .4 1.5 1.5 1.5"/><path d="M10 2.8c1.1 0 1.5.5 1.5 1.5v2.2c0 .9.6 1.5 1.5 1.5-.9 0-1.5.6-1.5 1.5v2.2c0 1-.4 1.5-1.5 1.5"/></svg>`;
-    case "hash":
-      return `<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="${c}" stroke-width="1.45" stroke-linecap="round" style="display:block"><path d="M6 2.5 4.6 13.5M11.4 2.5 10 13.5M2.6 6h11.2M2.2 10h11.2"/></svg>`;
-    case "term":
-      return `<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="${c}" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" style="display:block"><rect x="2" y="2.8" width="12" height="10.4" rx="1.6" fill="${c}" fill-opacity="0.14"/><path d="M4.6 6.2 7 8l-2.4 1.8M8.3 10h3"/></svg>`;
-    case "gear":
-      return `<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="${c}" stroke-width="1.35" stroke-linecap="round" style="display:block"><circle cx="8" cy="8" r="2.2" fill="${c}" fill-opacity="0.2"/><path d="M8 2.2v1.6M8 12.2v1.6M2.2 8h1.6M12.2 8h1.6M3.9 3.9l1.1 1.1M11 11l1.1 1.1M12.1 3.9 11 5M5 11l-1.1 1.1"/></svg>`;
-    case "img":
-      return `<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="${c}" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" style="display:block"><rect x="2" y="2.5" width="12" height="11" rx="1.6" fill="${c}" fill-opacity="0.14"/><circle cx="5.8" cy="6" r="1.1" fill="${c}"/><path d="M2.6 11.8 6 8.4l2.4 2.3 2.1-2.1 2.9 3.2"/></svg>`;
+    case "ts":
+      return `<svg viewBox="0 0 16 16" width="15" height="15" style="display:block"><rect x="1.8" y="1.8" width="12.4" height="12.4" rx="2.6" fill="#3178c6"/><text x="8.3" y="11.5" text-anchor="middle" font-size="6.8" font-weight="800" font-family="system-ui,sans-serif" fill="#ffffff">TS</text></svg>`;
+    case "js":
+      return `<svg viewBox="0 0 16 16" width="15" height="15" style="display:block"><rect x="1.8" y="1.8" width="12.4" height="12.4" rx="2.6" fill="#eab308"/><text x="8.3" y="11.5" text-anchor="middle" font-size="6.8" font-weight="800" font-family="system-ui,sans-serif" fill="#18181b">JS</text></svg>`;
+    case "py":
+      return `<svg viewBox="0 0 16 16" width="15" height="15" fill="none" style="display:block"><path d="M7.9 2C5.7 2 5.9 3 5.9 3v1.5h2.2v.5H4.4S2.5 4.8 2.5 7.4s1.6 2.5 1.6 2.5h1v-1.2s-.1-1.6 1.6-1.6h2.7s1.5 0 1.5-1.5V3.4S11.1 2 7.9 2z" fill="#3b82f6"/><circle cx="6.7" cy="3.4" r="0.65" fill="#ffffff"/><path d="M8.1 14c2.2 0 2-1 2-1v-1.5H7.9V11h3.7s1.9.2 1.9-2.4-1.6-2.5-1.6-2.5h-1v1.2s.1 1.6-1.6 1.6H6.6s-1.5 0-1.5 1.5v2.2S4.9 14 8.1 14z" fill="#facc15"/><circle cx="9.3" cy="12.6" r="0.65" fill="#1c1917"/></svg>`;
+    case "react":
+      return `<svg viewBox="0 0 16 16" width="15" height="15" fill="none" style="display:block"><circle cx="8" cy="8" r="1.4" fill="${c}"/><ellipse cx="8" cy="8" rx="6" ry="2.3" stroke="${c}" stroke-width="1.25" transform="rotate(30 8 8)"/><ellipse cx="8" cy="8" rx="6" ry="2.3" stroke="${c}" stroke-width="1.25" transform="rotate(-30 8 8)"/><ellipse cx="8" cy="8" rx="6" ry="2.3" stroke="${c}" stroke-width="1.25" transform="rotate(90 8 8)"/></svg>`;
+    case "html":
+      return `<svg viewBox="0 0 16 16" width="15" height="15" fill="none" style="display:block"><path d="M2.6 2.2h10.8l-1 10.4L8 14l-4.4-1.4-1-10.4z" fill="${c}" fill-opacity="0.18" stroke="${c}" stroke-width="1.25" stroke-linejoin="round"/><path d="M6.1 6 4.5 8l1.6 2M9.9 6l1.6 2-1.6 2" stroke="${c}" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+    case "css":
+      return `<svg viewBox="0 0 16 16" width="15" height="15" fill="none" style="display:block"><path d="M2.6 2.2h10.8l-1 10.4L8 14l-4.4-1.4-1-10.4z" fill="${c}" fill-opacity="0.18" stroke="${c}" stroke-width="1.25" stroke-linejoin="round"/><path d="M6.8 5.2 6 10.8M10 5.2l-.8 5.6M5 7h6.2M4.8 9.2H11" stroke="${c}" stroke-width="1.2" stroke-linecap="round"/></svg>`;
+    case "json":
+      return `<svg viewBox="0 0 16 16" width="15" height="15" fill="none" style="display:block"><path d="M5.8 2.8c-1.1 0-1.5.5-1.5 1.5v2.2c0 .9-.6 1.5-1.5 1.5.9 0 1.5.6 1.5 1.5v2.2c0 1 .4 1.5 1.5 1.5M10.2 2.8c1.1 0 1.5.5 1.5 1.5v2.2c0 .9.6 1.5 1.5 1.5-.9 0-1.5.6-1.5 1.5v2.2c0 1-.4 1.5-1.5 1.5" stroke="${c}" stroke-width="1.5" stroke-linecap="round"/><circle cx="8" cy="8" r="1.1" fill="${c}"/></svg>`;
+    case "pkg":
+      return `<svg viewBox="0 0 16 16" width="15" height="15" fill="none" style="display:block"><path d="M8 1.8 13.6 5v6L8 14.2 2.4 11V5L8 1.8z" fill="${c}" fill-opacity="0.2" stroke="${c}" stroke-width="1.3" stroke-linejoin="round"/><path d="M2.4 5 8 8.1 13.6 5M8 8.1v6.1" stroke="${c}" stroke-width="1.3"/></svg>`;
+    case "md":
+      return `<svg viewBox="0 0 16 16" width="15" height="15" fill="none" style="display:block"><rect x="1.8" y="3.2" width="12.4" height="9.6" rx="2" fill="${c}" fill-opacity="0.16" stroke="${c}" stroke-width="1.25"/><path d="M3.8 10.2V5.8l2 2.4 2-2.4v4.4M11.2 5.8v4.2M9.8 8.8l1.4 1.5 1.4-1.5" stroke="${c}" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+    case "yaml":
+      return `<svg viewBox="0 0 16 16" width="15" height="15" fill="none" style="display:block"><circle cx="3.8" cy="4.5" r="1.2" fill="${c}"/><path d="M6.8 4.5h6.2" stroke="${c}" stroke-width="1.4" stroke-linecap="round"/><circle cx="5.8" cy="8.2" r="1.2" fill="${c}" fill-opacity="0.8"/><path d="M8.8 8.2h4.2" stroke="${c}" stroke-opacity="0.8" stroke-width="1.4" stroke-linecap="round"/><circle cx="5.8" cy="11.8" r="1.2" fill="${c}"/><path d="M8.8 11.8h4.2" stroke="${c}" stroke-width="1.4" stroke-linecap="round"/></svg>`;
     case "db":
-      return `<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="${c}" stroke-width="1.35" style="display:block"><ellipse cx="8" cy="4" rx="5" ry="1.9" fill="${c}" fill-opacity="0.2"/><path d="M3 4v8c0 1.05 2.24 1.9 5 1.9s5-.85 5-1.9V4"/><path d="M3 8c0 1.05 2.24 1.9 5 1.9s5-.85 5-1.9"/></svg>`;
-    case "atom":
-      return `<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="${c}" stroke-width="1.25" style="display:block"><circle cx="8" cy="8" r="1.4" fill="${c}"/><ellipse cx="8" cy="8" rx="6" ry="2.4" transform="rotate(30 8 8)"/><ellipse cx="8" cy="8" rx="6" ry="2.4" transform="rotate(-30 8 8)"/></svg>`;
-    case "doc":
-      return `<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="${c}" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" style="display:block"><path d="M3.5 1.8h5.5L12.5 5.3v8.9c0 .6-.5 1.1-1.1 1.1H3.6c-.6 0-1.1-.5-1.1-1.1V2.9c0-.6.5-1.1 1-1.1z" fill="${c}" fill-opacity="0.13"/><path d="M5 7.6h5.8M5 10.2h5.8M5 12.6h3.6"/></svg>`;
+      return `<svg viewBox="0 0 16 16" width="15" height="15" fill="none" style="display:block"><ellipse cx="8" cy="4" rx="5" ry="1.9" fill="${c}" fill-opacity="0.28" stroke="${c}" stroke-width="1.3"/><path d="M3 4v8c0 1.05 2.24 1.9 5 1.9s5-.85 5-1.9V4M3 8c0 1.05 2.24 1.9 5 1.9s5-.85 5-1.9" stroke="${c}" stroke-width="1.3"/></svg>`;
+    case "term":
+      return `<svg viewBox="0 0 16 16" width="15" height="15" fill="none" style="display:block"><rect x="1.8" y="2.8" width="12.4" height="10.4" rx="2.2" fill="${c}" fill-opacity="0.16" stroke="${c}" stroke-width="1.3"/><path d="M4.6 6.2 7 8 4.6 9.8M8.2 10h3" stroke="${c}" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+    case "rs":
+      return `<svg viewBox="0 0 16 16" width="15" height="15" fill="none" style="display:block"><circle cx="8" cy="8" r="5" fill="${c}" fill-opacity="0.18" stroke="${c}" stroke-width="1.4" stroke-dasharray="2.4 1.5"/><text x="8" y="10.3" text-anchor="middle" font-size="6.4" font-weight="800" font-family="system-ui,sans-serif" fill="${c}">R</text></svg>`;
+    case "go":
+      return `<svg viewBox="0 0 16 16" width="15" height="15" style="display:block"><rect x="1.8" y="3.4" width="12.4" height="9.2" rx="4.6" fill="${c}" fill-opacity="0.2" stroke="${c}" stroke-width="1.25"/><text x="8" y="10.3" text-anchor="middle" font-size="6" font-weight="800" font-family="system-ui,sans-serif" fill="${c}">GO</text></svg>`;
+    case "badge":
+      return `<svg viewBox="0 0 16 16" width="15" height="15" style="display:block"><rect x="1.8" y="1.8" width="12.4" height="12.4" rx="2.8" fill="${c}" fill-opacity="0.2" stroke="${c}" stroke-width="1.2"/><text x="8" y="10.7" text-anchor="middle" font-size="6.1" font-weight="800" font-family="system-ui,sans-serif" fill="${c}">${m.badge || "?"}</text></svg>`;
+    case "img":
+      return `<svg viewBox="0 0 16 16" width="15" height="15" fill="none" style="display:block"><rect x="2" y="2.6" width="12" height="10.8" rx="2" fill="${c}" fill-opacity="0.18" stroke="${c}" stroke-width="1.3"/><circle cx="5.8" cy="6" r="1.2" fill="${c}"/><path d="M2.6 11.6 6 8.3l2.4 2.2 2-2 3 3.1" stroke="${c}" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+    case "docker":
+      return `<svg viewBox="0 0 16 16" width="15" height="15" fill="none" style="display:block"><path d="M2 8.5h10.8c-.2 2.7-2 4.5-5.3 4.5C4.2 13 2.2 11.2 2 8.5z" fill="${c}" fill-opacity="0.28" stroke="${c}" stroke-width="1.25" stroke-linejoin="round"/><rect x="3.5" y="5.7" width="2.2" height="2" rx=".4" fill="${c}"/><rect x="6.5" y="5.7" width="2.2" height="2" rx=".4" fill="${c}"/><rect x="9.5" y="5.7" width="2.2" height="2" rx=".4" fill="${c}"/><rect x="6.5" y="3" width="2.2" height="2" rx=".4" fill="${c}"/></svg>`;
+    case "env":
+      return `<svg viewBox="0 0 16 16" width="15" height="15" fill="none" style="display:block"><circle cx="5.8" cy="6.2" r="2.6" fill="${c}" fill-opacity="0.22" stroke="${c}" stroke-width="1.3"/><path d="M7.8 8.2 13 13.4M10.8 11.2l1.4-1.4M9.4 9.8l1.2-1.2" stroke="${c}" stroke-width="1.35" stroke-linecap="round"/></svg>`;
+    case "git":
+      return `<svg viewBox="0 0 16 16" width="15" height="15" fill="none" style="display:block"><rect x="4" y="4" width="8" height="8" rx="1.5" transform="rotate(45 8 8)" fill="${c}" fill-opacity="0.2" stroke="${c}" stroke-width="1.3"/><circle cx="8" cy="6.2" r="1" fill="${c}"/><circle cx="8" cy="10.2" r="1" fill="${c}"/><path d="M8 7.2v2" stroke="${c}" stroke-width="1.2"/></svg>`;
     case "lock":
-      return `<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="${c}" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" style="display:block"><rect x="3.5" y="7.2" width="9" height="6.6" rx="1.4" fill="${c}" fill-opacity="0.14"/><path d="M5.5 7.2V5.3a2.5 2.5 0 015 0v1.9"/></svg>`;
-    case "box":
-      return `<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="${c}" stroke-width="1.35" stroke-linejoin="round" style="display:block"><path d="M8 2 13.5 5v6L8 14 2.5 11V5L8 2z" fill="${c}" fill-opacity="0.15"/><path d="M2.5 5 8 8l5.5-3M8 8v6"/></svg>`;
+      return `<svg viewBox="0 0 16 16" width="15" height="15" fill="none" style="display:block"><rect x="3.4" y="7" width="9.2" height="6.6" rx="1.6" fill="${c}" fill-opacity="0.22" stroke="${c}" stroke-width="1.3"/><path d="M5.4 7V5.2a2.6 2.6 0 0 1 5.2 0V7" stroke="${c}" stroke-width="1.3"/></svg>`;
+    case "license":
+      return `<svg viewBox="0 0 16 16" width="15" height="15" fill="none" style="display:block"><path d="M8 2 13 3.9v4c0 3.1-2.1 5.1-5 6.1-2.9-1-5-3-5-6.1v-4L8 2z" fill="${c}" fill-opacity="0.2" stroke="${c}" stroke-width="1.25" stroke-linejoin="round"/><path d="M5.8 8.1 7.3 9.6 10.3 6.5" stroke="${c}" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+    case "sheet":
+      return `<svg viewBox="0 0 16 16" width="15" height="15" fill="none" style="display:block"><rect x="2.2" y="2.4" width="11.6" height="11.2" rx="1.8" fill="${c}" fill-opacity="0.16" stroke="${c}" stroke-width="1.25"/><path d="M2.2 6h11.6M2.2 9.8h11.6M6.4 6v7.6" stroke="${c}" stroke-width="1.15"/></svg>`;
+    case "doc":
+      return `<svg viewBox="0 0 16 16" width="15" height="15" fill="none" style="display:block"><path d="M3.5 1.8h5.5L12.5 5.3v8.9c0 .6-.5 1.1-1.1 1.1H3.6c-.6 0-1.1-.5-1.1-1.1V2.9c0-.6.5-1.1 1-1.1z" fill="${c}" fill-opacity="0.15" stroke="${c}" stroke-width="1.25" stroke-linejoin="round"/><path d="M5 7.6h5.8M5 10.2h5.8M5 12.6h3.6" stroke="${c}" stroke-width="1.2" stroke-linecap="round"/></svg>`;
     default:
-      return `<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="${c}" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" style="display:block"><path d="M3.6 1.8h5.1L12.4 5.5v8.7c0 .6-.5 1.1-1.1 1.1H3.6c-.6 0-1.1-.5-1.1-1.1V2.9c0-.6.5-1.1 1.1-1.1z" fill="${c}" fill-opacity="0.12"/><path d="M8.7 1.8v3.7h3.7"/></svg>`;
+      return `<svg viewBox="0 0 16 16" width="15" height="15" fill="none" style="display:block"><path d="M3.6 1.8h5.2L12.4 5.4v8.8H3.6V1.8z" fill="${c}" fill-opacity="0.14" stroke="${c}" stroke-width="1.25" stroke-linejoin="round"/><path d="M8.8 1.8v3.6h3.6" stroke="${c}" stroke-width="1.25"/></svg>`;
   }
 }
 const TREE_CTX_ICONS = {
