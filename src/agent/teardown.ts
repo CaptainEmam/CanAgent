@@ -24,16 +24,22 @@ const SPAWN_RE =
   /start\s+"[^"\r\n]*"\s+\/?B\b|start\s+\/?B\b|uvicorn\b|http\.server\b|flask\s+run\b|hypercorn\b|daphne\b/i;
 
 /** Ports harvested from a spawn-signature command (--port N, localhost:N,
- *  127.0.0.1:N, 0.0.0.0:N, "port N"). Empty for non-spawning commands. */
-export function extractSpawnPorts(command: string): number[] {
+ *  127.0.0.1:N, 0.0.0.0:N, "port N") and optionally its stdout/stderr (e.g.
+ *  `start /b python run_server.py` printing "Uvicorn running on http://0.0.0.0:8001").
+ *  Empty for non-spawning commands (curl, pytest, pip). */
+export function extractSpawnPorts(command: string, output?: string): number[] {
   if (!command || !SPAWN_RE.test(command)) return [];
   const out = new Set<number>();
-  for (const m of command.matchAll(
-    /(?:--port[=\s]+|localhost:|127\.0\.0\.1:|0\.0\.0\.0:|\bport\s+|\bhttp\.server\s+|\bhypercorn\s+|\bdaphne\s+)(\d{1,5})/gi,
-  )) {
-    const p = Number(m[1]);
-    if (p >= 1 && p <= 65535) out.add(p);
-  }
+  const scan = (text: string) => {
+    for (const m of text.matchAll(
+      /(?:--port[=\s]+|localhost:|127\.0\.0\.1:|0\.0\.0\.0:|\bport\s+|\bhttp\.server\s+|\bhypercorn\s+|\bdaphne\s+)(\d{1,5})/gi,
+    )) {
+      const p = Number(m[1]);
+      if (p >= 1 && p <= 65535) out.add(p);
+    }
+  };
+  scan(command);
+  if (output) scan(output);
   return [...out];
 }
 

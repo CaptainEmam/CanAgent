@@ -1172,6 +1172,25 @@ export class Agent {
         .trim();
       return `${cleanPath}: ${nextStatus}`;
     });
+    const allVerified =
+      nextStatus === "done" &&
+      updated.length > 0 &&
+      updated.every((entry) => {
+        const idx = entry.lastIndexOf(":");
+        if (idx <= 1) return false;
+        const st = entry.slice(idx + 1).trim().toLowerCase();
+        return /^(?:verified|done|pass(?:ed)?|complete(?:d)?|finished)$/i.test(st);
+      });
+    if (allVerified) {
+      if (s.openIssue) {
+        s.openIssue = "";
+        changed = true;
+      }
+      if (s.nextStep !== "All planned files verified") {
+        s.nextStep = "All planned files verified";
+        changed = true;
+      }
+    }
     if (changed) {
       s.files = updated.join(sep === ";" ? "; " : "\n");
       this.ui.taskPlanUpdated?.({ ...s });
@@ -1650,7 +1669,8 @@ export class Agent {
   }
 
   spawnReviewer(focus: string, status?: (msg: string) => void, signal?: AbortSignal) {
-    return createReviewerSubagent({ cfg: this.cfg, focus, cwd: getCwd(), signal, onStatus: status }).run();
+    const changedFiles = [...this.filesWrittenTurn].map((p) => this.relPlanKey(p)).filter(Boolean);
+    return createReviewerSubagent({ cfg: this.cfg, focus, cwd: getCwd(), changedFiles, signal, onStatus: status }).run();
   }
 
   spawnParallelWorkers(tasks: ParallelWorkerTask[], status?: (msg: string) => void, signal?: AbortSignal) {
@@ -2835,9 +2855,10 @@ export class Agent {
       // run contribute their ports to the end-of-turn teardown harness. The
       // model endpoint's own port is NEVER registered (RCA 2026-11-12) — the
       // classifier refuses binding it; this is the belt-and-braces half.
-      for (const c of roundCalls) {
+      for (let i = 0; i < roundCalls.length; i++) {
+        const c = roundCalls[i];
         if (c.name !== "bash" || typeof c.args.command !== "string") continue;
-        for (const p of extractSpawnPorts(c.args.command)) {
+        for (const p of extractSpawnPorts(c.args.command, roundOutputs[i])) {
           if (this.endpointPorts.includes(p)) continue;
           if (!this.spawnedPorts.has(p)) this.spawnedPorts.set(p, c.args.command);
         }
@@ -3549,12 +3570,17 @@ export class Agent {
           this.filesWrittenTurn.size >= 2
         ) {
           reviewNudgedThisTurn = true;
+          const touchedRel = [...this.filesWrittenTurn].map((p) => this.relPlanKey(p)).filter(Boolean);
+          const touchedList =
+            touchedRel.length <= 15
+              ? touchedRel.join(", ")
+              : `${touchedRel.slice(0, 15).join(", ")} (+${touchedRel.length - 15} more)`;
           this.history.push({
             role: "user",
             content:
               "[system harness notice: automated guard, NOT user text] [subagent review] " +
-              `You modified ${this.filesWrittenTurn.size} files while ${subMode} subagents mode is enabled, and have not run the isolated Reviewer yet. ` +
-              "Call `review` ONCE now with a concise focus describing your changes so the impartial Reviewer verifies your diff and tests, fix any real issue it flags, then deliver your final summary." +
+              `You modified ${this.filesWrittenTurn.size} files (${touchedList}) while ${subMode} subagents mode is enabled, and have not run the isolated Reviewer yet. ` +
+              "Call `review` ONCE now with a concise focus covering ALL key files you built/changed (not just the last fix) so the impartial Reviewer verifies your changes and tests, fix any real issue it flags, then deliver your final summary." +
               langTail(this.history),
           });
           this.ui.warn(`⚠ ${this.filesWrittenTurn.size} files changed — one-shot Reviewer nudge sent`);

@@ -1525,6 +1525,21 @@ const baseCfg = {
         end26k.items.find((i) => i.file === "team_tracker_final/database.py")?.key === "verified",
         `taskplan 26k: live-updates descriptive statuses + bare paths + ignores trailing '-' (total=${before26k.total}, mid=${mid26k.done}, end=${end26k.done})`,
       );
+
+      // 26l) When all planned files reach verified/done, stale round-1 openIssue clears & nextStep updates cleanly
+      a26.setTaskState({
+        objective: "Build full app",
+        files: "app/main.py: pending\napp/auth.py: created",
+        nextStep: "Create project structure and requirements.txt",
+        openIssue: "Starting from scratch — building the full project",
+      });
+      a26.markTaskFilesDone(["app/main.py", "app/auth.py"]);
+      const st26l = a26.getTaskState();
+      const vm26l = parseTaskPlan(st26l, tmp26);
+      assert(
+        st26l.openIssue === "" && st26l.nextStep === "All planned files verified" && vm26l.isDone && !vm26l.hasError,
+        `taskplan 26l: clears stale round-1 openIssue & updates nextStep once all files are verified (${JSON.stringify(st26l)})`,
+      );
     } finally {
       setWorkspace(prev26);
       fs.rmSync(tmp26, { recursive: true, force: true });
@@ -1694,6 +1709,38 @@ const baseCfg = {
         assert(
           rExp2.getReviewerCalls() === 0 && !rExp2.warns.some((w) => w.includes("Reviewer nudge")),
           "subagents 27j: default explorer mode NEVER triggers review nudge even on 2+ files",
+        );
+
+        // 27k) Reviewer subagent receives full changedFiles list on non-git greenfield workspaces
+        const revNonGit = createReviewerSubagent({
+          cfg: { ...DEFAULTS, nativeTools: true },
+          focus: "Verify full project",
+          cwd: tmpSub,
+          changedFiles: ["app/main.py", "app/auth.py", "tests/test_auth.py"],
+        });
+        let seenUserPrompt = "";
+        revNonGit.provider = {
+          chatTools: async (msgs) => {
+            seenUserPrompt = msgs[1].content;
+            return { content: "PASS — all 3 files checked.", toolCalls: [] };
+          },
+        };
+        await revNonGit.run();
+        assert(
+          seenUserPrompt.includes("app/main.py") && seenUserPrompt.includes("tests/test_auth.py") && seenUserPrompt.includes("No git diff available"),
+          "subagents 27k: Reviewer receives full changedFiles list on non-git greenfield workspaces",
+        );
+
+        // 27l) Teardown extractSpawnPorts harvests port from spawn stdout (e.g. start /b python run_server.py), never from curl
+        const { extractSpawnPorts } = require("../dist/agent/teardown.js");
+        const pSpawn = extractSpawnPorts(
+          "cd /d C:\\proj && start /b python run_server.py 2>&1",
+          "INFO:     Uvicorn running on http://0.0.0.0:8001 (Press CTRL+C to quit)\n",
+        );
+        const pCurl = extractSpawnPorts("curl -s http://localhost:8001/health", '{"status":"ok"}');
+        assert(
+          pSpawn.length === 1 && pSpawn[0] === 8001 && pCurl.length === 0,
+          `teardown 27l: harvests port 8001 from spawn stdout while ignoring curl (got spawn=${JSON.stringify(pSpawn)}, curl=${JSON.stringify(pCurl)})`,
         );
       } finally {
         setWorkspace(prevW27);

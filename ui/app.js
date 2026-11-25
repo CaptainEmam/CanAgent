@@ -3898,15 +3898,18 @@ function appendEvidenceCard(snap) {
 
     for (const f of snap.files) {
       const hasDiff = Array.isArray(f.diff) && f.diff.length > 0;
+      const displayPath = (window.CanTaskPlan?.stripWorkspacePrefix
+        ? window.CanTaskPlan.stripWorkspacePrefix(f.path, S.cwd || "")
+        : f.path) || f.path;
       const row = document.createElement("button");
       row.type = "button";
       row.className = "ev-file-row" + (hasDiff ? " ev-file-clickable" : "");
       row.title = hasDiff
-        ? (S.lang === "ar" ? `${f.path} — انقر لمعاينة التعديل` : `${f.path} — click to preview diff`)
-        : f.path;
+        ? (S.lang === "ar" ? `${displayPath} — انقر لمعاينة التعديل` : `${displayPath} — click to preview diff`)
+        : displayPath;
       const p = document.createElement("span");
       p.className = "ev-path";
-      p.textContent = f.path;
+      p.textContent = displayPath;
       const diff = document.createElement("span");
       diff.className = "t-diff";
       diff.dir = "ltr";
@@ -3926,7 +3929,7 @@ function appendEvidenceCard(snap) {
           const headBar = document.createElement("div");
           headBar.className = "ev-diff-head";
           const titleSpan = document.createElement("span");
-          titleSpan.textContent = f.path;
+          titleSpan.textContent = displayPath;
           const closeBtn = document.createElement("button");
           closeBtn.type = "button";
           closeBtn.className = "ev-diff-close";
@@ -5986,8 +5989,11 @@ function renderTopRightTaskPlan(state, opts) {
       footEl.classList.remove("hidden");
       const nextLbl = isAr ? "الخطوة الحالية:" : "Current step:";
       const issueLbl = isAr ? "مشكلة مفتوحة:" : "Open issue:";
+      const nextText = (isAr && vm.nextStep === "All planned files verified")
+        ? "تم التحقق من جميع الملفات المخططة"
+        : vm.nextStep;
       footEl.innerHTML =
-        (vm.nextStep ? `<div><strong>${esc(nextLbl)}</strong> ${esc(vm.nextStep)}</div>` : "") +
+        (nextText ? `<div><strong>${esc(nextLbl)}</strong> ${esc(nextText)}</div>` : "") +
         (vm.openIssue ? `<div class="tp-pop-issue"><strong>${esc(issueLbl)}</strong> ${esc(vm.openIssue)}</div>` : "");
     } else {
       footEl.classList.add("hidden");

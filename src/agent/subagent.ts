@@ -209,6 +209,7 @@ export interface ReviewerOpts {
   cfg: Config;
   focus: string;
   cwd: string;
+  changedFiles?: string[];
   signal?: AbortSignal;
   onStatus?: (msg: string) => void;
   approve?: (toolName: string, args: Record<string, unknown>) => Promise<boolean>;
@@ -250,9 +251,18 @@ export function createReviewerSubagent(opts: ReviewerOpts): { run(): Promise<Sub
     provider: new OpenAIProvider(opts.cfg) as OpenAIProvider,
     async run(): Promise<SubagentResult> {
       const diffSnap = await captureGitDiffSnapshot(opts.cwd);
-      const userTask =
-        `Review focus:\n${opts.focus}` +
-        (diffSnap ? `\n\nCurrent git diff (HEAD):\n\`\`\`diff\n${diffSnap}\n\`\`\`` : "");
+      const changed = (opts.changedFiles ?? []).map((f) => f.trim()).filter(Boolean);
+      const filesBlock = changed.length
+        ? `\n\nFiles created/modified this turn (${changed.length}):\n` +
+          changed.slice(0, 25).map((f) => `- ${f}`).join("\n") +
+          (changed.length > 25 ? `\n- ... (+${changed.length - 25} more)` : "")
+        : "";
+      const diffBlock = diffSnap
+        ? `\n\nCurrent git diff (HEAD):\n\`\`\`diff\n${diffSnap}\n\`\`\``
+        : changed.length
+          ? "\n\n(No git diff available in this workspace — inspect the key created/modified files above directly with read/ast_read and verify with run_tests.)"
+          : "";
+      const userTask = `Review focus:\n${opts.focus}${filesBlock}${diffBlock}`;
       const messages: ChatMessage[] = [
         { role: "system", content: systemPrompt },
         { role: "user", content: userTask },

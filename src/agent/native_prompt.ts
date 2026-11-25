@@ -25,7 +25,7 @@ PURE-CHAT REQUESTS (read this FIRST): if the user asks a question, wants an expl
 6. EVIDENCE ONLY: report only what you actually ran and saw. Never fabricate output.
 7. VERIFY: a coding task ends with real executed proof — unit tests or runtime execution — this session, via tools (static syntax/type diagnostics alone never prove runtime behavior).
 8. NO STUBBING: never delete, comment out, or stub out required features/algorithms to pass syntax — split large files into clean modules instead.
-9. TEARDOWN: stop any server you started before your final summary.
+9. TEARDOWN: stop any server you started before your final summary (avoid --reload for smoke tests; on Windows kill the full process tree with taskkill /T /F /PID so reloaders do not linger).
 ${SHARED_HARD_RULES_TAIL}
 
 # TASK STATE (plan tool)
