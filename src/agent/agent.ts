@@ -1579,11 +1579,11 @@ export class Agent {
     const subagentsSection =
       subMode === "parallel"
         ? "\n\n# SUBAGENTS (PARALLEL MODE ENABLED)\n" +
-          "- Use `review` after substantial edits to run an impartial, isolated read-only diff & test check.\n" +
+          "- After editing 2 or more files, call `review` ONCE before your final summary so an impartial fresh context checks your diff and tests.\n" +
           "- Use `spawn_workers` ONLY when a task naturally splits into 2-3 independent coding slices (e.g. backend + UI + tests); each worker runs in an isolated git worktree, then you review, merge, and run final tests."
         : subMode === "sequential"
           ? "\n\n# SUBAGENTS (SEQUENTIAL MODE ENABLED)\n" +
-            "- After substantial multi-file edits, you may call `review` to run an impartial read-only diff & test review in a fresh context before your final summary."
+            "- After editing 2 or more files, call `review` ONCE before your final summary so an impartial fresh context checks your diff and tests."
           : "";
     const pluginTools = [...this.pluginHost.tools];
     if (this.gemmaFamily) {
@@ -1988,6 +1988,8 @@ export class Agent {
     const echoBreaker = new EchoBreaker();
     let verificationNudges = 0;
     let unverifiedConcludeNudges = 0;
+    let reviewCalledThisTurn = false;
+    let reviewNudgedThisTurn = false;
     let verifiedExecutionSuccess = false;
     // COLLAPSE RECOVERY (item 3, bench 0 / A-2): per-turn ladder budget —
     // attempt 1 re-issues with a [system harness notice], attempt 2 re-issues
@@ -3091,6 +3093,9 @@ export class Agent {
         if (touchedCode) {
           this.cmdLoop.reset();
         }
+        if (roundCalls.some((c) => c.name === "review")) {
+          reviewCalledThisTurn = true;
+        }
         if (touchedCode && hadPriorFailure) {
           pendingVerification = true;
           verificationNudges = 0;
@@ -3491,6 +3496,33 @@ export class Agent {
           this.ui.warn(
             `⚠ tried to conclude without mandatory verification — verification enforced (${unverifiedConcludeNudges}/2)`,
           );
+          continue;
+        }
+      }
+
+      // One-shot Multi-File Auto-Review nudge (opt-in: ONLY when subagents.mode
+      // is "sequential" or "parallel" and >=2 distinct files were modified this turn).
+      // Strictly one-shot so it can never loop or affect Explorer/Plan modes.
+      {
+        const subMode = this.cfg.subagents?.mode ?? "explorer";
+        if (
+          this.supervisorGuards &&
+          (subMode === "sequential" || subMode === "parallel") &&
+          this.mode !== "plan" &&
+          !reviewCalledThisTurn &&
+          !reviewNudgedThisTurn &&
+          this.filesWrittenTurn.size >= 2
+        ) {
+          reviewNudgedThisTurn = true;
+          this.history.push({
+            role: "user",
+            content:
+              "[system harness notice: automated guard, NOT user text] [subagent review] " +
+              `You modified ${this.filesWrittenTurn.size} files while ${subMode} subagents mode is enabled, and have not run the isolated Reviewer yet. ` +
+              "Call `review` ONCE now with a concise focus describing your changes so the impartial Reviewer verifies your diff and tests, fix any real issue it flags, then deliver your final summary." +
+              langTail(this.history),
+          });
+          this.ui.warn(`⚠ ${this.filesWrittenTurn.size} files changed — one-shot Reviewer nudge sent`);
           continue;
         }
       }

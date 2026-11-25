@@ -1542,6 +1542,82 @@ const baseCfg = {
         pr.workers.length === 2 && pr.workers.every((w) => w.ok) && pr.summary.includes("2/2 succeeded"),
         `subagents 27g: runParallelWorkers enforces maxWorkers cap and aggregates results (got ${pr.workers.length})`,
       );
+
+      // 27h-j) One-shot multi-file auto-review nudge: fires on >=2 files in sequential mode ONLY,
+      // never on 1 file, never in explorer mode, and strictly one-shot.
+      const prevW27 = getCwd();
+      setWorkspace(tmpSub);
+      try {
+        const mkSubAgent = (mode, script) => {
+          const warns = [];
+          const ui = {
+            assistantStreamStart() { return { onDelta() {}, end() {} }; },
+            toolStarted() {}, toolStatus() {}, toolDone() {}, toolError() {},
+            warn(m) { warns.push(m); }, approveTool: async () => true, renderMarkdown() {},
+          };
+          const a = new Agent({
+            ...DEFAULTS,
+            nativeTools: true,
+            permissions: { bash: "allow", write: "allow", edit: "allow" },
+            subagents: { mode, maxWorkers: 2, isolateWorktrees: false, reviewerReadOnly: true },
+          }, ui);
+          let idx = 0;
+          let reviewerCalls = 0;
+          a.spawnReviewer = async () => { reviewerCalls++; return { summary: "PASS — looks clean.", rounds: 1, aborted: false }; };
+          a.provider = {
+            chatTools: async () => script[Math.min(idx++, script.length - 1)],
+            chatToolsStream: async (_m, _t, onDelta) => {
+              const r = script[Math.min(idx++, script.length - 1)];
+              if (r.content) onDelta(r.content);
+              return r;
+            },
+          };
+          return { a, warns, getReviewerCalls: () => reviewerCalls };
+        };
+
+        // 27h: sequential + 2 files → nudges once → model calls review → completes cleanly
+        const rSeq2 = mkSubAgent("sequential", [
+          { content: "", toolCalls: [
+            { id: "w1", name: "write", args: { path: "a.py", content: "x = 1\n" } },
+            { id: "w2", name: "write", args: { path: "b.py", content: "y = 2\n" } },
+          ] },
+          { content: "All done!", toolCalls: [] }, // triggers one-shot review nudge
+          { content: "", toolCalls: [{ id: "rev1", name: "review", args: { focus: "Review a.py and b.py" } }] },
+          { content: "Reviewed and verified.", toolCalls: [] },
+        ]);
+        await rSeq2.a.run("Create a.py and b.py");
+        assert(
+          rSeq2.getReviewerCalls() === 1 && rSeq2.warns.some((w) => w.includes("one-shot Reviewer nudge")),
+          `subagents 27h: sequential + 2 files fires one-shot Reviewer nudge and runs review (calls=${rSeq2.getReviewerCalls()})`,
+        );
+
+        // 27i: sequential + 1 file → NO review nudge
+        const rSeq1 = mkSubAgent("sequential", [
+          { content: "", toolCalls: [{ id: "w3", name: "write", args: { path: "single.py", content: "z = 3\n" } }] },
+          { content: "Done single file.", toolCalls: [] },
+        ]);
+        await rSeq1.a.run("Create single.py");
+        assert(
+          rSeq1.getReviewerCalls() === 0 && !rSeq1.warns.some((w) => w.includes("Reviewer nudge")),
+          "subagents 27i: sequential + 1 file does NOT trigger review nudge",
+        );
+
+        // 27j: explorer + 2 files → NO review nudge (0 effect on default local mode)
+        const rExp2 = mkSubAgent("explorer", [
+          { content: "", toolCalls: [
+            { id: "w4", name: "write", args: { path: "c.py", content: "c = 1\n" } },
+            { id: "w5", name: "write", args: { path: "d.py", content: "d = 2\n" } },
+          ] },
+          { content: "Done in explorer mode.", toolCalls: [] },
+        ]);
+        await rExp2.a.run("Create c.py and d.py");
+        assert(
+          rExp2.getReviewerCalls() === 0 && !rExp2.warns.some((w) => w.includes("Reviewer nudge")),
+          "subagents 27j: default explorer mode NEVER triggers review nudge even on 2+ files",
+        );
+      } finally {
+        setWorkspace(prevW27);
+      }
     } finally {
       fs.rmSync(tmpSub, { recursive: true, force: true });
     }
