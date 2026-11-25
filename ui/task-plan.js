@@ -12,7 +12,13 @@
   }
 })(typeof globalThis !== "undefined" ? globalThis : window, function () {
   function stripWorkspacePrefix(filePath, workspace) {
-    let norm = String(filePath || "").trim().replace(/\\/g, "/");
+    let norm = String(filePath || "")
+      .trim()
+      .replace(/^[-*•]\s+/, "")
+      .replace(/^\d+[.)]\s+/, "")
+      .replace(/^[`"']+|[`"']+$/g, "")
+      .trim()
+      .replace(/\\/g, "/");
     if (!norm) return "";
     if (workspace) {
       const ws = String(workspace).trim().replace(/\\/g, "/").replace(/\/+$/, "");
@@ -21,6 +27,12 @@
       }
     }
     return norm.replace(/^\.\//, "");
+  }
+
+  function normalizeOpenIssue(raw) {
+    const s = String(raw || "").trim();
+    if (!s || /^(?:none|n\/a|null|nil|no|empty|-+|—+|لا\s*يوجد|لا)\.?\s*$/i.test(s)) return "";
+    return s;
   }
 
   function classifyStatus(rawStatus) {
@@ -50,7 +62,7 @@
     const objective = String(state.objective || "").trim();
     const filesRaw = String(state.files || "").trim();
     const nextStep = String(state.nextStep || state.next_step || "").trim();
-    const openIssue = String(state.openIssue || state.open_issue || "").trim();
+    const openIssue = normalizeOpenIssue(state.openIssue || state.open_issue || "");
     if (!objective && !filesRaw && !nextStep) return null;
 
     const items = [];

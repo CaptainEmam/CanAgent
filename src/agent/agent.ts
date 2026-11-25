@@ -1125,29 +1125,56 @@ export class Agent {
    * written this turn are flipped to "done" in the model's own task state
    * (the server sidecar persists it). Best-effort: unknown formats and
    * non-pending statuses pass through untouched. */
-  private markTaskFilesDone(paths: Iterable<string>): void {
+  private relPlanKey(raw: string): string {
+    let s = String(raw || "")
+      .trim()
+      .replace(/^[-*•]\s+/, "")
+      .replace(/^\d+[.)]\s+/, "")
+      .replace(/^[`"']+|[`"']+$/g, "")
+      .trim()
+      .replace(/\\/g, "/");
+    const ws = getCwd().replace(/\\/g, "/").replace(/\/+$/, "");
+    if (ws && s.toLowerCase().startsWith(ws.toLowerCase() + "/")) {
+      s = s.slice(ws.length + 1);
+    }
+    return s.replace(/^\.\//, "").toLowerCase();
+  }
+
+  private updateTaskFileStatuses(paths: Iterable<string>, nextStatus: "created" | "edited" | "done"): boolean {
     const s = this.taskState;
-    if (!s || !s.files) return;
-    const done = new Set([...paths].map((p) => normPath(p)));
-    if (!done.size) return;
+    if (!s || !s.files) return false;
+    const targets = new Set([...paths].map((p) => this.relPlanKey(p)).filter(Boolean));
+    if (!targets.size) return false;
     let changed = false;
-    s.files = s.files
-      .split(";")
-      .map((entry) => {
-        const idx = entry.lastIndexOf(":");
-        if (idx < 0) return entry;
-        const pathPart = entry.slice(0, idx);
-        const status = entry.slice(idx + 1).trim().toLowerCase();
-        if ((status !== "pending" && status !== "in progress" && status !== "in_progress") || !done.has(normPath(pathPart.trim()))) {
-          return entry;
-        }
-        changed = true;
-        return `${pathPart}: done`;
-      })
-      .join(";");
+    const sep = s.files.includes("\n") && !s.files.includes(";") ? "\n" : ";";
+    const entries = s.files.split(/[;\n]+/);
+    const updated = entries.map((entry) => {
+      const idx = entry.lastIndexOf(":");
+      if (idx < 0) return entry;
+      const pathPart = entry.slice(0, idx);
+      const status = entry.slice(idx + 1).trim().toLowerCase();
+      const key = this.relPlanKey(pathPart);
+      if (!key || !targets.has(key)) return entry;
+      if (nextStatus === "done") {
+        if (!["pending", "in progress", "in_progress", "created", "edited", "updated"].includes(status)) return entry;
+      } else {
+        if (!["pending", "in progress", "in_progress"].includes(status)) return entry;
+      }
+      changed = true;
+      const cleanPath = pathPart.trim().replace(/^[-*•]\s+/, "").replace(/^\d+[.)]\s+/, "").replace(/^[`"']+|[`"']+$/g, "");
+      return `${cleanPath}: ${nextStatus}`;
+    });
+    if (changed) {
+      s.files = updated.join(sep === ";" ? "; " : "\n");
+      this.ui.taskPlanUpdated?.({ ...s });
+    }
+    return changed;
+  }
+
+  private markTaskFilesDone(paths: Iterable<string>): void {
+    const changed = this.updateTaskFileStatuses(paths, "done");
     if (changed) {
       this.ui.toolStatus("plan: verified files auto-marked done");
-      this.ui.taskPlanUpdated?.({ ...s });
     }
   }
 
@@ -3953,7 +3980,8 @@ export class Agent {
         if (grab("objective", 400)) s.objective = grab("objective", 400);
         if (grab("files", 600)) s.files = grab("files", 600);
         if (grab("next_step", 300)) s.nextStep = grab("next_step", 300);
-        s.openIssue = grab("open_issue", 300);
+        const rawIssue = grab("open_issue", 300);
+        s.openIssue = /^(?:none|n\/a|null|nil|no|empty|-+|—+|لا\s*يوجد|لا)\.?\s*$/i.test(rawIssue) ? "" : rawIssue;
         this.ui.toolStarted("plan", call.args);
         this.ui.toolDone("plan", call.args, false);
         this.ui.taskPlanUpdated?.({ ...s });
@@ -4263,6 +4291,7 @@ export class Agent {
             if (/^Created\s/.test(result.output) || !this.sessionFiles.has(np)) this.wmapDirty = true;
             this.sessionFiles.set(np, isCreated ? "created" : "edited");
             this.filesWrittenTurn.add(np);
+            this.updateTaskFileStatuses([np], isCreated ? "created" : "edited");
           }
         }
       }

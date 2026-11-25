@@ -1450,6 +1450,53 @@ const baseCfg = {
     });
     assert(vmBlocked && !vmBlocked.isDone && vmBlocked.hasError && vmBlocked.items[1].state === "error", "taskplan 26g: test-RED / openIssue marks hasError and blocks isDone");
 
+    // 26i) Bulleted newline list + placeholder openIssue ("None") cleaned properly
+    const vmBulleted = parseTaskPlan({
+      objective: "FastAPI app",
+      files: "- requirements.txt: created\n- app/main.py: pending\n- `app/auth.py`: verified",
+      nextStep: "Run tests",
+      openIssue: "None",
+    });
+    assert(
+      vmBulleted && vmBulleted.total === 3 && vmBulleted.done === 2 && !vmBulleted.hasError && vmBulleted.openIssue === "" &&
+      vmBulleted.items[0].file === "requirements.txt" && vmBulleted.items[2].file === "app/auth.py",
+      `taskplan 26i: strips leading bullets/backticks and ignores 'None' openIssue (got ${JSON.stringify(vmBulleted)})`,
+    );
+
+    // 26j) Agent live auto-marks bulleted/newline plan files on absolute Windows write + test verification
+    const { Agent: Agent26 } = require("../dist/agent/agent.js");
+    const { DEFAULTS: DEF26 } = require("../dist/config.js");
+    const tmp26 = fs.mkdtempSync(path.join(os.tmpdir(), "can-tp26-"));
+    const prev26 = getCwd();
+    setWorkspace(tmp26);
+    try {
+      const planUpdates = [];
+      const a26 = new Agent26(DEF26, {
+        assistantStreamStart() { return { onDelta() {}, end() {} }; },
+        toolStarted() {}, toolStatus() {}, toolDone() {}, toolError() {}, warn() {},
+        approveTool: async () => true, renderMarkdown() {},
+        taskPlanUpdated(st) { planUpdates.push(st); },
+      });
+      a26.setTaskState({
+        objective: "Build app",
+        files: "- app/main.py: pending\n- app/auth.py: pending",
+        nextStep: "Write files",
+        openIssue: "",
+      });
+      a26.updateTaskFileStatuses([path.join(tmp26, "app", "main.py")], "created");
+      const afterCreate = parseTaskPlan(a26.getTaskState(), tmp26);
+      a26.markTaskFilesDone([path.join(tmp26, "app", "main.py"), "app/auth.py"]);
+      const afterDone = parseTaskPlan(a26.getTaskState(), tmp26);
+      assert(
+        afterCreate.done === 1 && afterCreate.items[0].key === "created" && afterCreate.items[1].state === "pending" &&
+        afterDone.done === 2 && afterDone.isDone && planUpdates.length === 2,
+        `taskplan 26j: matches Windows absolute paths against bulleted newline plan entries live (${afterCreate.done}->${afterDone.done}, updates=${planUpdates.length})`,
+      );
+    } finally {
+      setWorkspace(prev26);
+      fs.rmSync(tmp26, { recursive: true, force: true });
+    }
+
     // ServerUi emits { type: "task-plan", state }
     const emitted = [];
     const sui = new ServerUi((ev) => emitted.push(ev));
