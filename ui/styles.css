@@ -277,7 +277,7 @@ html, body, #app { direction: ltr; }
   display: flex; align-items: center; gap: 8px; padding: 0 12px;
   font-size: var(--fs-sm); color: var(--text-dim); font-weight: 600; letter-spacing: -0.01em;
 }
-.tb-logo { width: 18px; height: 18px; border-radius: 5px; object-fit: cover; flex: none; }
+.tb-logo { width: 16px; height: 16px; color: var(--text); flex: none; display: block; }
 .tb-drag { flex: 1; height: 100%; }
 .tb-win { display: flex; height: 100%; -webkit-app-region: no-drag; }
 .tb-btn {
@@ -307,7 +307,12 @@ body.no-chrome .tb-win { display: none; }
 }
 .brand { display: flex; align-items: center; gap: 9px; padding: 2px 4px 6px; }
 .brand .icon-btn { margin-inline-start: auto; }
-.logo { width: 28px; height: 28px; flex: none; display: grid; place-items: center; }
+.logo {
+  width: 30px; height: 30px; flex: none; display: grid; place-items: center;
+  border-radius: 8px; background: var(--surface-2); border: 1px solid var(--border-strong);
+  color: var(--text); box-shadow: var(--shadow-sm);
+}
+.logo-svg { width: 20px; height: 20px; display: block; }
 .logo-img {
   width: 28px; height: 28px; border-radius: 7px; object-fit: cover; display: block;
   border: 1px solid var(--border-strong);
@@ -582,36 +587,58 @@ html[data-theme-style="editorial"] .chat {
 }
 .chat.agent-streaming { scroll-behavior: auto; }
 
-/* Welcome Screen */
+/* Welcome Screen — Zen Spotlight */
 .welcome {
+  position: relative;
   margin: auto; text-align: center; display: flex; flex-direction: column;
-  align-items: center; gap: 12px; max-width: 520px; padding: 24px;
+  align-items: center; gap: 10px; max-width: 620px; width: 100%; padding: 28px 20px 18px;
 }
+.welcome::before {
+  content: "";
+  position: absolute;
+  top: -36px; left: 50%; transform: translateX(-50%);
+  width: 460px; height: 230px;
+  background: radial-gradient(closest-side, var(--accent-soft), transparent 76%);
+  pointer-events: none;
+  z-index: 0;
+  opacity: 0.9;
+}
+.welcome > * { position: relative; z-index: 1; }
 .welcome-icon {
-  width: 52px; height: 52px; border-radius: var(--r-lg); display: grid; place-items: center;
-  background: var(--surface-2); border: 1px solid var(--border-strong);
-  box-shadow: var(--shadow-sm);
+  width: 56px; height: 56px; display: grid; place-items: center;
+  color: var(--text); margin-bottom: 4px;
 }
-.welcome-icon .welcome-logo { width: 34px; height: 34px; border-radius: 8px; object-fit: cover; display: block; }
-.welcome-tagline {
-  display: inline-flex; align-items: baseline; gap: 5px; font-size: var(--fs-xs);
-  color: var(--text-faint); padding: 3px 10px; border-radius: var(--r-pill);
-  border: 1px solid var(--border); background: var(--surface-1);
+.welcome-logo-svg {
+  width: 46px; height: 46px; display: block;
+  filter: drop-shadow(0 6px 20px var(--accent-soft));
 }
-html[data-lang="ar"] .welcome-tagline { direction: rtl; }
-.welcome-tagline .wt-brand { color: var(--text); font-weight: 600; }
-.welcome h1 { font-size: var(--fs-xl); margin: 2px 0 0; font-weight: 600; letter-spacing: -0.02em; }
-.welcome p { color: var(--text-dim); margin: 0; font-size: var(--fs-sm); line-height: 1.65; }
-.suggestions { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; width: 100%; margin-top: 8px; }
+.welcome h1 {
+  font-family: "Newsreader", "Georgia", "Times New Roman", serif;
+  font-size: 32px; margin: 0; font-weight: 500; letter-spacing: -0.02em;
+  line-height: 1.2; color: var(--text);
+}
+html[data-lang="ar"] .welcome h1 {
+  font-family: inherit;
+  font-size: 28px; font-weight: 700; letter-spacing: 0;
+}
+.welcome p {
+  color: var(--text-dim); margin: 0 0 14px; font-size: 13.5px; line-height: 1.6;
+  max-width: 480px;
+}
+.suggestions {
+  display: flex; flex-wrap: wrap; justify-content: center; gap: 8px;
+  width: 100%; margin-top: 2px;
+}
 .suggestion {
-  display: flex; align-items: center; gap: 9px;
-  background: var(--surface-1); border: 1px solid var(--border); border-radius: var(--r-md);
-  padding: 11px 13px; cursor: pointer; text-align: start; color: var(--text-dim); font-size: var(--fs-sm);
-  transition: all var(--t-fast) var(--ease);
+  display: inline-flex; align-items: center; gap: 7px;
+  background: var(--surface-2); border: 1px solid var(--border); border-radius: 999px;
+  padding: 8px 14px; cursor: pointer; text-align: start; color: var(--text); font-size: 12.2px;
+  font-weight: 500;
+  transition: border-color var(--t-fast) var(--ease), background var(--t-fast) var(--ease), transform var(--t-fast) var(--ease);
 }
-.suggestion svg { flex: none; color: var(--text-faint); }
-.suggestion:hover { border-color: var(--border-strong); background: var(--surface-2); color: var(--text); }
-.suggestion:hover svg { color: var(--text); }
+.suggestion svg { flex: none; color: var(--accent-strong); }
+.suggestion:hover { border-color: var(--accent); background: var(--surface-3); transform: translateY(-1px); }
+.suggestion:hover svg { color: var(--accent); }
 
 /* ─── 8. Clean Messages (Editorial Narrative Only Outside Cards!) ───────── */
 .msg { max-width: 100%; flex-shrink: 0; }

@@ -203,7 +203,7 @@ const store = {
 /* ─── i18n ─────────────────────────────────────────────────── */
 const I18N = {
   ar: {
-    subtitle: "وكيل الأكواد المحلي", newSession: "محادثة جديدة", sessions: "الجلسات",
+    subtitle: "هندسة برمجية ذاتية", newSession: "محادثة جديدة", sessions: "الجلسات",
     modelSection: "الموديل",
     workspaceNone: "اختر مجلدًا للعمل…", needWorkspace: "أول حاجة اختار مجلد العمل اللي شغال فيه",
     fProvider: "مزود الخدمة",
@@ -211,9 +211,9 @@ const I18N = {
     workspace: "مجلد العمل", workspaceLabel: "مساحة العمل", chooseFolder: "تغيير مساحة العمل", undoBtn: "تراجع", settings: "الإعدادات",
     recheckTitle: "تحديث الاتصال",
     running: "يعمل الآن", stop: "إيقاف", send: "<svg viewBox='0 0 16 16' width='16' height='16' fill='none' stroke='currentColor' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round' style='display:block'><path d='M14.2 1.8L7.3 14l-2.5-5.5L1.8 6l12.4-4.2z'/><path d='M14.2 1.8L4.8 8.5'/></svg>",
-    welcomeTitle: "جاهز ننفذ أول مهمة؟",
-    welcomeSub: "اكتب مهمة برمجية وسأنفذها داخل مجلد العمل — قراءة، تعديل، تشغيل أوامر — خطوة بخطوة أمامك.",
-    sugTour: "فهم بنية المشروع", sugTests: "اكتب اختبارات", sugRefactor: "حسّن كودًا", sugBug: "أصلح خطأً",
+    welcomeTitle: "إيه اللي هنبنيه النهارده؟",
+    welcomeSub: "تخطيط، بناء، تحقق، ومراجعة — مباشرة داخل مشروعك.",
+    sugTour: "فهم بنية المشروع", sugTests: "كتابة وتشغيل اختبارات", sugRefactor: "تحسين وإعادة هيكلة", sugBug: "تشخيص وإصلاح عطل",
     needsApproval: "طلب إذن", approve: "✓ موافقة", deny: "✗ رفض",
     workflows: "سير العمل", workflowsTitle: "مركز تشغيلات سير العمل",
     // composer overhaul (12/11)
@@ -401,7 +401,7 @@ const I18N = {
     rDescHigh: "أقصى عمق للتخطيط الهندسي وحل الأعطال المعقدة.",
   },
   en: {
-    subtitle: "your local code agent", newSession: "New chat", sessions: "Sessions",
+    subtitle: "Autonomous Engineering", newSession: "New chat", sessions: "Sessions",
     modelSection: "Model",
     workspaceNone: "Pick a workspace folder…", needWorkspace: "First, pick the workspace folder you're working in",
     fProvider: "API provider",
@@ -409,9 +409,9 @@ const I18N = {
     workspace: "Workspace", workspaceLabel: "Workspace", chooseFolder: "Change workspace", undoBtn: "Undo", settings: "Settings",
     recheckTitle: "Reconnect / refresh",
     running: "Running", stop: "Stop", send: "<svg viewBox='0 0 16 16' width='16' height='16' fill='none' stroke='currentColor' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round' style='display:block'><path d='M14.2 1.8L7.3 14l-2.5-5.5L1.8 6l12.4-4.2z'/><path d='M14.2 1.8L4.8 8.5'/></svg>",
-    welcomeTitle: "Ready for your first task?",
-    welcomeSub: "Describe a coding task and I'll execute it inside the workspace — read, edit, run commands — step by step, live.",
-    sugTour: "Understand the codebase", sugTests: "Write tests", sugRefactor: "Refactor code", sugBug: "Fix a bug",
+    welcomeTitle: "What are we shipping today?",
+    welcomeSub: "Plan, build, verify, and review — right inside your workspace.",
+    sugTour: "Map the codebase", sugTests: "Write & run tests", sugRefactor: "Refactor code", sugBug: "Diagnose & fix a bug",
     needsApproval: "Approval requested", approve: "✓ Approve", deny: "✗ Deny",
     workflows: "Workflows", workflowsTitle: "Workflow runs center",
     // composer overhaul (12/11)
@@ -5743,19 +5743,20 @@ function showWelcome() {
   const topTitle = $("top-session-title");
   if (topTitle) topTitle.textContent = I18N[S.lang].newSession;
   w.innerHTML = `
-    <div class="welcome-icon"><img src="icon.png" class="welcome-logo" alt="CanAgent" /></div>
-    <div class="welcome-tagline">
-      <span data-i18n="taglineA">${esc(I18N[S.lang].taglineA)}</span>
-      <span class="wt-brand">CanAgent</span>
-      <span data-i18n="taglineB">${esc(I18N[S.lang].taglineB)}</span>
+    <div class="welcome-icon" aria-hidden="true">
+      <svg class="welcome-logo-svg" viewBox="0 0 32 32" width="46" height="46" fill="none">
+        <path d="M22.5 8.5L15.5 5.2L7 10.2V21.8L15.5 26.8L22.5 23.5" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"/>
+        <path d="M14.2 21L19.4 10.6L24.6 21" stroke="var(--accent)" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+        <path d="M16.4 17.5H22.4" stroke="var(--accent-strong)" stroke-width="2.4" stroke-linecap="round"/>
+      </svg>
     </div>
     <h1 data-i18n="welcomeTitle">${esc(I18N[S.lang].welcomeTitle)}</h1>
     <p data-i18n="welcomeSub">${esc(I18N[S.lang].welcomeSub)}</p>
     <div class="suggestions">
-      <button class="suggestion" data-suggest="_takeTour"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4"><circle cx="8" cy="8" r="6"/><path d="M10.4 5.6 9 9l-3.4 1.4L7 7z"/></svg><span data-i18n="sugTour">${esc(I18N[S.lang].sugTour)}</span></button>
-      <button class="suggestion" data-suggest="write tests"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M6 2h4M7 2v4.2L3.6 12a1.4 1.4 0 001.2 2h6.4a1.4 1.4 0 001.2-2L9 6.2V2"/></svg><span data-i18n="sugTests">${esc(I18N[S.lang].sugTests)}</span></button>
-      <button class="suggestion" data-suggest="refactor"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M13 7a5 5 0 00-9.3-1.8M3 9a5 5 0 009.3 1.8"/><path d="M13 3.5V7H9.5M3 12.5V9h3.5"/></svg><span data-i18n="sugRefactor">${esc(I18N[S.lang].sugRefactor)}</span></button>
-      <button class="suggestion" data-suggest="fix bug"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4"><circle cx="8" cy="8.5" r="3.5"/><path d="M6.5 5V3.5M9.5 5V3.5M2.5 8.5h2M11.5 8.5h2M3.5 5.5l1.5 1M12.5 5.5l-1.5 1M3.5 11.5l1.5-1M12.5 11.5l-1.5-1"/></svg><span data-i18n="sugBug">${esc(I18N[S.lang].sugBug)}</span></button>
+      <button class="suggestion" data-suggest="_takeTour"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><circle cx="8" cy="8" r="6"/><path d="M10.4 5.6 9 9l-3.4 1.4L7 7z"/></svg><span data-i18n="sugTour">${esc(I18N[S.lang].sugTour)}</span></button>
+      <button class="suggestion" data-suggest="write tests"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M6 2h4M7 2v4.2L3.6 12a1.4 1.4 0 001.2 2h6.4a1.4 1.4 0 001.2-2L9 6.2V2"/></svg><span data-i18n="sugTests">${esc(I18N[S.lang].sugTests)}</span></button>
+      <button class="suggestion" data-suggest="refactor"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M13 7a5 5 0 00-9.3-1.8M3 9a5 5 0 009.3 1.8"/><path d="M13 3.5V7H9.5M3 12.5V9h3.5"/></svg><span data-i18n="sugRefactor">${esc(I18N[S.lang].sugRefactor)}</span></button>
+      <button class="suggestion" data-suggest="fix bug"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8.5" r="3.5"/><path d="M6.5 5V3.5M9.5 5V3.5M2.5 8.5h2M11.5 8.5h2M3.5 5.5l1.5 1M12.5 5.5l-1.5 1M3.5 11.5l1.5-1M12.5 11.5l-1.5-1"/></svg><span data-i18n="sugBug">${esc(I18N[S.lang].sugBug)}</span></button>
     </div>`;
   chat.appendChild(w);
   bindSuggestions();

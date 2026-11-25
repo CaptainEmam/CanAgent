@@ -4,7 +4,8 @@
   <meta charset="UTF-8" />
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'" />
   <title>CanAgent</title>
-  <link rel="icon" type="image/png" href="icon.png" />
+  <link rel="icon" type="image/svg+xml" href="logo.svg" />
+  <link rel="alternate icon" type="image/png" href="icon.png" />
   <link rel="stylesheet" href="styles.css" />
   <link rel="stylesheet" href="vendor/xterm.css" />
 </head>
@@ -12,7 +13,11 @@
   <!-- ═══════════ Custom titlebar (frameless Electron) ═══════════ -->
   <header id="titlebar">
     <div class="tb-brand">
-      <img src="icon.png" width="18" height="18" class="tb-logo" alt="" />
+      <svg class="tb-logo" viewBox="0 0 32 32" width="16" height="16" fill="none" aria-hidden="true">
+        <path d="M22.5 8.5L15.5 5.2L7 10.2V21.8L15.5 26.8L22.5 23.5" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"/>
+        <path d="M14.2 21L19.4 10.6L24.6 21" stroke="var(--accent)" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+        <path d="M16.4 17.5H22.4" stroke="var(--accent-strong)" stroke-width="2.4" stroke-linecap="round"/>
+      </svg>
       <span>CanAgent</span>
     </div>
     <div class="tb-drag"></div>
@@ -32,12 +37,16 @@
     <!-- ═══════════ Sidebar ═══════════ -->
     <aside id="sidebar" class="sidebar">
       <div class="brand">
-        <div class="logo">
-          <img src="icon.png" width="28" height="28" class="logo-img" alt="CanAgent" />
+        <div class="logo" aria-label="CanAgent">
+          <svg class="logo-svg" viewBox="0 0 32 32" width="20" height="20" fill="none" aria-hidden="true">
+            <path d="M22.5 8.5L15.5 5.2L7 10.2V21.8L15.5 26.8L22.5 23.5" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"/>
+            <path d="M14.2 21L19.4 10.6L24.6 21" stroke="var(--accent)" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+            <path d="M16.4 17.5H22.4" stroke="var(--accent-strong)" stroke-width="2.4" stroke-linecap="round"/>
+          </svg>
         </div>
         <div class="brand-text">
           <span class="brand-name">CanAgent</span>
-          <span class="brand-sub" data-i18n="subtitle">وكيل الأكواد المحلي</span>
+          <span class="brand-sub" data-i18n="subtitle">هندسة برمجية ذاتية</span>
         </div>
         <button class="icon-btn" id="btn-sidebar-collapse" title="Collapse sidebar (Ctrl+B)">
           <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="2.5" width="12" height="11" rx="2"/><path d="M6 2.5v11"/></svg>
@@ -151,30 +160,31 @@
         <div class="chat-col">
           <div id="chat" class="chat" aria-live="polite">
             <div class="welcome" id="welcome">
-              <div class="welcome-icon"><img src="icon.png" class="welcome-logo" alt="CanAgent" /></div>
-              <div class="welcome-tagline">
-                <span data-i18n="taglineA">You dream it.</span>
-                <span class="wt-brand">CanAgent</span>
-                <span data-i18n="taglineB">builds it. Together</span>
+              <div class="welcome-icon" aria-hidden="true">
+                <svg class="welcome-logo-svg" viewBox="0 0 32 32" width="46" height="46" fill="none">
+                  <path d="M22.5 8.5L15.5 5.2L7 10.2V21.8L15.5 26.8L22.5 23.5" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"/>
+                  <path d="M14.2 21L19.4 10.6L24.6 21" stroke="var(--accent)" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+                  <path d="M16.4 17.5H22.4" stroke="var(--accent-strong)" stroke-width="2.4" stroke-linecap="round"/>
+                </svg>
               </div>
-              <h1 data-i18n="welcomeTitle">جاهز ننفذ أول مهمة؟</h1>
-              <p data-i18n="welcomeSub">اكتب مهمة برمجية وسأنفذها داخل مجلد العمل — قراءة، تعديل، تشغيل أوامر — خطوة بخطوة أمامك.</p>
+              <h1 data-i18n="welcomeTitle">إيه اللي هنبنيه النهارده؟</h1>
+              <p data-i18n="welcomeSub">تخطيط، بناء، تحقق، ومراجعة — مباشرة داخل مشروعك.</p>
               <div class="suggestions">
                 <button class="suggestion" data-suggest="_takeTour">
-                  <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4"><circle cx="8" cy="8" r="6"/><path d="M10.4 5.6 9 9l-3.4 1.4L7 7z"/></svg>
+                  <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><circle cx="8" cy="8" r="6"/><path d="M10.4 5.6 9 9l-3.4 1.4L7 7z"/></svg>
                   <span data-i18n="sugTour">فهم بنية المشروع</span>
                 </button>
                 <button class="suggestion" data-suggest="write tests">
-                  <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M6 2h4M7 2v4.2L3.6 12a1.4 1.4 0 001.2 2h6.4a1.4 1.4 0 001.2-2L9 6.2V2"/></svg>
-                  <span data-i18n="sugTests">اكتب اختبارات</span>
+                  <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M6 2h4M7 2v4.2L3.6 12a1.4 1.4 0 001.2 2h6.4a1.4 1.4 0 001.2-2L9 6.2V2"/></svg>
+                  <span data-i18n="sugTests">كتابة وتشغيل اختبارات</span>
                 </button>
                 <button class="suggestion" data-suggest="refactor">
-                  <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M13 7a5 5 0 00-9.3-1.8M3 9a5 5 0 009.3 1.8"/><path d="M13 3.5V7H9.5M3 12.5V9h3.5"/></svg>
-                  <span data-i18n="sugRefactor">حسّن كودًا</span>
+                  <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M13 7a5 5 0 00-9.3-1.8M3 9a5 5 0 009.3 1.8"/><path d="M13 3.5V7H9.5M3 12.5V9h3.5"/></svg>
+                  <span data-i18n="sugRefactor">تحسين وإعادة هيكلة</span>
                 </button>
                 <button class="suggestion" data-suggest="fix bug">
-                  <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4"><circle cx="8" cy="8.5" r="3.5"/><path d="M6.5 5V3.5M9.5 5V3.5M2.5 8.5h2M11.5 8.5h2M3.5 5.5l1.5 1M12.5 5.5l-1.5 1M3.5 11.5l1.5-1M12.5 11.5l-1.5-1"/></svg>
-                  <span data-i18n="sugBug">أصلح خطأً</span>
+                  <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8.5" r="3.5"/><path d="M6.5 5V3.5M9.5 5V3.5M2.5 8.5h2M11.5 8.5h2M3.5 5.5l1.5 1M12.5 5.5l-1.5 1M3.5 11.5l1.5-1M12.5 11.5l-1.5-1"/></svg>
+                  <span data-i18n="sugBug">تشخيص وإصلاح عطل</span>
                 </button>
               </div>
             </div>
