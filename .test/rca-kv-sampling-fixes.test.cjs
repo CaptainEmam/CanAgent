@@ -1742,6 +1742,22 @@ const baseCfg = {
           pSpawn.length === 1 && pSpawn[0] === 8001 && pCurl.length === 0,
           `teardown 27l: harvests port 8001 from spawn stdout while ignoring curl (got spawn=${JSON.stringify(pSpawn)}, curl=${JSON.stringify(pCurl)})`,
         );
+
+        // 27m) EvidenceTracker handles run_tests + strips Windows workspace prefix cleanly
+        const { EvidenceTracker } = require("../ui/evidence-card.js");
+        const et = new EvidenceTracker("C:\\Users\\Dev\\Desktop\\Qwen_project");
+        et.feed({ type: "tool-start", id: "w1", name: "write", args: { path: "C:\\Users\\Dev\\Desktop\\Qwen_project\\app\\api.py" } });
+        et.feed({ type: "tool-done", id: "w1", seq: 1, meta: { add: 218, del: 0, addedLines: 218, removedLines: 0, diff: [{ k: "add", t: "x = 1" }] } });
+        et.feed({ type: "tool-start", id: "rt1", name: "run_tests", args: { path: "tests/test_api.py" } });
+        et.feed({ type: "tool-done", id: "rt1", seq: 2, meta: { outputPreview: "41 passed in 10.52s\nexit code: 0 (success)" } });
+        et.feed({ type: "done", outcome: "completed" });
+        const snap27m = et.snapshot();
+        assert(
+          snap27m.kind === "verified" && snap27m.greenLive &&
+          snap27m.files.length === 1 && snap27m.files[0].path === "app/api.py" && snap27m.files[0].added === 218 &&
+          Array.isArray(snap27m.files[0].diff) && snap27m.files[0].diff.length === 1,
+          `evidence 27m: handles run_tests + strips Windows workspace prefix (${JSON.stringify(snap27m)})`,
+        );
       } finally {
         setWorkspace(prevW27);
       }

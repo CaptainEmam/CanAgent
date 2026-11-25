@@ -791,6 +791,7 @@ async function refreshState() {
       store.set("ca-mask-secrets", String(S.maskSecrets));
     }
     syncTopMeta();
+    S.cwd = st.cwd || "";
     S.cwdChosen = st.cwdChosen === true;
     S.mode = st.mode === "plan" ? "plan" : "build";
     if (typeof $ !== "undefined" && $("mode-build")) {
@@ -816,7 +817,6 @@ async function refreshState() {
     $("settings-cwd").textContent = shown;
     const tc = $("top-cwd"); // removed (tagline) — null-safe
     if (tc) tc.textContent = shown;
-    S.cwd = st.cwd || "";
     await refreshModels();
   } catch { /* offline */ }
 }
@@ -3983,7 +3983,7 @@ function handleEvent(ev) {
   if (evidenceTracker) evidenceTracker.feed(ev);
   switch (ev.type) {
     case "start": {
-      evidenceTracker = new EvidenceTracker(S.workspace); // fresh evidence per turn
+      evidenceTracker = new EvidenceTracker(S.cwd || S.workspace || ""); // fresh evidence per turn
       browserAutoOpenedThisTurn = false;       // allow auto-opening Browser tab once per turn
       break;
     }
@@ -4822,7 +4822,54 @@ function parseToolBlockLoose(body) {
  *  Everything is reconstructed from the saved raw messages: the k-th
  *  <mtool> block of an assistant message pairs with the k-th following
  *  <mresult> user message. */
+/** Reconstruct { add, del, addedLines, removedLines, diff } from persisted
+ *  write/edit tool args + result text so reloaded sessions keep Evidence Card
+ *  file chips and Timeline +N -M badges/diffs without changing session schemas. */
+function reconstructRestoredEditMeta(name, args, resultContent) {
+  const a = args || {};
+  if (name === "write") {
+    let lines = null;
+    if (typeof a.content === "string") {
+      lines = a.content.length ? a.content.replace(/\r\n/g, "\n").split("\n") : [];
+      if (lines.length && lines[lines.length - 1] === "") lines.pop();
+    }
+    let added = lines ? lines.length : 0;
+    if (!added) {
+      const m = /\(now\s+(\d+)\s+lines?\)/i.exec(String(resultContent || ""));
+      if (m) added = Number(m[1]) || 0;
+    }
+    const diff = lines ? lines.slice(0, 60).map((t) => ({ k: "add", t })) : null;
+    return { add: added, del: 0, addedLines: added, removedLines: 0, ...(diff ? { diff } : {}) };
+  }
+  if (name === "edit") {
+    const oldArr = typeof a.oldString === "string" ? a.oldString.replace(/\r\n/g, "\n").split("\n") : [];
+    const newArr = typeof a.newString === "string" ? a.newString.replace(/\r\n/g, "\n").split("\n") : [];
+    let pre = 0;
+    while (pre < oldArr.length && pre < newArr.length && oldArr[pre] === newArr[pre]) pre++;
+    let suf = 0;
+    while (
+      suf < oldArr.length - pre &&
+      suf < newArr.length - pre &&
+      oldArr[oldArr.length - 1 - suf] === newArr[newArr.length - 1 - suf]
+    ) suf++;
+    const delLines = oldArr.slice(pre, oldArr.length - suf);
+    const addLines = newArr.slice(pre, newArr.length - suf);
+    const diff = [];
+    if (pre > 0) diff.push({ k: "ctx", t: oldArr[pre - 1] });
+    for (const t of delLines.slice(0, 28)) diff.push({ k: "del", t });
+    for (const t of addLines.slice(0, 28)) diff.push({ k: "add", t });
+    if (suf > 0) diff.push({ k: "ctx", t: oldArr[oldArr.length - suf] });
+    const add = addLines.length;
+    const del = delLines.length;
+    return { add, del, addedLines: add, removedLines: del, ...(diff.length ? { diff } : {}) };
+  }
+  return {};
+}
+
+let restRenderGen = 0;
+
 function renderRestored(messages, sessionName) {
+  const myGen = ++restRenderGen;
   chat.innerHTML = "";
   tlReset(); // TL: fresh timeline state — same store the live path uses
   toolGroup = null;
@@ -4831,21 +4878,24 @@ function renderRestored(messages, sessionName) {
   // leaving an empty chat with no welcome at all).
   if (!messages.length) { showWelcome(); return; }
   let seq = 0;
+  let restEvSeq = 0;
+  let lastRestoredAssistantEl = null;
+  let lastRestoredAssistantText = "";
   const pending = []; // tool cards still waiting for their tool result
-  // EVIDENCE CARD RESTORE (final-audit 4 P2): the live path renders the
-  // turn-end evidence card from tool events; a reload used to lose it. The
-  // tracker is rebuilt from the SAME source the restored chips come from —
-  // stored tool calls + their stored results (write/edit paths without diff
-  // counts; verification-class bash runs with their real output tail). The
-  // outcome rides the telemetry turn row fetched below. Card appended only
-  // when the session actually used tools (a pure-chat restore shows no card).
-  const restTracker = typeof EvidenceTracker === "function" ? new EvidenceTracker(S.workspace) : null;
+  // EVIDENCE CARD RESTORE (final-audit 4 P2): rebuild the turn-end evidence
+  // card from stored tool calls + stored results, including reconstructed +N -M
+  // / diff previews for write/edit and verification runs for bash + run_tests.
+  const restTracker = typeof EvidenceTracker === "function" ? new EvidenceTracker(S.cwd || S.workspace || "") : null;
   let restToolSeen = 0;
   const restInfo = new Map(); // chip id → {name, args}
   const finishChip = (id, state, content) => {
+    const info = restInfo.get(id);
+    const isEditTool = info && (info.name === "write" || info.name === "edit");
+    const editOk = isEditTool && state !== "fail" && state !== "held" && state !== true;
+    const restEditMeta = editOk ? reconstructRestoredEditMeta(info.name, info.args, content) : null;
     if (window.CanTimeline) {
       const deck = window.CanTimeline.getActive();
-      if (deck) deck.finishTool(id, null, state, content);
+      if (deck) deck.finishTool(id, restEditMeta, state, content);
     }
     const row = toolChips.get(id);
     if (!row && !window.CanTimeline) return;
@@ -4869,17 +4919,18 @@ function renderRestored(messages, sessionName) {
     }
     // feed the restored evidence tracker — tool events only, same law as live
     if (restTracker && state !== "held" && state !== true) {
-      const info = restInfo.get(id);
       restInfo.delete(id);
-      if (info && (info.name === "write" || info.name === "edit")) {
+      if (isEditTool && state !== "fail") {
         restTracker.feed({ type: "tool-start", id, name: info.name, args: info.args });
-        restTracker.feed({ type: "tool-done", id, meta: {} }); // diff counts not persisted — ±0 rows stay hidden
+        restTracker.feed({ type: "tool-done", id, seq: ++restEvSeq, meta: restEditMeta || {} });
         restToolSeen++;
-      } else if (info && info.name === "bash") {
-        restTracker.feed({ type: "tool-start", id, name: "bash", args: info.args });
-        restTracker.feed({ type: "tool-done", id, meta: { outputPreview: String(content ?? "") } });
+      } else if (info && (info.name === "bash" || info.name === "run_tests")) {
+        restTracker.feed({ type: "tool-start", id, name: info.name, args: info.args });
+        restTracker.feed({ type: "tool-done", id, seq: ++restEvSeq, meta: { outputPreview: String(content ?? "") } });
         restToolSeen++;
       }
+    } else {
+      restInfo.delete(id);
     }
   };
   // Honest result classification (live 29/10: 21 batching-law-held calls and
@@ -4982,7 +5033,9 @@ function renderRestored(messages, sessionName) {
         window.CanTimeline.ensureDeck(chat, { live: false }).recordDiagnostic(narr);
       } else {
         if (window.CanTimeline) window.CanTimeline.sealActive({ forceCollapse: S.timelineAutoCollapse });
-        addAssistant(mdRender(narr));
+        addAssistant(mdRender(narr), narr);
+        lastRestoredAssistantEl = lastAssistantEl;
+        lastRestoredAssistantText = narr;
       }
     }
     for (const body of blocks) {
@@ -5016,29 +5069,48 @@ function renderRestored(messages, sessionName) {
   closeWorkGroup();
   if (window.CanTimeline) window.CanTimeline.sealActive({ forceCollapse: S.timelineAutoCollapse });
   void (async () => {
+    let outcome = "completed";
+    let stopped = false;
     try {
-      if (!sessionName) return;
-      const r = await baseFetch("/api/telemetry/list");
-      const { turns } = await r.json();
-      const t = (turns || []).filter((x) => x.session === sessionName).pop();
-      if (!t) return;
-      const g = document.querySelector("#chat .tool-group:last-of-type");
-      if (g) {
-        const el = g.querySelector(".tg-time");
-        if (el && t.wallMs) el.textContent = Math.round(t.wallMs / 1000) + "s";
-      }
-      // the honest outcome line, restored 1:1 with the live view
-      if (t.stopped) addDim("⏹ stopped");
-      else if (t.outcome && t.outcome !== "completed") addActivity("warn", "⚠ turn ended: " + t.outcome + " — task NOT complete");
-      else addActivity("info", "✔ task completed");
-      // EVIDENCE CARD RESTORE: same card the live done path renders, rebuilt
-      // from the stored tool events + the telemetry outcome. Sessions with no
-      // tool activity (pure chat) stay cardless — nothing to evidence.
-      if (restTracker && restToolSeen > 0) {
-        restTracker.feed({ type: "done", outcome: t.stopped ? "unverified" : (t.outcome ?? "completed") });
-        try { appendEvidenceCard(restTracker.snapshot()); } catch { /* card is best-effort */ }
+      if (sessionName) {
+        const r = await baseFetch("/api/telemetry/list");
+        const { turns } = await r.json();
+        const t = (turns || []).filter((x) => x.session === sessionName).pop();
+        if (t) {
+          stopped = Boolean(t.stopped);
+          outcome = t.stopped ? "unverified" : (t.outcome ?? "completed");
+          const g = document.querySelector("#chat .tool-group:last-of-type");
+          if (g) {
+            const el = g.querySelector(".tg-time");
+            if (el && t.wallMs) el.textContent = Math.round(t.wallMs / 1000) + "s";
+          }
+          // the honest outcome line, restored 1:1 with the live view
+          if (t.stopped) addDim("⏹ stopped");
+          else if (t.outcome && t.outcome !== "completed") addActivity("warn", "⚠ turn ended: " + t.outcome + " — task NOT complete");
+          else addActivity("info", "✔ task completed");
+        }
       }
     } catch { /* telemetry optional */ }
+    if (myGen !== restRenderGen) return;
+    // EVIDENCE CARD RESTORE: same card the live done path renders, rebuilt
+    // from the stored tool events (+ telemetry outcome when available).
+    if (restTracker && restToolSeen > 0) {
+      restTracker.finalTextNote(lastRestoredAssistantText || "");
+      restTracker.feed({ type: "done", outcome });
+      try { appendEvidenceCard(restTracker.snapshot()); } catch { /* card is best-effort */ }
+    }
+    // PLAN-TO-BUILD HANDOFF BAR RESTORE: keep Approve & Build / Revise Plan
+    // accessible when reloading a finished Plan-mode session.
+    if (
+      S.mode === "plan" &&
+      !stopped &&
+      outcome === "completed" &&
+      lastRestoredAssistantEl &&
+      document.body.contains(lastRestoredAssistantEl) &&
+      lastRestoredAssistantText.trim().length >= 60
+    ) {
+      appendPlanHandoffBar(lastRestoredAssistantEl);
+    }
   })();
 }
 

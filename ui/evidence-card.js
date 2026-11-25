@@ -130,6 +130,20 @@
         });
         return;
       }
+      if (name === "run_tests") {
+        const out = typeof meta.outputPreview === "string" ? meta.outputPreview : "";
+        if (!out || out.indexOf("NO TEST FRAMEWORK DETECTED") !== -1) return;
+        const ok = EXIT_OK_RE.test(out) && !FAIL_OUTPUT_RE.test(out);
+        const failFallback = !ok && EXIT_OK_RE.test(out) ? "FAILED (piped exit 0)" : "";
+        this.verifications.push({
+          cmd: args && args.path ? `run_tests ${args.path}` : "run_tests",
+          exitOk: ok,
+          summary: (SUMMARY_RE.exec(out) || [""])[0] || failFallback || (out.match(/exit code: \d+[^\n]*/) || [""])[0].trim() || (ok ? "tests passed" : "tests failed"),
+          seq: ev.seq ?? 0,
+        });
+        if (!ok) this.lastFailPreview = out;
+        return;
+      }
       if (name === "bash") {
         const cmd = (args && args.command) || "";
         const isCodeVerify = VERIFY_CMD_RE.test(cmd);
