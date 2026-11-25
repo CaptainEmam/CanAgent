@@ -284,7 +284,34 @@
       this._timer = null;
       this._dirty = false;
       this._raf = 0;
+      this._pointerHeld = false;
+      this._deferredRender = false;
       this._seenIds = new Set(); // tracks cards already animated once (ZERO flicker)
+      // CLICK-SAFE RENDER DEFERRAL: never wipe `this.el.innerHTML` between
+      // pointerdown and click during high-frequency streaming, so clicks on any
+      // Phase header or card ALWAYS land on the first try across all 4 styles.
+      if (typeof window !== "undefined" && this.el && typeof this.el.addEventListener === "function") {
+        this.el.addEventListener("pointerdown", () => {
+          this._pointerHeld = true;
+          let released = false;
+          const release = () => {
+            if (released) return;
+            released = true;
+            this._pointerHeld = false;
+            window.removeEventListener("pointerup", release, true);
+            window.removeEventListener("pointercancel", release, true);
+            window.removeEventListener("blur", release);
+            if (this._deferredRender) {
+              this._deferredRender = false;
+              setTimeout(() => { if (this.el.isConnected) this.scheduleRender(); }, 0);
+            }
+          };
+          window.addEventListener("pointerup", release, true);
+          window.addEventListener("pointercancel", release, true);
+          window.addEventListener("blur", release);
+          setTimeout(release, 1500); // hard safety cap so _pointerHeld can never stick
+        }, true);
+      }
     }
 
     get style() {
@@ -435,7 +462,10 @@
       c.activeText = (c.activeText + String(text || "")).slice(-5000);
       const preview = clipText(c.activeText.replace(/\s+/g, " ").trim(), 70);
       if (preview) c.subtitle = preview;
-      // ZERO-FLICKER: patch ONLY the thought subtitle in place — never rebuild all cards!
+      // ZERO-FLICKER: when the phase is collapsed, the reasoning card is not in
+      // the DOM and the header does not show its subtitle — skip 60fps rebuilds!
+      if (!this.expanded) return;
+      // Patch ONLY the thought subtitle in place — never rebuild all cards!
       if (!this._patchThoughtCardInPlace()) this.scheduleRender();
     }
 
@@ -747,6 +777,10 @@
       this._dirty = true;
       this._raf = requestAnimationFrame(() => {
         this._dirty = false;
+        if (this._pointerHeld) {
+          this._deferredRender = true;
+          return;
+        }
         this.renderNow();
         updateMissionStrip(this);
         if (typeof root.scrollBottom === "function") root.scrollBottom();
