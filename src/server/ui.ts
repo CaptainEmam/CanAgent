@@ -133,9 +133,12 @@ export class ServerUi implements AgentUi {
     }
   }
 
-  toolError(name: string, message: string) {
-    const id = this.matchToolId(name);
-    if (id) this.emit({ type: "tool-error", id, error: message.slice(0, 600) });
+  toolError(name: string, message: string, args?: Record<string, unknown>) {
+    const id = this.matchToolId(name, args);
+    if (id) {
+      this.activeToolIds.delete(id);
+      this.emit({ type: "tool-error", id, error: message.slice(0, 600) });
+    }
   }
 
   warn(msg: string) {
@@ -256,6 +259,7 @@ export class ServerUi implements AgentUi {
   /** A new agent-loop iteration is calling the model — the UI arms its live
    *  🧠 Thinking timer for the round's latency. */
   roundStart() {
+    this.activeToolIds.clear();
     this.roundId = `r${++this.roundCounter}`;
     this.emit({ type: "round-start", id: this.roundId });
   }

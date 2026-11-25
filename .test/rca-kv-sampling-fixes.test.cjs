@@ -1925,6 +1925,25 @@ const baseCfg = {
           Array.isArray(snap27m.files[0].diff) && snap27m.files[0].diff.length === 1,
           `evidence 27m: handles run_tests + strips Windows workspace prefix (${JSON.stringify(snap27m)})`,
         );
+
+        // 27n) ServerUi.toolError deletes activeToolIds so subsequent errors/completions target their OWN tool id (never stuck `live`!)
+        const { ServerUi: ServerUi27n } = require("../dist/server/ui.js");
+        const ev27n = [];
+        const sui27n = new ServerUi27n((e) => ev27n.push(e));
+        const a1 = { path: "a.py" }, a2 = { path: "b.py" }, a3 = { path: "c.py" };
+        const id1 = sui27n.toolStarted("edit", a1);
+        sui27n.toolError("edit", "oldString not found", a1);
+        const id2 = sui27n.toolStarted("edit", a2);
+        sui27n.toolError("edit", "oldString not found again", a2);
+        const id3 = sui27n.toolStarted("edit", a3);
+        sui27n.toolDone("edit", a3, false);
+        const errEvs = ev27n.filter((e) => e.type === "tool-error");
+        const doneEvs = ev27n.filter((e) => e.type === "tool-done");
+        assert(
+          errEvs.length === 2 && errEvs[0].id === id1 && errEvs[1].id === id2 &&
+          doneEvs.length === 1 && doneEvs[0].id === id3,
+          `serverui 27n: toolError removes activeToolIds so every subsequent error/done targets its exact id (errs=${JSON.stringify(errEvs.map((e) => e.id))}, done=${JSON.stringify(doneEvs.map((e) => e.id))})`,
+        );
       } finally {
         setWorkspace(prevW27);
       }

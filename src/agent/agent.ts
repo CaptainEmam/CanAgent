@@ -255,7 +255,7 @@ export interface AgentUi {
   toolStarted(name: string, args: Record<string, unknown>): void;
   toolStatus(msg: string): void;
   toolDone(name: string, args: Record<string, unknown>, truncated: boolean, meta?: object): void;
-  toolError(name: string, message: string): void;
+  toolError(name: string, message: string, args?: Record<string, unknown>): void;
   warn(msg: string): void;
   approveTool(kind: "bash" | "write" | "edit" | "browser" | "computer" | "workflow" | "mcp" | "skill", call: ParsedToolCall): Promise<boolean>;
   renderMarkdown(text: string): void;
@@ -3761,7 +3761,7 @@ export class Agent {
         toolStarted: (name, args) => { slot.uiEvents.push(() => this.ui.toolStarted(name, args)); },
         toolStatus: (msg) => { slot.uiEvents.push(() => this.ui.toolStatus(msg)); },
         toolDone: (name, args, truncated, meta) => { slot.uiEvents.push(() => this.ui.toolDone(name, args, truncated, meta)); },
-        toolError: (name, message) => { slot.uiEvents.push(() => this.ui.toolError(name, message)); },
+        toolError: (name, message, args) => { slot.uiEvents.push(() => this.ui.toolError(name, message, args)); },
         warn: (msg) => { slot.uiEvents.push(() => this.ui.warn(msg)); },
         approveTool: (kind, c) => this.ui.approveTool(kind, c),
         renderMarkdown: (text) => this.ui.renderMarkdown(text),
@@ -4418,7 +4418,7 @@ export class Agent {
       putResult(result.output);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      ui.toolError(call.name, msg);
+      ui.toolError(call.name, msg, call.args);
       let out = `ERROR: ${msg}`;
       if (call.name === "write" && msg.includes("NO-OP WRITE REJECTED") && typeof call.args.path === "string") {
         const np = normPath(call.args.path);

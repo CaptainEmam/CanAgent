@@ -637,10 +637,47 @@
       entry.status = "error";
       entry.error = String(errorMsg || "error");
       entry.durationMs = Math.max(100, Date.now() - entry.startedAt);
-      card.status = "error";
-      card.badge = t("خطأ", "Error");
-      card.badgeTone = "err";
+      const anyRunning = card.entries.some((e) => e.status === "running");
+      card.status = anyRunning ? "running" : "error";
+      if (!anyRunning) {
+        card.badge = t("خطأ", "Error");
+        card.badgeTone = "err";
+      }
+      card.durationMs = card.entries.reduce((sum, e) => sum + (e.durationMs || 0), 0);
       this.scheduleRender();
+    }
+
+    /** Defensive sweep at `round-start`: every tool from the prior round has
+     *  already settled server-side, so clear any orphaned `running` entry so a
+     *  dropped event can never leave a stale `live` badge or freeze phase rotation. */
+    settleStaleRunning() {
+      let dirty = false;
+      for (const c of this.cards) {
+        if (c.kind === "thought") continue;
+        let cardHadStale = false;
+        if (Array.isArray(c.entries)) {
+          for (const e of c.entries) {
+            if (e.status === "running") {
+              e.status = "done";
+              cardHadStale = true;
+            }
+          }
+        }
+        if (c.status === "running" || cardHadStale) {
+          const anyErr = Array.isArray(c.entries) && c.entries.some((e) => e.status === "error");
+          const anyWarn = Array.isArray(c.entries) && c.entries.some((e) => e.status === "warn");
+          c.status = anyErr ? "error" : anyWarn ? "warn" : "done";
+          if (c.kind === "explore" || c.kind === "browser") {
+            c.badge = anyErr ? t("تنبيه", "Warn") : `${c.entries.length} ✓`;
+            c.badgeTone = anyErr ? "warn" : "ok";
+          } else if (!c.badge) {
+            c.badge = anyErr ? t("خطأ", "Error") : t("تم", "Done");
+            c.badgeTone = anyErr ? "err" : "ok";
+          }
+          dirty = true;
+        }
+      }
+      if (dirty) this.scheduleRender();
     }
 
     finalize(opts = {}) {

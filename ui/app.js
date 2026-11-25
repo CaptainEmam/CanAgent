@@ -3988,11 +3988,14 @@ function handleEvent(ev) {
       break;
     }
     case "round-start": {
-      // A new round started → any buffered text from the previous round was
-      // mid-turn commentary (NOT the final answer); absorb it into the deck!
-      if (pendingFinalReply && window.CanTimeline) {
+      // A new round started → any prior-round tool calls have already settled,
+      // and any buffered text from the previous round was mid-turn commentary.
+      if (window.CanTimeline) {
         const prevDeck = window.CanTimeline.getActive();
-        if (prevDeck && pendingFinalReply.text) prevDeck.noteMilestoneNarrative(pendingFinalReply.text);
+        if (prevDeck) {
+          if (typeof prevDeck.settleStaleRunning === "function") prevDeck.settleStaleRunning();
+          if (pendingFinalReply && pendingFinalReply.text) prevDeck.noteMilestoneNarrative(pendingFinalReply.text);
+        }
         pendingFinalReply = null;
       }
       heldStreamInDeck = null;
