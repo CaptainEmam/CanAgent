@@ -2923,7 +2923,11 @@ export class Agent {
       // locked" while tests stayed broken.
       for (const t of touched) this.filesWrittenTurn.add(normPath(t));
       // Phase 2: the round-level failure dialect lives in evidence.ts
-      const roundHasFailure = roundHasFailureSig(roundOutputs);
+      // A redundancy-blocked repeat of an ALREADY-SUCCEEDED command is NOT a
+      // failing test — never clear `verifiedFiles` or mark `Verification failed`.
+      const isDupAlreadySucceeded = (o?: string) =>
+        Boolean(o && /already ran successfully \d+ times earlier/i.test(o));
+      const roundHasFailure = roundHasFailureSig(roundOutputs.filter((o) => !isDupAlreadySucceeded(o)));
       // R7: arm on ANY failing verification-class command this round — a lone
       // red pytest round (no other bash in the round) must arm too, or the
       // later green run never grants the budget extension (guard-sim S3/S5).
@@ -2935,6 +2939,7 @@ export class Agent {
           isVerifyTool(c) &&
           roundOutputs[i] !== undefined &&
           !roundOutputs[i].startsWith("NO TEST FRAMEWORK DETECTED") &&
+          !isDupAlreadySucceeded(roundOutputs[i]) &&
           !verificationOutputOk(roundOutputs[i]),
       );
       if (redVerifyThisRound) {
@@ -3112,13 +3117,17 @@ export class Agent {
         refusalGuard.noteProgress();
 
         // Phase 2: the broadest (bookkeeping) failure dialect — evidence.ts
-        const currentRoundFailed = currentRoundFailedSig(roundOutputs);
+        // Exclude redundancy-blocked repeats of already-succeeded calls so they
+        // never flip `lastRoundHadError` / `hadPriorFailure` or feed `cmdLoop`
+        // as if a passing test had failed (live CAL RCA 2026-11-26).
+        const effectiveRoundOutputs = roundOutputs.filter((o) => !isDupAlreadySucceeded(o));
+        const currentRoundFailed = currentRoundFailedSig(effectiveRoundOutputs);
 
         // Phase 1d: the failure-state reconciliation moved VERBATIM to
         // agent/verification-ledger.ts (pure function, snapshot in/out —
         // every other use of these locals in run() is untouched).
         const vstate: VerificationState = { lastRoundHadError, hadPriorFailure, pendingVerification };
-        reconcileRoundOutcome(vstate, { roundCalls, roundOutputs, currentRoundFailed });
+        reconcileRoundOutcome(vstate, { roundCalls, roundOutputs: effectiveRoundOutputs, currentRoundFailed });
         lastRoundHadError = vstate.lastRoundHadError;
         hadPriorFailure = vstate.hadPriorFailure;
         pendingVerification = vstate.pendingVerification;
@@ -3132,7 +3141,7 @@ export class Agent {
         if (this.supervisorGuards) {
           const bashCalls = roundCalls
             .map((c, i) => ({ call: c, output: roundOutputs[i] }))
-            .filter((x) => x.call.name === "bash" && x.output !== undefined);
+            .filter((x) => x.call.name === "bash" && x.output !== undefined && !isDupAlreadySucceeded(x.output));
 
           for (const { call, output } of bashCalls) {
             const verdict = this.cmdLoop.observe(String(call.args.command || ""), output);

@@ -4462,7 +4462,7 @@ function handleEvent(ev) {
           const after = kids.slice(kids.indexOf(lastEl) + 1);
           const toolAfter = after.some((k) => k.classList && (k.classList.contains("tool-group") || k.classList.contains("ct-deck")));
           if (!toolAfter) {
-            lastEl.className = "msg assistant";
+            lastEl.className = "msg assistant md";
             lastEl.innerHTML = mdRender(lastEl.dataset.narrFull);
             enhanceCodeBlocks(lastEl);
             wrapFilePills(lastEl);
@@ -5157,12 +5157,21 @@ function mdRender(md) {
   // the code block and text visually spills outside its card). An odd fence
   // count always gets a closing fence appended BEFORE any regex runs.
   if ((out.match(/```/g) || []).length % 2 === 1) out += "\n```";
+  // Protect fenced code blocks from inline markdown/heading/hr regexes so `# comments`
+  // or `**kwargs` inside code blocks stay untouched verbatim.
+  const codeBlocks = [];
   out = out.replace(/```(\w*)\n([\s\S]*?)(```|$)/g, (_m, lang, code) => {
-    return `<pre><code class="lang-${lang}">${code.replace(/\n$/, "")}</code></pre>`;
+    const idx = codeBlocks.length;
+    codeBlocks.push(`<pre><code class="lang-${lang}">${code.replace(/\n$/, "")}</code></pre>`);
+    return `\u0000CB${idx}\u0000`;
   });
   out = out.replace(/`([^`\n]+)`/g, "<code>$1</code>");
   out = out.replace(/\*\*([^*\n]+)\*\*/g, "<strong>$1</strong>");
-  out = out.replace(/^#{1,6}\s+(.+)$/gm, "<strong>$1</strong>");
+  out = out.replace(/^\s*(?:---+|___+|\*\*\*+)\s*$/gm, '<hr class="md-hr">');
+  out = out.replace(/^###\s+(.+)$/gm, '<h4 class="md-h4">$1</h4>');
+  out = out.replace(/^##\s+(.+)$/gm, '<h3 class="md-h3">$1</h3>');
+  out = out.replace(/^#\s+(.+)$/gm, '<h2 class="md-h2">$1</h2>');
+  out = out.replace(/^#{4,6}\s+(.+)$/gm, '<h4 class="md-h4">$1</h4>');
   out = out.replace(/^(\s*)[-*]\s+/gm, "$1• ");
   // GFM TABLES — line-walk that TOLERATES the blank lines LLMs put between
   // rows (live: gold-price tables arrived split by empty lines and rendered
@@ -5186,7 +5195,9 @@ function mdRender(md) {
     out = parts.join("\n");
   }
   out = out.replace(/\n/g, "<br>");
-  return out.replace(/<\/pre><br>|<br><\/pre>/g, "</pre>");
+  out = out.replace(/\u0000CB(\d+)\u0000/g, (_m, i) => codeBlocks[Number(i)] || "");
+  out = out.replace(/(?:<br>)*(<\/?(?:pre|table|hr|h[2-4])\b[^>]*>)(?:<br>)*/g, "$1");
+  return out;
 }
 
 /** Build a real <table> from collected |row| lines. Needs a header
@@ -5345,7 +5356,7 @@ function addAssistant(html, cleanText) {
     return lastAssistantEl;
   }
   const el = document.createElement("div");
-  el.className = "msg assistant tl-text";
+  el.className = "msg assistant md tl-text";
   el.innerHTML = html;
   enhanceCodeBlocks(el);
   wrapFilePills(el);

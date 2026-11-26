@@ -2066,6 +2066,37 @@ const baseCfg = {
           rSynthOut.summary.includes("ISSUES FOUND") && !rSynthOut.summary.includes("budget exhausted"),
           `subagents 27p: Reviewer runs final tool-less synthesis instead of empty budget-exhausted stub (got=${rSynthOut.summary})`,
         );
+
+        // 27q) Redundancy-blocked 3rd run of an already-passing test NEVER clears verifiedFiles or sets 'Verification failed'
+        const a27q = new Agent({
+          ...DEFAULTS,
+          nativeTools: true,
+          permissions: { bash: "allow", write: "allow", edit: "allow" },
+          subagents: { mode: "explorer", maxWorkers: 2, isolateWorktrees: false, reviewerReadOnly: true },
+        }, noopUi);
+        let qStep = 0;
+        const passCmd = `python -c "print('Ran 5 tests in 0.1s'); print('OK')"`;
+        a27q.setTaskState({ objective: "Test dup guard", files: "test_dup.py: pending", nextStep: "Write", openIssue: "" });
+        a27q.provider = {
+          chatTools: async () => {
+            if (qStep === 0) { qStep++; return { content: "", toolCalls: [{ id: "q1", name: "write", args: { path: "test_dup.py", content: "print('Ran 5 tests in 0.1s\\nOK')\n" } }] }; }
+            if (qStep === 1) { qStep++; return { content: "", toolCalls: [{ id: "q2", name: "bash", args: { command: "python test_dup.py" } }] }; }
+            if (qStep === 2) { qStep++; return { content: "", toolCalls: [{ id: "q3", name: "bash", args: { command: "python test_dup.py" } }] }; }
+            if (qStep === 3) { qStep++; return { content: "", toolCalls: [{ id: "q4", name: "bash", args: { command: "python test_dup.py" } }] }; }
+            return { content: "All 5 tests passed.", toolCalls: [] };
+          },
+          chatToolsStream: async (_m, _t, onDelta) => {
+            const r = await a27q.provider.chatTools();
+            if (r.content) onDelta(r.content);
+            return r;
+          },
+        };
+        await a27q.run("Write and test test_dup.py");
+        const st27q = a27q.getTaskState();
+        assert(
+          st27q && st27q.openIssue === "" && a27q.turnOutcome === "completed",
+          `verify 27q: redundancy-blocked 3rd run of passing test keeps openIssue empty & turnOutcome completed (issue=${JSON.stringify(st27q?.openIssue)}, outcome=${a27q.turnOutcome})`,
+        );
       } finally {
         setWorkspace(prevW27);
       }
