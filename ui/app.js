@@ -6055,6 +6055,8 @@ function setTaskPlanPopoverOpen(open, opts) {
   pop.classList.toggle("hidden", !tpPopoverOpen);
   trig.classList.toggle("open", tpPopoverOpen);
   trig.setAttribute("aria-expanded", tpPopoverOpen ? "true" : "false");
+  const mainEl = document.querySelector(".main");
+  if (mainEl) mainEl.classList.toggle("tp-open", tpPopoverOpen);
 }
 
 function renderTopRightTaskPlan(state, opts) {
