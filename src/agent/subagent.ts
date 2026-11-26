@@ -217,7 +217,7 @@ export interface ReviewerOpts {
 }
 
 export function createReviewerSubagent(opts: ReviewerOpts): { run(): Promise<SubagentResult>; provider: OpenAIProvider } {
-  const maxRounds = opts.maxRounds ?? 6;
+  const maxRounds = opts.maxRounds ?? 8;
   const revTools = TOOLS.filter((t) => (REVIEW_TOOLS_LIST as readonly string[]).includes(t.spec.name));
   const revNames = revTools.map((t) => t.spec.name).join(", ");
   const revSchemas = buildSchemas(revTools);
@@ -304,6 +304,28 @@ export function createReviewerSubagent(opts: ReviewerOpts): { run(): Promise<Sub
           messages.push({ role: "assistant", content });
           messages.push({ role: "user", content: results.join("\n\n") });
         }
+      }
+      // Final synthesis round: if the Reviewer spent all tool rounds reading
+      // files without emitting a final verdict, ask ONCE with zero tools so
+      // the main agent receives a concrete PASS / ISSUES FOUND report instead
+      // of an empty "[reviewer budget exhausted]" stub.
+      if (!opts.signal?.aborted) {
+        try {
+          opts.onStatus?.("reviewer final verdict");
+          messages.push({
+            role: "user",
+            content:
+              "Tool budget reached — do NOT call any more tools. Deliver your crisp final verdict now: " +
+              "PASS (no issues) or ISSUES FOUND with exact file:line findings based on everything you inspected.",
+          });
+          const synth = native
+            ? await api.provider.chatTools(messages, [], opts.signal)
+            : await api.provider.chatAuto(messages, () => { }, opts.signal);
+          const finalVerdict = (synth?.content ?? "").trim();
+          if (finalVerdict) {
+            return { summary: finalVerdict.slice(0, SUMMARY_CAP), rounds, aborted: false };
+          }
+        } catch { /* fall through to fallback below */ }
       }
       return {
         summary: (lastContent || "review incomplete").slice(0, SUMMARY_CAP) + "\n[reviewer budget exhausted]",

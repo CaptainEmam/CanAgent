@@ -2025,6 +2025,47 @@ const baseCfg = {
           doneEvs.length === 1 && doneEvs[0].id === id3,
           `serverui 27n: toolError removes activeToolIds so every subsequent error/done targets its exact id (errs=${JSON.stringify(errEvs.map((e) => e.id))}, done=${JSON.stringify(doneEvs.map((e) => e.id))})`,
         );
+
+        // 27o) Direct `python .../test_*.py` counts as real verification in BOTH backend & UI EvidenceTracker while rejecting `_diag.py`
+        const { VERIFICATION_CMD_RE } = require("../dist/agent/evidence.js");
+        const etPy = new EvidenceTracker("C:\\Users\\Dev\\Desktop\\CAL");
+        etPy.feed({ type: "tool-start", id: "w1", name: "write", args: { path: "C:\\Users\\Dev\\Desktop\\CAL\\CAL\\calculator.py" } });
+        etPy.feed({ type: "tool-done", id: "w1", seq: 1, meta: { add: 50, del: 0, addedLines: 50, removedLines: 0 } });
+        etPy.feed({ type: "tool-start", id: "b1", name: "bash", args: { command: "cd /d C:\\Users\\Dev\\Desktop\\CAL && python CAL\\test_calculator.py" } });
+        etPy.feed({ type: "tool-done", id: "b1", seq: 2, meta: { outputPreview: "Ran 35 tests in 1.309s\n\nOK\nexit code: 0 (success)" } });
+        etPy.feed({ type: "done", outcome: "completed" });
+        const snap27o = etPy.snapshot();
+        assert(
+          VERIFICATION_CMD_RE.test("cd /d C:\\CAL && python CAL\\test_calculator.py") &&
+          VERIFICATION_CMD_RE.test("python test_math.py") &&
+          !VERIFICATION_CMD_RE.test("python tests/_diag.py") &&
+          !VERIFICATION_CMD_RE.test("python calculator.py") &&
+          snap27o.kind === "verified" && snap27o.greenLive && snap27o.status.includes("Ran 35 tests"),
+          `evidence 27o: recognizes direct python test_*.py runs while still rejecting _diag.py (status=${snap27o.status})`,
+        );
+
+        // 27p) Reviewer subagent emits a concrete final verdict via tool-less synthesis when tool budget is hit
+        const revSynth = createReviewerSubagent({
+          cfg: { ...DEFAULTS, nativeTools: true },
+          focus: "Check calculator.py",
+          cwd: tmpSub,
+          maxRounds: 2,
+        });
+        let revStep = 0;
+        revSynth.provider = {
+          chatTools: async (_msgs, tools) => {
+            revStep++;
+            if (tools.length === 0) {
+              return { content: "ISSUES FOUND: calculator.py:526 Font.config TypeError", toolCalls: [] };
+            }
+            return { content: "", toolCalls: [{ id: `r${revStep}`, name: "list", args: { path: "." } }] };
+          },
+        };
+        const rSynthOut = await revSynth.run();
+        assert(
+          rSynthOut.summary.includes("ISSUES FOUND") && !rSynthOut.summary.includes("budget exhausted"),
+          `subagents 27p: Reviewer runs final tool-less synthesis instead of empty budget-exhausted stub (got=${rSynthOut.summary})`,
+        );
       } finally {
         setWorkspace(prevW27);
       }

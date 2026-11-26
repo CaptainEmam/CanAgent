@@ -23,7 +23,7 @@ export const TEST_CMD_RE =
  *  the live session locked finished files as "verified" after such a
  *  diagnostic passed while the test suite was RED, blocking the actual fix. */
 export const VERIFICATION_CMD_RE =
-  /\b(pytest|py\.test|unittest|nose2|tox|vitest|jest|mocha|playwright test|npm (?:run |ci )?test|yarn test|pnpm test|node --test|node --check|cargo test|go test|gradle test|mvn test|dotnet test|make test|compileall|py_compile|tsc|ruff check|eslint|mypy|flake8|(?:npm|yarn|pnpm) (?:run )?(?:typecheck|check|lint|build)|(?:vite|next|nuxt|webpack|esbuild|rollup) build)\b|\bnode\s+\S*test\S*|\b(?:curl|iwr|Invoke-WebRequest)\b[^\n]*(?:127\.0\.0\.1|localhost|\[::1\])/i;
+  /\b(pytest|py\.test|unittest|nose2|tox|vitest|jest|mocha|playwright test|npm (?:run |ci )?test|yarn test|pnpm test|node --test|node --check|cargo test|go test|gradle test|mvn test|dotnet test|make test|compileall|py_compile|tsc|ruff check|eslint|mypy|flake8|(?:npm|yarn|pnpm) (?:run )?(?:typecheck|check|lint|build)|(?:vite|next|nuxt|webpack|esbuild|rollup) build)\b|\bnode\s+\S*test\S*|\bpython(?:3(?:\.\d+)?)?\s+["']?(?:[^\s"'&|;]*[\\/])?(?:test_[^\s\\/"'&|;]*\.py|[^\s\\/"'&|;]+_test\.py|runtests\.py)["']?(?=[\s&|;]|$)|\b(?:curl|iwr|Invoke-WebRequest)\b[^\n]*(?:127\.0\.0\.1|localhost|\[::1\])/i;
 
 /** R2 (session RCA 10/11): read-only diagnostic commands may be re-run
  *  legitimately — after editing a script, re-running the SAME pytest (or an

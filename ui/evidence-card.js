@@ -10,7 +10,7 @@
  *     success while no non-stale green evidence exists.
  * Browser global (window.EvidenceTracker) + Node test export. ── */
 (function (root) {
-  const VERIFY_CMD_RE = /\b(pytest|py\.test|unittest|nose2|tox|vitest|jest|mocha|playwright test|npm (?:run |ci )?test|yarn test|pnpm test|node --test|node --check|cargo test|go test|gradle test|mvn test|dotnet test|make test|compileall|py_compile|tsc|ruff check|eslint|mypy|flake8|(?:npm|yarn|pnpm) (?:run )?(?:typecheck|check|lint|build)|(?:vite|next|nuxt|webpack|esbuild|rollup) build)\b|\bnode\s+\S*test\S*/i;
+  const VERIFY_CMD_RE = /\b(pytest|py\.test|unittest|nose2|tox|vitest|jest|mocha|playwright test|npm (?:run |ci )?test|yarn test|pnpm test|node --test|node --check|cargo test|go test|gradle test|mvn test|dotnet test|make test|compileall|py_compile|tsc|ruff check|eslint|mypy|flake8|(?:npm|yarn|pnpm) (?:run )?(?:typecheck|check|lint|build)|(?:vite|next|nuxt|webpack|esbuild|rollup) build)\b|\bnode\s+\S*test\S*|\bpython(?:3(?:\.\d+)?)?\s+["']?(?:[^\s"'&|;]*[\\/])?(?:test_[^\s\\/"'&|;]*\.py|[^\s\\/"'&|;]+_test\.py|runtests\.py)["']?(?=[\s&|;]|$)/i;
   const LOCAL_HTTP_VERIFY_RE = /\b(?:curl|iwr|Invoke-WebRequest)\b[^\n]*(?:127\.0\.0\.1|localhost|\[::1\])/i;
   const LOCAL_URL_RE = /(?:^|[\s"'=])(?:https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\])|file:\/\/)/i;
   // Tightened word-aware claim detector: never fires on substrings like "متكامل" or "abandoned"
@@ -20,7 +20,7 @@
   // because the pipe's final filter matched! Reject any output bearing real test
   // or runtime failure markers so a red run can NEVER show a green Verified card.
   const FAIL_OUTPUT_RE = /(?:===+\s*(?:FAILURES|ERRORS)\s*===+|\bFAILED\s*\(|\bFAILED\b|\bAssertionError\b|Traceback \(most recent call last\):|\b[1-9]\d*\s+failed\b|\b[1-9]\d*\s+errors?\b)/;
-  const SUMMARY_RE = /(\d+ passed(?:, \d+ failed)?|\d+ failed|\d+ errors?)/;
+  const SUMMARY_RE = /(\d+ passed(?:, \d+ failed)?|\d+ failed|\d+ errors?|Ran \d+ tests?(?:\s+in\s+[\d.]+s)?)/;
 
   /** Inspect real curl/HTTP tool stdout so a dead server (000) or 4xx/5xx
    *  response NEVER passes as verified even if curl exited 0 without -f. */
