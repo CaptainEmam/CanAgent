@@ -147,6 +147,27 @@ const call = (name, args) => ({ content: `<mtool>\n${JSON.stringify({ name, args
     assert(!fs.existsSync(path.join(cwd, "index.html")), "planmode RCA: zero files created on disk");
   }
 
+  // (g) Plan Mode blocks mutating bash redirections & destructive commands WITHOUT touching disk or burning approvals
+  {
+    const ui = mkUi();
+    const g = new Agent({ ...cfg, maxIterations: 8, nativeTools: true }, ui);
+    g.setMode("plan");
+    fs.writeFileSync(path.join(cwd, "precious.html"), "<h1>keep me</h1>\n", "utf8");
+    let r = 0;
+    const seq = [
+      { content: "", finishReason: "tool_calls", toolCalls: [{ id: "b1", name: "bash", args: { command: `type nul > ${path.join(cwd, "precious.html")}` } }] },
+      { content: "", finishReason: "tool_calls", toolCalls: [{ id: "b2", name: "bash", args: { command: `echo ^<!DOCTYPE html^> > ${path.join(cwd, "precious.html")}` } }] },
+      { content: "", finishReason: "tool_calls", toolCalls: [{ id: "b3", name: "bash", args: { command: `del ${path.join(cwd, "precious.html")}` } }] },
+      { content: "خطة جاهزة بدون تعديل أي ملف.", finishReason: "stop", toolCalls: [] },
+    ];
+    const pfn = async () => seq[r++] ?? { content: "خطة.", finishReason: "stop", toolCalls: [] };
+    g.provider = { chatToolsStream: pfn, chatTools: pfn, chatAuto: pfn };
+    await g.run("plan a redesign of precious.html");
+    assert(fs.readFileSync(path.join(cwd, "precious.html"), "utf8") === "<h1>keep me</h1>\n", "planmode: mutating bash redirection/del NEVER wiped precious.html");
+    assert(ui.approveCalls === 0, "planmode: mutating bash blocked before approval prompt");
+    assert(g.turnOutcome === "completed", "planmode: turn still finishes cleanly after blocked mutating bash");
+  }
+
   console.log(fail === 0 ? `\nPLAN MODE TESTS: ${pass} PASS / 0 FAIL` : `\nPLAN MODE TESTS: ${pass} PASS / ${fail} FAIL`);
   process.exit(fail ? 1 : 0);
 })().catch((e) => { console.error("HARNESS ERROR:", e.stack); process.exit(1); });

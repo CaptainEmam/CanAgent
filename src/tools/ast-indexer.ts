@@ -268,6 +268,12 @@ function contentHash(src: string): string {
   return createHash("sha256").update(src).digest("hex").slice(0, 24);
 }
 
+/** True when the file extension is supported by `ast_read` / `indexFile`. */
+export function isAstSupportedPath(absPath: string): boolean {
+  const ext = path.extname(absPath);
+  return PY_RE.test(ext) || JS_RE.test(ext);
+}
+
 /** فهرس ملف واحد. null = امتداد غير مدعوم / ملف ثنائي. */
 export async function indexFile(absPath: string, source?: string): Promise<AstIndex | null> {
   const ext = path.extname(absPath);

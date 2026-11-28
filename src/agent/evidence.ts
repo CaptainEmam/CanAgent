@@ -16,14 +16,22 @@
 export const TEST_CMD_RE =
   /\b(pytest|py\.test|unittest|nose2|tox|vitest|jest|mocha|playwright test|npm (run |ci )?test|yarn test|node --test|cargo test|go test|gradle test|mvn test|dotnet test|make test)\b|\bnode\s+\S*test\S*/;
 
+/** Python one-liner/script HTTP probes targeting localhost/127.0.0.1 (e.g.
+ *  `python -c "import urllib.request; r = urllib.request.urlopen('http://127.0.0.1:8765/'); print(r.status)"`).
+ *  Matched alongside curl/iwr local HTTP checks; still requires green exit 0
+ *  and non-4xx/5xx/non-traceback output to pass. */
+export const PYTHON_LOCAL_HTTP_RE =
+  /\bpython(?:3(?:\.\d+)?)?\b[^\n]*(?:urllib\.request|urlopen|requests\.get|http\.client|httpx\.get)[^\n]*(?:127\.0\.0\.1|localhost|\[::1\])/i;
+
 /** Commands whose SUCCESS constitutes real verification of written code —
  *  test suites (TEST_CMD_RE), compile/parse/build/lint checks, and live
- *  localhost HTTP probes (`curl ... http://127.0.0.1:PORT`). An arbitrary
- *  script run (`python _runner.py` printing diagnostics) is NOT verification:
- *  the live session locked finished files as "verified" after such a
- *  diagnostic passed while the test suite was RED, blocking the actual fix. */
+ *  localhost HTTP probes (`curl ... http://127.0.0.1:PORT` or Python
+ *  `urllib.request`/`requests.get` against `127.0.0.1`/`localhost`). An
+ *  arbitrary script run (`python _runner.py` printing diagnostics) is NOT
+ *  verification: the live session locked finished files as "verified" after
+ *  such a diagnostic passed while the test suite was RED, blocking the fix. */
 export const VERIFICATION_CMD_RE =
-  /\b(pytest|py\.test|unittest|nose2|tox|vitest|jest|mocha|playwright test|npm (?:run |ci )?test|yarn test|pnpm test|node --test|node --check|cargo test|go test|gradle test|mvn test|dotnet test|make test|compileall|py_compile|tsc|ruff check|eslint|mypy|flake8|(?:npm|yarn|pnpm) (?:run )?(?:typecheck|check|lint|build)|(?:vite|next|nuxt|webpack|esbuild|rollup) build)\b|\bnode\s+\S*test\S*|\bpython(?:3(?:\.\d+)?)?\s+["']?(?:[^\s"'&|;]*[\\/])?(?:test_[^\s\\/"'&|;]*\.py|[^\s\\/"'&|;]+_test\.py|runtests\.py)["']?(?=[\s&|;]|$)|\b(?:curl|iwr|Invoke-WebRequest)\b[^\n]*(?:127\.0\.0\.1|localhost|\[::1\])/i;
+  /\b(pytest|py\.test|unittest|nose2|tox|vitest|jest|mocha|playwright test|npm (?:run |ci )?test|yarn test|pnpm test|node --test|node --check|cargo test|go test|gradle test|mvn test|dotnet test|make test|compileall|py_compile|tsc|ruff check|eslint|mypy|flake8|(?:npm|yarn|pnpm) (?:run )?(?:typecheck|check|lint|build)|(?:vite|next|nuxt|webpack|esbuild|rollup) build)\b|\bnode\s+\S*test\S*|\bpython(?:3(?:\.\d+)?)?\s+["']?(?:[^\s"'&|;]*[\\/])?(?:test_[^\s\\/"'&|;]*\.py|[^\s\\/"'&|;]+_test\.py|runtests\.py)["']?(?=[\s&|;]|$)|\b(?:curl|iwr|Invoke-WebRequest)\b[^\n]*(?:127\.0\.0\.1|localhost|\[::1\])|\bpython(?:3(?:\.\d+)?)?\b[^\n]*(?:urllib\.request|urlopen|requests\.get|http\.client|httpx\.get)[^\n]*(?:127\.0\.0\.1|localhost|\[::1\])/i;
 
 /** R2 (session RCA 10/11): read-only diagnostic commands may be re-run
  *  legitimately — after editing a script, re-running the SAME pytest (or an
@@ -57,7 +65,7 @@ export function exitOk(output: string): boolean {
 export function verificationOutputOk(output: string): boolean {
   return (
     exitOk(output) &&
-    !/(?:===+\s*(?:FAILURES|ERRORS)\s*===+|\bFAILED\s*\(|\bFAILED\b|\bAssertionError\b|Traceback \(most recent call last\):)/.test(
+    !/(?:===+\s*(?:FAILURES|ERRORS)\s*===+|\bFAILED\s*\(|\bFAILED\b|\bAssertionError\b|Traceback \(most recent call last\):|\b(?:ConnectionRefusedError|HTTPError|URLError)\b|\bStatus:\s*[45]\d\d\b|HTTP\/[\d.]+\s+[45]\d\d\b)/i.test(
       output,
     )
   );
@@ -77,7 +85,9 @@ export function outputFailed(output: string): boolean {
  *  NO-OP-WRITE rejection (a refused no-op is not a real failure). */
 export function roundHasFailureSig(outputs: string[]): boolean {
   return outputs.some((o) =>
-    (/(^|\n)ERROR:/.test(o) && !o.includes("NO-OP WRITE REJECTED")) ||
+    (/(^|\n)ERROR:/.test(o) &&
+      !o.includes("NO-OP WRITE REJECTED") &&
+      !o.includes("was CUT OFF mid-string by the output token ceiling")) ||
     /exit code: (?!0\b)/.test(o) ||
     /\bFAILED\b/.test(o) ||
     /Traceback \(most recent call last\):/.test(o),
@@ -87,10 +97,14 @@ export function roundHasFailureSig(outputs: string[]): boolean {
 /** VERBATIM from run()'s currentRoundFailed: the BOOKKEEPING dialect — the
  *  broadest one (adds the FAILURES banner, FAILED( and AssertionError
  *  markers) because it drives the failure-state ledger and verification
- *  nudges, where under-counting is the dangerous direction. */
+ *  nudges, where under-counting is the dangerous direction. Excludes NO-OP
+ *  write rejections and maxTokens output-cutoff hints (no disk/code failure
+ *  occurred — avoids poisoning hadPriorFailure during clean chunked builds). */
 export function currentRoundFailedSig(outputs: string[]): boolean {
   return outputs.some((o) =>
-    (/(^|\n)ERROR:/.test(o) && !o.includes("NO-OP WRITE REJECTED")) ||
+    (/(^|\n)ERROR:/.test(o) &&
+      !o.includes("NO-OP WRITE REJECTED") &&
+      !o.includes("was CUT OFF mid-string by the output token ceiling")) ||
     /exit code: (?!0\b)/.test(o) ||
     /===+ FAILURES ===+/.test(o) ||
     /\bFAILED\s*\(/.test(o) ||

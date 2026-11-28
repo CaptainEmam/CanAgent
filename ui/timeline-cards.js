@@ -1186,38 +1186,10 @@
     return s === "" ? 0 : s.split("\n").length;
   }
 
-  /* ── Mission Control Phase Strip (visible in Mission theme) ── */
-  function updateMissionStrip(deck) {
+  /* ── Mission Control Phase Strip (intentionally hidden for a clean header) ── */
+  function updateMissionStrip() {
     const strip = document.getElementById("mission-strip");
-    if (!strip) return;
-    if (!deck || !deck.cards.length) {
-      strip.classList.add("hidden");
-      return;
-    }
-    strip.classList.remove("hidden");
-    const phases = [];
-    const seen = new Set();
-    for (const c of deck.cards) {
-      if (c.kind === "thought") continue;
-      const key = c.kind;
-      if (!seen.has(key)) {
-        seen.add(key);
-        phases.push({ label: kindLabel(key), status: c.status });
-      } else {
-        const existing = phases.find((p) => p.label === kindLabel(key));
-        if (existing && (c.status === "running" || c.status === "error")) existing.status = c.status;
-      }
-    }
-    if (!phases.length) phases.push({ label: kindLabel("thought"), status: deck.cards[0].status });
-
-    const left = phases.map((p, i) => {
-      const ico = p.status === "running" ? SVG_ICONS.spin : p.status === "error" ? SVG_ICONS.err : SVG_ICONS.ok;
-      return `<span class="ms-phase ms-${p.status}">${ico}<span>0${i + 1} ${escHtml(p.label)}</span></span>`;
-    }).join('<span class="ms-arrow">→</span>');
-
-    strip.innerHTML =
-      `<div class="ms-phases">${left}</div>` +
-      `<div class="ms-meta mono tabular" dir="ltr">${deck.cards.length} cards · ${formatSec(deck.elapsedMs)}</div>`;
+    if (strip) strip.classList.add("hidden");
   }
 
   /* ── Global Controller Registry ── */

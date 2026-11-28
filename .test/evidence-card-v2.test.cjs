@@ -152,5 +152,32 @@ for (const nonVerify of ["python _diag.py", "echo 200", "curl https://example.co
   );
 }
 
+// 11. Python localhost HTTP probe (urllib.request / requests.get) verified on 200 and strictly FAILED on 500/ConnectionRefused
+{
+  const cmd = `python -c "import urllib.request; r = urllib.request.urlopen('http://127.0.0.1:8765/'); print(f'Status: {r.status}')"`;
+  assert(ev.VERIFICATION_CMD_RE.test(cmd), "backend VERIFICATION_CMD_RE recognizes Python urllib.request localhost HTTP probe");
+  assert(ev.verificationOutputOk("stdout:\nStatus: 200\nLength: 52600 bytes\nexit code: 0 (success)"), "backend verificationOutputOk accepts Status: 200");
+  assert(!ev.verificationOutputOk("stdout:\nStatus: 500\nexit code: 0 (success)"), "backend verificationOutputOk rejects Status: 500");
+  assert(!ev.verificationOutputOk("stderr:\nConnectionRefusedError: [WinError 10061]\nexit code: 0 (success)"), "backend verificationOutputOk rejects ConnectionRefusedError");
+  assert(!ev.currentRoundFailedSig(["ERROR: your write call for \"the target file\" was CUT OFF mid-string by the output token ceiling (maxTokens=6144)"]), "maxTokens write cutoff does NOT poison currentRoundFailedSig / hadPriorFailure");
+
+  const tOk = new EvidenceTracker();
+  tOk.feed({ type: "tool-start", id: "w1", name: "write", args: { path: "index.html" } });
+  tOk.feed({ type: "tool-done", id: "w1", seq: 2, meta: { add: 1200, del: 0 } });
+  tOk.feed({ type: "tool-start", id: "b1", name: "bash", args: { command: cmd } });
+  tOk.feed({ type: "tool-done", id: "b1", seq: 4, meta: { outputPreview: "stdout:\nStatus: 200\nLength: 52600 bytes\nexit code: 0 (success)" } });
+  tOk.feed({ type: "done", outcome: "completed", mode: "build" });
+  const sOk = tOk.snapshot();
+  assert(sOk.kind === "verified" && sOk.greenLive === true && sOk.status === "Verified: HTTP 200 · exit 0", `UI EvidenceTracker verifies Python urllib HTTP 200 (got: ${sOk.status})`);
+
+  const tBad = new EvidenceTracker();
+  tBad.feed({ type: "tool-start", id: "w1", name: "write", args: { path: "index.html" } });
+  tBad.feed({ type: "tool-done", id: "w1", seq: 2, meta: { add: 1200, del: 0 } });
+  tBad.feed({ type: "tool-start", id: "b1", name: "bash", args: { command: cmd } });
+  tBad.feed({ type: "tool-done", id: "b1", seq: 4, meta: { outputPreview: "stdout:\nStatus: 500\nexit code: 0 (success)" } });
+  tBad.feed({ type: "done", outcome: "completed", mode: "build" });
+  assert(tBad.snapshot().kind === "failed" && !tBad.snapshot().greenLive, "UI EvidenceTracker rejects Python urllib HTTP 500");
+}
+
 console.log(fail === 0 ? `\nALL ${pass} PASS` : `\n${fail} FAILED / ${pass} PASS`);
 process.exit(fail === 0 ? 0 : 1);

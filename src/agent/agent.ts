@@ -140,6 +140,46 @@ export const PLAN_MODE_BLOCKED_TOOLS = new Set([
   "computer_scroll",
 ]);
 
+/** Detect mutating or file-writing shell commands so Plan Mode (read-only)
+ *  blocks `type nul > index.html`, `echo ... > file`, `del`, `rm`, `mkdir`,
+ *  `git commit`, `pip install`, or inline Python/Node file writes before any
+ *  disk modification can occur, while still allowing read-only user-approved
+ *  inspection commands (e.g. `echo`, `dir`, `git status`). */
+export function isPlanModeMutatingBash(cmd: string): boolean {
+  const raw = String(cmd ?? "").trim();
+  if (!raw) return false;
+  if (INSTALL_CMD_RE.test(raw)) return true;
+  // Inline script file mutations (Python open(..., 'w'/'a'/'x'), Path.write_*, Node fs.writeFile/unlink/rm)
+  if (
+    /\bopen\s*\([^)]*['"][wax+]/i.test(raw) ||
+    /\.write_(?:text|bytes)\s*\(/i.test(raw) ||
+    /\bfs\.(?:writeFile|appendFile|rm|unlink|mkdir|rename|copyFile)\w*\s*\(/i.test(raw)
+  ) {
+    return true;
+  }
+  // Strip quoted strings before checking shell redirections & command verbs
+  const unquoted = raw.replace(/"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'/g, " ");
+  // Allow harmless null/stderr redirections (2>&1, 1>&2, 2>nul, >nul, >/dev/null)
+  const noSafeRedir = unquoted.replace(/(?:\b[12]\s*)?>>?\s*(?:&\s*[12]\b|nul\b|\/dev\/null\b)/gi, " ");
+  if (/(?:^|[^<])>>?/.test(noSafeRedir)) return true;
+  // Destructive or mutating shell verbs at command position
+  if (
+    /(?:^|[&|;(]\s*)(?:del|erase|rmdir|rd|rm|mv|move|ren|rename|copy|xcopy|robocopy|mkdir|md|touch|tee|taskkill|set-content|add-content|out-file|new-item|remove-item|move-item|copy-item|clear-content|stop-process)\b/i.test(
+      noSafeRedir,
+    )
+  ) {
+    return true;
+  }
+  if (
+    /\bgit\s+(?:add|commit|push|reset|checkout|switch|merge|rebase|cherry-pick|clean|rm|mv|restore|stash\s+(?:drop|pop|apply|clear))\b/i.test(
+      noSafeRedir,
+    )
+  ) {
+    return true;
+  }
+  return false;
+}
+
 /* ── ROADMAP 1.3 — PROJECT MEMORY (AGENTS.md): durable per-workspace knowledge
  *  (working commands, quirks, conventions) written by the agent itself with
  *  the write/edit tools, and auto-injected into the SYSTEM prompt — which
@@ -3220,7 +3260,8 @@ export class Agent {
           !!o && (
             o.includes("PLAN MODE (read-only):") ||
             o.includes("PLAN REQUIRED (call blocked):") ||
-            o.includes("REFLECTION GATE:")
+            o.includes("REFLECTION GATE:") ||
+            o.includes("was CUT OFF mid-string by the output token ceiling")
           );
         const touchedCode =
           this.mode !== "plan" &&
@@ -3972,12 +4013,17 @@ export class Agent {
     }
     try {
       // PLAN MODE GATE (ROADMAP 1.5 — placed BEFORE __truncated / reflection /
-      // plan-gate so even an oversized truncated write call in Plan Mode gets
-      // the clean read-only redirect instead of an ERROR: split-and-write hint
-      // that poisons hadPriorFailure and encourages another write attempt).
-      if (this.mode === "plan" && PLAN_MODE_BLOCKED_TOOLS.has(call.name)) {
+      // plan-gate so even an oversized truncated write call or mutating bash
+      // redirection (`type nul > file`, `echo ... > file`, `del`, `rm`, etc.)
+      // in Plan Mode gets the clean read-only redirect instead of modifying disk
+      // or poisoning hadPriorFailure).
+      const planBlockedBash =
+        this.mode === "plan" &&
+        call.name === "bash" &&
+        isPlanModeMutatingBash(String(call.args.command ?? ""));
+      if (this.mode === "plan" && (PLAN_MODE_BLOCKED_TOOLS.has(call.name) || planBlockedBash)) {
         putResult(
-          `PLAN MODE (read-only): "${call.name}" is blocked. Switch to build mode to apply changes. ` +
+          `PLAN MODE (read-only): "${call.name}"${planBlockedBash ? " mutating command" : ""} is blocked. Switch to build mode to apply changes. ` +
             "Until then: describe the change you would make, update the plan tool state, and present the implementation steps.",
         );
         this.ui.toolError(call.name, "plan mode: read-only — mutation blocked");

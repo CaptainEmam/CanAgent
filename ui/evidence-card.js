@@ -11,7 +11,7 @@
  * Browser global (window.EvidenceTracker) + Node test export. ── */
 (function (root) {
   const VERIFY_CMD_RE = /\b(pytest|py\.test|unittest|nose2|tox|vitest|jest|mocha|playwright test|npm (?:run |ci )?test|yarn test|pnpm test|node --test|node --check|cargo test|go test|gradle test|mvn test|dotnet test|make test|compileall|py_compile|tsc|ruff check|eslint|mypy|flake8|(?:npm|yarn|pnpm) (?:run )?(?:typecheck|check|lint|build)|(?:vite|next|nuxt|webpack|esbuild|rollup) build)\b|\bnode\s+\S*test\S*|\bpython(?:3(?:\.\d+)?)?\s+["']?(?:[^\s"'&|;]*[\\/])?(?:test_[^\s\\/"'&|;]*\.py|[^\s\\/"'&|;]+_test\.py|runtests\.py)["']?(?=[\s&|;]|$)/i;
-  const LOCAL_HTTP_VERIFY_RE = /\b(?:curl|iwr|Invoke-WebRequest)\b[^\n]*(?:127\.0\.0\.1|localhost|\[::1\])/i;
+  const LOCAL_HTTP_VERIFY_RE = /\b(?:curl|iwr|Invoke-WebRequest)\b[^\n]*(?:127\.0\.0\.1|localhost|\[::1\])|\bpython(?:3(?:\.\d+)?)?\b[^\n]*(?:urllib\.request|urlopen|requests\.get|http\.client|httpx\.get)[^\n]*(?:127\.0\.0\.1|localhost|\[::1\])/i;
   const LOCAL_URL_RE = /(?:^|[\s"'=])(?:https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\])|file:\/\/)/i;
   // Tightened word-aware claim detector: never fires on substrings like "متكامل" or "abandoned"
   const SUCCESS_WORDS_RE = /(?:^|[\s،.:\-!()[\]])(?:تم\s+(?:إنجاز|إنشاء|تنفيذ|إصلاح|البناء|التعديل|التحقق|العمل|بناء|كتابة|إضافة)|تمت\s+بنجاح|بنجاح|انتهت|إنجاز|نجاح|اكتمل|اكتملت)(?:$|[\s،.:\-!()[\]])|\b(?:done|passed|successfully)\b/i;
@@ -28,10 +28,10 @@
     const rawOk = EXIT_OK_RE.test(out);
     if (!rawOk) return { ok: false, summary: "HTTP check failed" };
     const clean = String(out || "").replace(/exit code:[^\n]*/gi, "");
-    if (/Failed to connect|Connection refused|Could not resolve|timed out|Empty reply/i.test(clean)) {
+    if (/Failed to connect|Connection refused|ConnectionRefusedError|Could not resolve|timed out|Empty reply|Traceback \(most recent call last\):|\b(?:HTTPError|URLError)\b/i.test(clean)) {
       return { ok: false, summary: "HTTP connection failed" };
     }
-    const httpLine = /HTTP\/[\d.]+\s+(\d{3})/i.exec(clean);
+    const httpLine = /(?:HTTP\/[\d.]+\s+|Status:\s*)(\d{3})/i.exec(clean);
     const bareCode = /(?:^|\n)\s*(\d{3})\s*(?:\n|$)/.exec(clean);
     const code = httpLine ? Number(httpLine[1]) : bareCode ? Number(bareCode[1]) : null;
     if (code !== null) {

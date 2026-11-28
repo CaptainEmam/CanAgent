@@ -9,7 +9,7 @@
  * pendingVerification} and syncs the fields back — every other use site in
  * run() is untouched. New verification-economics rules go HERE. */
 import type { ParsedToolCall } from "./toolparse";
-import { exitOk, verificationOutputOk } from "./evidence"; // Phase 2: the ONE success stamp
+import { exitOk, PYTHON_LOCAL_HTTP_RE, verificationOutputOk } from "./evidence"; // Phase 2: the ONE success stamp
 
 export interface VerificationState {
   lastRoundHadError: boolean;
@@ -27,6 +27,7 @@ function isInlinePrintProbe(c: ParsedToolCall): boolean {
   }
   if (c.name === "bash" && typeof c.args.command === "string") {
     const cmd = c.args.command;
+    if (PYTHON_LOCAL_HTTP_RE.test(cmd)) return false;
     return /\bpython(?:3)?\s+-c\s+/i.test(cmd) && !/\bassert\b/.test(cmd);
   }
   return false;
@@ -140,6 +141,7 @@ export function reconcileVerificationSuccess(
       (c) =>
         c.name === "bash" &&
         typeof c.args.command === "string" &&
+        !PYTHON_LOCAL_HTTP_RE.test(c.args.command) &&
         /python\s+-c\s+["']import\b/i.test(c.args.command),
     );
     const hasExecCall = roundCalls.some((c) => c.name === "bash" || c.name === "run_tests");

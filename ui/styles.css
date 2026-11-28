@@ -556,14 +556,13 @@ body.no-chrome .tb-win { display: none; }
 .top-quick-btn { width: 28px; height: 28px; border: 1px solid transparent; }
 .top-quick-btn:hover { border-color: var(--border); }
 
-/* Mission Control Live Phase Strip — visible ONLY in Mission theme */
+/* Mission Control Live Phase Strip — kept hidden across all themes for a clean header */
 .mission-strip {
-  display: none;
+  display: none !important;
   align-items: center; justify-content: space-between; gap: 12px;
   padding: 7px 18px; border-bottom: 1px solid var(--border);
   background: var(--surface-1); font-size: 11px; font-family: var(--font-mono);
 }
-html[data-theme-style="mission"] .mission-strip:not(.hidden) { display: flex; }
 .ms-phases { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .ms-phase { display: inline-flex; align-items: center; gap: 5px; color: var(--text-dim); }
 .ms-phase.ms-done { color: var(--success); }

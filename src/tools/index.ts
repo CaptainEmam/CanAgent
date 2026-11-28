@@ -5,6 +5,7 @@ import { detectTestFramework, pickRelatedTests } from "../testmate";
 import { loadLedger, findLastGreen } from "../snapledger";
 import { diffSnapshots } from "../snapshot";
 import { classifyBashCommand, classifyPythonCode } from "./bashguard";
+import { isAstSupportedPath } from "./ast-indexer";
 import fs from "node:fs";
 import fsp from "node:fs/promises";
 import path from "node:path";
@@ -696,10 +697,16 @@ const readTool: Tool = {
           lineCount <= 550
             ? ` (e.g. offset=1, limit=250 then offset=251, limit=${lineCount - 250})`
             : " (use wide windows: limit=150-250, NOT tiny 10-30 line slices)";
+        if (isAstSupportedPath(abs)) {
+          throw new ToolError(
+            `REFUSED: ${p} is ${lineCount} lines. You MUST call ast_read FIRST to get the TOC, ` +
+              `then read specific symbols or use offset/limit${chunkHint}. ` +
+              "To read the entire file anyway, pass allow_full: true.",
+          );
+        }
         throw new ToolError(
-          `REFUSED: ${p} is ${lineCount} lines. You MUST call ast_read FIRST to get the TOC, ` +
-            `then read specific symbols or use offset/limit${chunkHint}. ` +
-            "To read the entire file anyway, pass allow_full: true.",
+          `REFUSED: ${p} is ${lineCount} lines. Use read with offset/limit${chunkHint} or grep to inspect specific sections ` +
+            "(ast_read only supports Python/JS/TS). To read the entire file anyway, pass allow_full: true.",
         );
       }
     }
