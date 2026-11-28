@@ -98,7 +98,7 @@
         this.mutatedAny = true;
         const p = this._path(args);
         if (!p) return;
-        if (!this.files[p]) { this.files[p] = { added: 0, removed: 0, diff: null }; this.fileOrder.push(p); }
+        if (!this.files[p]) { this.files[p] = { added: 0, removed: 0, diff: null, created: false }; this.fileOrder.push(p); }
         const f = this.files[p];
         // Newly created files report meta.add/meta.del; overwrites also report addedLines/removedLines
         const rawA = meta.addedLines !== undefined ? meta.addedLines : meta.add;
@@ -107,9 +107,19 @@
         if (name === "write" && args && args.append === true) {
           if (Number.isFinite(a)) f.added += a;
           if (Number.isFinite(r)) f.removed += r;
+        } else if (name === "edit" && f.created) {
+          // A newly created file built incrementally via write + follow-up edits
+          // has a true net diff of +(existing + a - r) -0 vs the pre-turn state.
+          if (Number.isFinite(a) || Number.isFinite(r)) {
+            const addN = Number.isFinite(a) ? a : 0;
+            const remN = Number.isFinite(r) ? r : 0;
+            f.added = Math.max(0, f.added + addN - remN);
+            f.removed = 0;
+          }
         } else {
           if (Number.isFinite(a)) f.added = a; // server-computed in code — never the model's claim
           if (Number.isFinite(r)) f.removed = r;
+          if (name === "write") f.created = !Number.isFinite(r) || r === 0;
         }
         if (Array.isArray(meta.diff) && meta.diff.length) {
           f.diff = meta.diff.slice(0, 120);

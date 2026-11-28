@@ -133,5 +133,24 @@ for (const nonVerify of ["python _diag.py", "echo 200", "curl https://example.co
   }
 }
 
+// 10. Newly created file expanded via follow-up edits accumulates true net lines (+1341 -0)
+{
+  const t = new EvidenceTracker("C:\\Users\\Dev\\Desktop\\88");
+  t.feed({ type: "tool-start", id: "w1", name: "write", args: { path: "C:\\Users\\Dev\\Desktop\\88\\index.html" } });
+  t.feed({ type: "tool-done", id: "w1", seq: 2, meta: { add: 535, del: 0 } });
+  t.feed({ type: "tool-start", id: "e1", name: "edit", args: { path: "C:\\Users\\Dev\\Desktop\\88\\index.html" } });
+  t.feed({ type: "tool-done", id: "e1", seq: 4, meta: { addedLines: 178, removedLines: 1 } });
+  t.feed({ type: "tool-start", id: "e2", name: "edit", args: { path: "index.html" } });
+  t.feed({ type: "tool-done", id: "e2", seq: 6, meta: { addedLines: 353, removedLines: 1 } });
+  t.feed({ type: "tool-start", id: "e3", name: "edit", args: { path: "index.html" } });
+  t.feed({ type: "tool-done", id: "e3", seq: 8, meta: { addedLines: 278, removedLines: 1 } });
+  t.feed({ type: "done", outcome: "completed", mode: "build" });
+  const s = t.snapshot();
+  assert(
+    s.files.length === 1 && s.files[0].path === "index.html" && s.files[0].added === 1341 && s.files[0].removed === 0,
+    `newly created file + follow-up edits tracks true net size (+1341 -0, got: ${JSON.stringify(s.files)})`,
+  );
+}
+
 console.log(fail === 0 ? `\nALL ${pass} PASS` : `\n${fail} FAILED / ${pass} PASS`);
 process.exit(fail === 0 ? 0 : 1);
