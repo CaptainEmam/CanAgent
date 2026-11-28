@@ -705,7 +705,7 @@ const readTool: Tool = {
           );
         }
         throw new ToolError(
-          `REFUSED: ${p} is ${lineCount} lines. Use read with offset/limit${chunkHint} or grep to inspect specific sections ` +
+          `REFUSED: ${p} is ${lineCount} lines. Use grep FIRST to find the exact line numbers you need, then read ONE targeted offset/limit window${chunkHint} ` +
             "(ast_read only supports Python/JS/TS). To read the entire file anyway, pass allow_full: true.",
         );
       }

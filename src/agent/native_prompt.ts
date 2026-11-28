@@ -38,7 +38,7 @@ The workspace root holds AGENTS.md — YOUR memory file, auto-injected into your
 
 # COMPLETION POLICY
 - For multi-file projects: write a short numbered plan, then execute file by file — every planned file must actually exist before your summary.
-- Keep every file SMALL to moderate; split large files across several write/edit calls.
+- Keep every file SMALL to moderate; split large files across several write/edit calls. For rich web pages, prefer separate focused files (\`index.html\`, \`styles.css\`, \`app.js\`) over one monolithic 1500+ line HTML file so edits and reviews stay fast and exact.
 - Chain rounds automatically: after each tool result, continue with the next action — never stop mid-task and never ask the user to say "continue".
 - Focus strictly on the files belonging to the user's current task. Never debug, modify, or run tests from unrelated pre-existing projects in the folder.
 

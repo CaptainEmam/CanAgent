@@ -6191,6 +6191,10 @@ function renderTopRightTaskPlan(state, opts) {
 function appendPlanHandoffBar(replyEl) {
   if (!replyEl || replyEl.querySelector(".plan-handoff")) return;
   const isAr = S.lang === "ar";
+  // Match the handoff prompt's language to the plan/conversation itself so
+  // clicking Approve & Build in an English UI after an Arabic plan never
+  // flips [language law] to ENGLISH ONLY (RCA 2026-11-29).
+  const planIsAr = isAr || replyEl.classList.contains("md-rtl") || isRtlProse(replyEl.textContent || "");
   const bar = document.createElement("div");
   bar.className = "plan-handoff";
   const shieldSvg = '<svg viewBox="0 0 16 16" width="13.5" height="13.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2 13 4v4c0 3.2-2.2 5.2-5 6-2.8-.8-5-2.8-5-6V4l5-2z"/></svg>';
@@ -6208,7 +6212,7 @@ function appendPlanHandoffBar(replyEl) {
   bar.querySelector('[data-act="revise"]')?.addEventListener("click", () => {
     const inp = $("input");
     if (!inp) return;
-    inp.value = isAr ? "عدّل الخطة: " : "Revise the plan: ";
+    inp.value = planIsAr ? "عدّل الخطة: " : "Revise the plan: ";
     inp.focus();
   });
 
@@ -6220,8 +6224,8 @@ function appendPlanHandoffBar(replyEl) {
       S.mode = "build";
       await switchMode("build");
     }
-    const prompt = isAr
-      ? "نفّذ الخطة المعتمدة خطوة بخطوة وتحقّق بالاختبارات."
+    const prompt = planIsAr
+      ? "نفّذ الخطة المعتمدة خطوة بخطوة وتحقّق من النتيجة بالاختبارات."
       : "Execute the approved plan step by step and verify with tests.";
     void send(prompt);
   });

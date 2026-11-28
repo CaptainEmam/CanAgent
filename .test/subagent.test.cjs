@@ -175,6 +175,44 @@ const mkUi = () => ({
     assert(h.some((m) => m.role === "user" && m.content.includes("PLAN-SUB ok")), "planmode: explore allowed in plan mode (read-only)");
   }
 
+  /* 10) REVIEWER SUBAGENT: salvages Qwen XML <tool_call> drift instead of
+   *     leaking raw XML as final verdict, AND receives recentDiffs in non-git workspaces */
+  {
+    const { createReviewerSubagent } = require("../dist/agent/subagent.js");
+    const rev = createReviewerSubagent({
+      cfg: { ...BASE_CFG, nativeTools: true },
+      focus: "check product images in index.html",
+      cwd,
+      changedFiles: ["a.txt"],
+      recentDiffs: ["--- index.html (edit) ---\n+1608: <img src=\"x\" style=\"display:none\"></img>"],
+    });
+    let r = 0;
+    let sawDiffInPrompt = false;
+    let sawToolReadResult = false;
+    rev.provider = {
+      chatTools: async (msgs) => {
+        r++;
+        if (r === 1) {
+          const u = msgs.find((m) => m.role === "user")?.content || "";
+          sawDiffInPrompt = u.includes("style=\"display:none\"");
+          // Simulate Qwen3.6 leaking raw XML <tool_call> in content with empty toolCalls
+          return {
+            content: 'Let me inspect a.txt:\n<tool_call>\n<function=read>\n<parameter=path>a.txt</parameter>\n</function>\n</tool_call>',
+            finishReason: "stop",
+            toolCalls: [],
+          };
+        }
+        const toolMsg = msgs.find((m) => m.role === "tool");
+        sawToolReadResult = Boolean(toolMsg && String(toolMsg.content).includes("alpha beta gamma"));
+        return { content: "ISSUES FOUND: index.html:1608 accidental display:none and invalid </img>", finishReason: "stop", toolCalls: [] };
+      },
+    };
+    const res = await rev.run();
+    assert(sawDiffInPrompt, "reviewer: non-git workspace receives recentDiffs directly in prompt");
+    assert(sawToolReadResult, "reviewer: salvaged Qwen <tool_call> XML and executed read tool");
+    assert(!res.summary.includes("<tool_call>") && res.summary.includes("ISSUES FOUND"), `reviewer: returned clean verdict instead of raw XML (got: ${res.summary})`);
+  }
+
   fs.rmSync(cwd, { recursive: true, force: true });
   console.log(fail === 0 ? `\nSUBAGENT TESTS: ${pass} PASS / 0 FAIL` : `\nSUBAGENT TESTS: ${pass} PASS / ${fail} FAIL`);
   process.exit(fail ? 1 : 0);

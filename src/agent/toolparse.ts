@@ -375,15 +375,45 @@ export function extractQwenDrift(
   const calls: ParsedToolCall[] = [];
   const spans: string[] = [];
   if (!text || (!text.includes("<tool_call") && !text.includes("<function="))) return { calls, spans };
+  let remaining = text;
   for (const m of text.matchAll(/<tool_call>\s*([\s\S]*?)\s*<\/tool_call>/g)) {
-    const call = parseGlmXmlToolBody(m[1], validNames) ?? finalizeQwenBody(m[1]);
-    if (call && (!validNames || validNames.has(call.name))) { calls.push(call); spans.push(m[0]); }
+    const inner = m[1];
+    const fnMatch = /<function=([a-zA-Z_][\w.-]*)>\s*([\s\S]*?)\s*<\/function>/.exec(inner);
+    const call = fnMatch
+      ? finalizeQwenBody(fnMatch[2], fnMatch[1])
+      : (parseGlmXmlToolBody(inner, validNames) ?? finalizeQwenBody(inner));
+    if (call && (!validNames || validNames.has(call.name))) {
+      calls.push(call);
+      spans.push(m[0]);
+      remaining = remaining.replace(m[0], "");
+    }
   }
-  for (const m of text.matchAll(/<function=([a-zA-Z_][\w.-]*)>\s*([\s\S]*?)\s*<\/function>/g)) {
+  for (const m of remaining.matchAll(/<function=([a-zA-Z_][\w.-]*)>\s*([\s\S]*?)\s*<\/function>/g)) {
     const call = finalizeQwenBody(m[2], m[1]);
     if (call && (!validNames || validNames.has(call.name))) { calls.push(call); spans.push(m[0]); }
   }
   return { calls, spans };
+}
+
+/** Parse Qwen3/3.6 XML parameter blocks: `<parameter=key>value</parameter>`. */
+function parseQwenXmlParams(body: string): Record<string, unknown> | null {
+  if (!body.includes("<parameter=")) return null;
+  const args: Record<string, unknown> = {};
+  let matched = 0;
+  for (const pm of body.matchAll(/<parameter=([a-zA-Z_][\w.-]*)>([\s\S]*?)<\/parameter>/g)) {
+    const key = pm[1].trim();
+    const raw = pm[2].replace(/^\r?\n/, "").replace(/\r?\n$/, "");
+    const trimmed = raw.trim();
+    let val: unknown = raw.includes("\n") ? raw : trimmed;
+    if (/^(?:true|false)$/i.test(trimmed)) val = trimmed.toLowerCase() === "true";
+    else if (/^-?\d+(?:\.\d+)?$/.test(trimmed)) val = Number(trimmed);
+    else if ((trimmed.startsWith("{") && trimmed.endsWith("}")) || (trimmed.startsWith("[") && trimmed.endsWith("]"))) {
+      try { val = JSON.parse(trimmed); } catch { /* keep string */ }
+    }
+    args[key] = val;
+    matched++;
+  }
+  return matched > 0 ? args : null;
 }
 
 /** Parse one Qwen-syntax body through the standard repair chain, then
@@ -391,6 +421,10 @@ export function extractQwenDrift(
  *  `<function=name>` bodies are BARE args objects (no "name" key) — the tag
  *  itself names the call, so the nameless body is parsed directly. */
 function finalizeQwenBody(body: string, forcedName?: string): ParsedToolCall | null {
+  if (forcedName) {
+    const xmlArgs = parseQwenXmlParams(body);
+    if (xmlArgs) return { name: forcedName.trim(), args: xmlArgs };
+  }
   const parsed = parseOneTool(body);
   const resName = (forcedName || parsed?.name || "").trim();
   if (!resName) return null;

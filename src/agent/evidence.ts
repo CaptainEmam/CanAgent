@@ -79,15 +79,25 @@ export function outputFailed(output: string): boolean {
   return /(^|\n)ERROR:/.test(output) || /exit code: (?!0\b)/.test(output);
 }
 
+/** True when a tool output is a navigation/guardrail refusal (not a code or
+ *  runtime failure): NO-OP write, maxTokens cutoff, or unwindowed large-file
+ *  `read` refusal. Keeping these out of round failure ledgers prevents false
+ *  `STOP EDITING` / `CHURN_PAUSE` triggers on healthy work. */
+function isNonFailureRefusal(o: string): boolean {
+  return (
+    o.includes("NO-OP WRITE REJECTED") ||
+    o.includes("was CUT OFF mid-string by the output token ceiling") ||
+    (o.includes("REFUSED:") && o.includes("To read the entire file anyway"))
+  );
+}
+
 /** VERBATIM from run()'s roundHasFailure: the ROUND-level failure dialect —
  *  deliberately BROADER than outputFailed (FAILED summaries and tracebacks
- *  count even when the exit stamp was truncated away), and it EXCLUDES the
- *  NO-OP-WRITE rejection (a refused no-op is not a real failure). */
+ *  count even when the exit stamp was truncated away), and it EXCLUDES non-code
+ *  guardrail refusals (NO-OP write, maxTokens cutoff, unwindowed read refusal). */
 export function roundHasFailureSig(outputs: string[]): boolean {
   return outputs.some((o) =>
-    (/(^|\n)ERROR:/.test(o) &&
-      !o.includes("NO-OP WRITE REJECTED") &&
-      !o.includes("was CUT OFF mid-string by the output token ceiling")) ||
+    (/(^|\n)ERROR:/.test(o) && !isNonFailureRefusal(o)) ||
     /exit code: (?!0\b)/.test(o) ||
     /\bFAILED\b/.test(o) ||
     /Traceback \(most recent call last\):/.test(o),
@@ -97,14 +107,11 @@ export function roundHasFailureSig(outputs: string[]): boolean {
 /** VERBATIM from run()'s currentRoundFailed: the BOOKKEEPING dialect — the
  *  broadest one (adds the FAILURES banner, FAILED( and AssertionError
  *  markers) because it drives the failure-state ledger and verification
- *  nudges, where under-counting is the dangerous direction. Excludes NO-OP
- *  write rejections and maxTokens output-cutoff hints (no disk/code failure
- *  occurred — avoids poisoning hadPriorFailure during clean chunked builds). */
+ *  nudges, where under-counting is the dangerous direction. Excludes non-code
+ *  guardrail refusals (NO-OP write, maxTokens cutoff, unwindowed read refusal). */
 export function currentRoundFailedSig(outputs: string[]): boolean {
   return outputs.some((o) =>
-    (/(^|\n)ERROR:/.test(o) &&
-      !o.includes("NO-OP WRITE REJECTED") &&
-      !o.includes("was CUT OFF mid-string by the output token ceiling")) ||
+    (/(^|\n)ERROR:/.test(o) && !isNonFailureRefusal(o)) ||
     /exit code: (?!0\b)/.test(o) ||
     /===+ FAILURES ===+/.test(o) ||
     /\bFAILED\s*\(/.test(o) ||

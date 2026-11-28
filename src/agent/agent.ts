@@ -932,6 +932,12 @@ export class Agent {
    *  then hopping to duplicate files — the task was done after 2 rounds). */
   private verifiedFiles = new Set<string>();
   private filesWrittenTurn = new Set<string>();
+  /** Compact diff hunks captured from this turn's write/edit calls so the
+   *  isolated Reviewer sees exact modified lines even in non-git workspaces. */
+  private turnDiffs: string[] = [];
+  /** Count of `read` calls per unchanged file in the current turn (cleared on
+   *  write/edit) — nudges grep-first when a model re-reads a huge file 5+ times. */
+  private readFileCountTurn = new Map<string, number>();
   /** Phase 1c: the round-scoped guard state (failure streak, dup streak,
    *  churn breaker, R5 freeze sets, R7 budget ledger) lives in ONE owner —
    *  agent/round-guards.ts. Reset per turn in run(). */
@@ -1772,7 +1778,15 @@ export class Agent {
 
   spawnReviewer(focus: string, status?: (msg: string) => void, signal?: AbortSignal) {
     const changedFiles = [...this.filesWrittenTurn].map((p) => this.relPlanKey(p)).filter(Boolean);
-    return createReviewerSubagent({ cfg: this.cfg, focus, cwd: getCwd(), changedFiles, signal, onStatus: status }).run();
+    return createReviewerSubagent({
+      cfg: this.cfg,
+      focus,
+      cwd: getCwd(),
+      changedFiles,
+      recentDiffs: this.turnDiffs,
+      signal,
+      onStatus: status,
+    }).run();
   }
 
   spawnParallelWorkers(tasks: ParallelWorkerTask[], status?: (msg: string) => void, signal?: AbortSignal) {
@@ -2179,6 +2193,8 @@ export class Agent {
     // next turn's round 1 (thinking armed on the wrong task).
     this.adaptiveCtrl.reset();
     this.filesWrittenTurn.clear();
+    this.turnDiffs = [];
+    this.readFileCountTurn.clear();
     this.phantomPolishBlocks = 0;
     this.phantomStop = false;
     this.lastRoundFailed = false;
@@ -3304,6 +3320,7 @@ export class Agent {
               touchedCode,
               verifiedGreen: Boolean(vres.success || verifiedGreenThisRound),
               verifiedFailed: Boolean(redVerifyThisRound || roundHasFailure),
+              inPlanMode: this.mode === "plan",
             });
             if (sv.inject) {
               this.history.push({ role: "user", content: sv.inject });
@@ -3688,29 +3705,33 @@ export class Agent {
       // Strictly one-shot so it can never loop or affect Explorer/Plan modes.
       {
         const subMode = this.cfg.subagents?.mode ?? "explorer";
+        const isThrowawayScaffold = (rel: string): boolean =>
+          /(?:^|\/)_(?:diag|tmp|temp|check|probe|gen|scratch|verify_tmp)[^/]*\.(?:py|js|cjs|mjs|ts|sh|bat|cmd)$/i.test(rel);
+        const realTouchedRel = [...this.filesWrittenTurn]
+          .map((p) => this.relPlanKey(p))
+          .filter((rel) => Boolean(rel) && !isThrowawayScaffold(rel));
         if (
           this.supervisorGuards &&
           (subMode === "sequential" || subMode === "parallel") &&
           this.mode !== "plan" &&
           !reviewCalledThisTurn &&
           !reviewNudgedThisTurn &&
-          this.filesWrittenTurn.size >= 2
+          realTouchedRel.length >= 2
         ) {
           reviewNudgedThisTurn = true;
-          const touchedRel = [...this.filesWrittenTurn].map((p) => this.relPlanKey(p)).filter(Boolean);
           const touchedList =
-            touchedRel.length <= 15
-              ? touchedRel.join(", ")
-              : `${touchedRel.slice(0, 15).join(", ")} (+${touchedRel.length - 15} more)`;
+            realTouchedRel.length <= 15
+              ? realTouchedRel.join(", ")
+              : `${realTouchedRel.slice(0, 15).join(", ")} (+${realTouchedRel.length - 15} more)`;
           this.history.push({
             role: "user",
             content:
               "[system harness notice: automated guard, NOT user text] [subagent review] " +
-              `You modified ${this.filesWrittenTurn.size} files (${touchedList}) while ${subMode} subagents mode is enabled, and have not run the isolated Reviewer yet. ` +
+              `You modified ${realTouchedRel.length} files (${touchedList}) while ${subMode} subagents mode is enabled, and have not run the isolated Reviewer yet. ` +
               "Call `review` ONCE now with a concise focus covering ALL key files you built/changed (not just the last fix) so the impartial Reviewer verifies your changes and tests, fix any real issue it flags, then deliver your final summary." +
               langTail(this.history),
           });
-          this.ui.warn(`⚠ ${this.filesWrittenTurn.size} files changed — one-shot Reviewer nudge sent`);
+          this.ui.warn(`⚠ ${realTouchedRel.length} files changed — one-shot Reviewer nudge sent`);
           continue;
         }
       }
@@ -4518,7 +4539,25 @@ export class Agent {
             if (/^Created\s/.test(result.output) || !this.sessionFiles.has(np)) this.wmapDirty = true;
             this.sessionFiles.set(np, isCreated ? "created" : "edited");
             this.filesWrittenTurn.add(np);
+            this.readFileCountTurn.delete(np); // file changed → fresh reads allowed
             this.updateTaskFileStatuses([np], isCreated ? "created" : "edited");
+            // Capture compact diff hunk for the isolated Reviewer (non-git workspaces)
+            const diffRows = Array.isArray((result.meta as { diff?: unknown } | undefined)?.diff)
+              ? ((result.meta as { diff: Array<{ k?: string; o?: number; n?: number; t?: string }> }).diff)
+              : null;
+            if (diffRows && diffRows.length) {
+              const rel = this.relPlanKey(np) || np;
+              const formatted = diffRows
+                .slice(0, 60)
+                .map((d) => {
+                  const pfx = d.k === "add" ? "+" : d.k === "del" ? "-" : d.k === "sep" ? "@@" : " ";
+                  const ln = d.k === "del" ? (d.o ?? "") : (d.n ?? "");
+                  return d.k === "sep" ? "@@ ... @@" : `${pfx}${ln ? `${ln}: ` : ""}${String(d.t ?? "")}`;
+                })
+                .join("\n");
+              this.turnDiffs.push(`--- ${rel} (${call.name}) ---\n${formatted}`);
+              if (this.turnDiffs.length > 8) this.turnDiffs.shift();
+            }
           }
         }
       }
@@ -4563,7 +4602,23 @@ export class Agent {
           this.forceWriteOnlyForFile = "";
         }
       }
-      putResult(result.output);
+      let finalOut = result.output;
+      if (call.name === "read" && typeof call.args.path === "string" && !ledgerFailed(result.output)) {
+        const np = normPath(call.args.path);
+        if (np) {
+          const cnt = (this.readFileCountTurn.get(np) ?? 0) + 1;
+          this.readFileCountTurn.set(np, cnt);
+          if (cnt >= 5) {
+            const rel = this.relPlanKey(np) || call.args.path;
+            finalOut +=
+              `\nNOTE: you have already read "${rel}" ${cnt} times this turn without editing it — ` +
+              (this.mode === "plan"
+                ? "stop re-reading and present your clear implementation plan now."
+                : "use `grep` to jump straight to the exact line you need instead of re-reading from line 1, then apply your edit.");
+          }
+        }
+      }
+      putResult(finalOut);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       ui.toolError(call.name, msg, call.args);

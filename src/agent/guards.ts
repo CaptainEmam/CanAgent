@@ -789,6 +789,11 @@ export const DISCOVERY_SPIRAL_FEEDBACK =
   "If this task requires a code change or bug fix: stop repeating searches, read the full target function/class in ONE call (limit: 150-250 lines instead of small slices), apply your minimal fix or run a focused reproduction now, then verify with the project's native test runner (`run_tests` or the repo test runner). " +
   "If the user only asked a read-only question or audit: you already have enough context — summarize your findings and finish now.";
 
+export const PLAN_MODE_DISCOVERY_SPIRAL_FEEDBACK =
+  "[system harness notice: automated guard, NOT user text] [discovery spiral] " +
+  "You are in PLAN MODE (read-only) and have already spent many consecutive rounds reading/searching. " +
+  "Stop re-reading files — you have enough context now. Update the `plan` tool if needed and present your clear, structured implementation plan to the user now.";
+
 export const POST_GREEN_DISCOVERY_FEEDBACK =
   "[system harness notice: automated guard, NOT user text] [post-verification check] " +
   "Your changes already passed verification earlier and you have spent 6+ additional rounds only reading files. " +
@@ -827,8 +832,9 @@ export class ReadSpiralGuard {
     touchedCode: boolean;
     verifiedGreen: boolean;
     verifiedFailed?: boolean;
+    inPlanMode?: boolean;
   }): ReadSpiralVerdict {
-    const { toolNames, touchedCode, verifiedGreen, verifiedFailed } = input;
+    const { toolNames, touchedCode, verifiedGreen, verifiedFailed, inPlanMode } = input;
     if (toolNames.length === 0) return { ...NO_SPIRAL };
 
     const isDiscoveryOnly = toolNames.every((n) => DISCOVERY_TOOLS.has(n));
@@ -869,14 +875,15 @@ export class ReadSpiralGuard {
       }
     }
 
-    const hitThreshold = this.discoveryRounds >= 12 || this.grepStreak >= 15;
-    const spaced = this.discoveryRounds - this.lastNudgeAtRound >= 8;
+    const discoveryThreshold = inPlanMode ? 8 : 12;
+    const hitThreshold = this.discoveryRounds >= discoveryThreshold || this.grepStreak >= 15;
+    const spaced = this.discoveryRounds - this.lastNudgeAtRound >= (inPlanMode ? 6 : 8);
     if (hitThreshold && spaced && this.nudgesInStreak < 2) {
       this.nudgesInStreak++;
       this.lastNudgeAtRound = this.discoveryRounds;
       return {
-        inject: DISCOVERY_SPIRAL_FEEDBACK,
-        warn: `⚠ [read spiral] ${this.discoveryRounds} discovery rounds (${this.grepStreak} grep) without action — focus nudge sent`,
+        inject: inPlanMode ? PLAN_MODE_DISCOVERY_SPIRAL_FEEDBACK : DISCOVERY_SPIRAL_FEEDBACK,
+        warn: `⚠ [read spiral] ${this.discoveryRounds} discovery rounds (${this.grepStreak} grep)${inPlanMode ? " in Plan Mode — present-plan nudge sent" : " without action — focus nudge sent"}`,
         reason: "discovery-spiral",
       };
     }

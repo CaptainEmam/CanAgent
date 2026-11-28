@@ -168,6 +168,20 @@ const call = (name, args) => ({ content: `<mtool>\n${JSON.stringify({ name, args
     assert(g.turnOutcome === "completed", "planmode: turn still finishes cleanly after blocked mutating bash");
   }
 
+  // (h) ReadSpiralGuard in Plan Mode nudges to present plan (never demands edits) + read refusal never trips failure sig
+  {
+    const { ReadSpiralGuard, PLAN_MODE_DISCOVERY_SPIRAL_FEEDBACK } = require("../dist/agent/guards.js");
+    const { roundHasFailureSig, currentRoundFailedSig } = require("../dist/agent/evidence.js");
+    const rs = new ReadSpiralGuard();
+    let v = null;
+    for (let i = 0; i < 8; i++) {
+      v = rs.observe({ toolNames: ["read"], touchedCode: false, verifiedGreen: false, inPlanMode: true });
+    }
+    assert(v && v.inject === PLAN_MODE_DISCOVERY_SPIRAL_FEEDBACK, "planmode: ReadSpiralGuard emits Plan-Mode present-plan nudge at 8 reads");
+    const readRefusal = "ERROR: REFUSED: index.html is 1791 lines. Use grep FIRST to find the exact line numbers you need, then read ONE targeted offset/limit window (ast_read only supports Python/JS/TS). To read the entire file anyway, pass allow_full: true.";
+    assert(!roundHasFailureSig([readRefusal]) && !currentRoundFailedSig([readRefusal]), "read size-refusal does NOT poison roundHasFailureSig or currentRoundFailedSig");
+  }
+
   console.log(fail === 0 ? `\nPLAN MODE TESTS: ${pass} PASS / 0 FAIL` : `\nPLAN MODE TESTS: ${pass} PASS / ${fail} FAIL`);
   process.exit(fail ? 1 : 0);
 })().catch((e) => { console.error("HARNESS ERROR:", e.stack); process.exit(1); });

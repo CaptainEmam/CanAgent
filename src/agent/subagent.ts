@@ -11,7 +11,7 @@
 
 import { OpenAIProvider, type ChatMessage } from "../providers/openai";
 import { TOOLS } from "../tools";
-import { extractToolCalls } from "./toolparse";
+import { extractToolCalls, extractQwenDrift } from "./toolparse";
 import { resolveExplorer } from "./roles";
 import { createWorktree, diffWorktree } from "../worktree";
 import { execFile } from "node:child_process";
@@ -41,6 +41,49 @@ export interface SubagentOpts {
 
 const SUB_TOOLS = TOOLS.filter((t) => (READ_ONLY as readonly string[]).includes(t.spec.name));
 const SUB_TOOL_NAMES = SUB_TOOLS.map((t) => t.spec.name).join(", ");
+const SUB_TOOL_SET = new Set(SUB_TOOLS.map((t) => t.spec.name));
+
+/** Extract tool calls from a subagent model turn, salvaging Qwen XML `<tool_call>`
+ *  or legacy `<mtool>` drift when a native-mode model leaks tool syntax into
+ *  plain content instead of structured `tool_calls` (RCA 2026-11-29). */
+function parseSubagentCalls(
+  choice: { content?: string; toolCalls?: Array<{ name: string; args: Record<string, unknown>; id?: string }> } | undefined,
+  native: boolean,
+  allowedNames: Set<string>,
+): { content: string; calls: Array<{ name: string; args: Record<string, unknown>; id?: string }> } {
+  const rawContent = (choice?.content ?? "").trim();
+  if (native) {
+    const direct = (choice?.toolCalls ?? []).map((c) => ({ name: c.name, args: c.args, id: c.id }));
+    if (direct.length) return { content: rawContent, calls: direct };
+    if (rawContent) {
+      const drift = extractQwenDrift(rawContent, allowedNames);
+      if (drift.calls.length) {
+        let clean = rawContent;
+        for (const sp of drift.spans) clean = clean.replace(sp, "");
+        clean = clean.replace(/<tool_call>[\s\S]*?<\/tool_call>/gi, "").trim();
+        return { content: clean, calls: drift.calls.map((c) => ({ name: c.name, args: c.args })) };
+      }
+      const mtools = extractToolCalls(rawContent).filter((c) => allowedNames.has(c.name));
+      if (mtools.length) {
+        const clean = rawContent.replace(/<mtool>[\s\S]*?<\/mtool>/gi, "").trim();
+        return { content: clean, calls: mtools.map((c) => ({ name: c.name, args: c.args })) };
+      }
+    }
+    return { content: rawContent, calls: [] };
+  }
+  const mtools = extractToolCalls(rawContent);
+  if (mtools.length) return { content: rawContent, calls: mtools };
+  if (rawContent) {
+    const drift = extractQwenDrift(rawContent, allowedNames);
+    if (drift.calls.length) {
+      let clean = rawContent;
+      for (const sp of drift.spans) clean = clean.replace(sp, "");
+      clean = clean.replace(/<tool_call>[\s\S]*?<\/tool_call>/gi, "").trim();
+      return { content: clean, calls: drift.calls.map((c) => ({ name: c.name, args: c.args })) };
+    }
+  }
+  return { content: rawContent, calls: [] };
+}
 
 const argType = (k: string) => (/depth|offset|limit|timeout/i.test(k) ? "integer" : "string");
 
@@ -118,12 +161,10 @@ export function createSubagent(opts: SubagentOpts): { run(): Promise<SubagentRes
         let calls: Array<{ name: string; args: Record<string, unknown>; id?: string }> = [];
         if (native) {
           const choice = await api.provider.chatTools(messages, SUB_SCHEMAS, opts.signal);
-          content = (choice?.content ?? "").trim();
-          calls = (choice?.toolCalls ?? []).map((c) => ({ name: c.name, args: c.args, id: c.id }));
+          ({ content, calls } = parseSubagentCalls(choice, true, SUB_TOOL_SET));
         } else {
           const choice = await api.provider.chatAuto(messages, () => { }, opts.signal);
-          content = (choice?.content ?? "").trim();
-          calls = extractToolCalls(content);
+          ({ content, calls } = parseSubagentCalls(choice, false, SUB_TOOL_SET));
         }
         lastContent = content;
         if (!calls.length) {
@@ -210,6 +251,9 @@ export interface ReviewerOpts {
   focus: string;
   cwd: string;
   changedFiles?: string[];
+  /** Compact diff hunks captured from this turn's write/edit calls — gives the
+   *  Reviewer line-level visibility even in non-git workspaces (RCA 2026-11-29). */
+  recentDiffs?: string[];
   signal?: AbortSignal;
   onStatus?: (msg: string) => void;
   approve?: (toolName: string, args: Record<string, unknown>) => Promise<boolean>;
@@ -220,12 +264,14 @@ export function createReviewerSubagent(opts: ReviewerOpts): { run(): Promise<Sub
   const maxRounds = opts.maxRounds ?? 8;
   const revTools = TOOLS.filter((t) => (REVIEW_TOOLS_LIST as readonly string[]).includes(t.spec.name));
   const revNames = revTools.map((t) => t.spec.name).join(", ");
+  const revToolSet = new Set(revTools.map((t) => t.spec.name));
   const revSchemas = buildSchemas(revTools);
   const native = opts.cfg.nativeTools !== false;
 
   const systemPrompt =
     `You are an impartial, READ-ONLY Code Reviewer & Verifier subagent running in a fresh context. ` +
-    `Your job: inspect the recent changes (git diff + touched files), verify edge cases/regressions, ` +
+    `Your job: inspect the exact changed diff lines and touched files, verify edge cases/regressions ` +
+    `(including broken HTML/CSS/JS such as accidental display:none on visible elements, invalid closing tags like </img>, or wrong variable names), ` +
     `and run targeted tests with run_tests when appropriate. Available tools: ${revNames}. ` +
     `You CANNOT modify files. End with a crisp verdict: PASS (no issues) or ISSUES FOUND with exact file:line findings.`;
 
@@ -257,11 +303,14 @@ export function createReviewerSubagent(opts: ReviewerOpts): { run(): Promise<Sub
           changed.slice(0, 25).map((f) => `- ${f}`).join("\n") +
           (changed.length > 25 ? `\n- ... (+${changed.length - 25} more)` : "")
         : "";
+      const recentDiffText = (opts.recentDiffs ?? []).filter(Boolean).join("\n\n").slice(0, 5000);
       const diffBlock = diffSnap
         ? `\n\nCurrent git diff (HEAD):\n\`\`\`diff\n${diffSnap}\n\`\`\``
-        : changed.length
-          ? "\n\n(No git diff available in this workspace — inspect the key created/modified files above directly with read/ast_read and verify with run_tests.)"
-          : "";
+        : recentDiffText
+          ? `\n\nRecent edit diffs from this turn (inspect these exact changed lines first!):\n\`\`\`diff\n${recentDiffText}\n\`\`\``
+          : changed.length
+            ? "\n\n(No git diff available in this workspace — inspect the key created/modified files above directly with read/ast_read and verify with run_tests.)"
+            : "";
       const userTask = `Review focus:\n${opts.focus}${filesBlock}${diffBlock}`;
       const messages: ChatMessage[] = [
         { role: "system", content: systemPrompt },
@@ -278,12 +327,10 @@ export function createReviewerSubagent(opts: ReviewerOpts): { run(): Promise<Sub
         let calls: Array<{ name: string; args: Record<string, unknown>; id?: string }> = [];
         if (native) {
           const choice = await api.provider.chatTools(messages, revSchemas, opts.signal);
-          content = (choice?.content ?? "").trim();
-          calls = (choice?.toolCalls ?? []).map((c) => ({ name: c.name, args: c.args, id: c.id }));
+          ({ content, calls } = parseSubagentCalls(choice, true, revToolSet));
         } else {
           const choice = await api.provider.chatAuto(messages, () => { }, opts.signal);
-          content = (choice?.content ?? "").trim();
-          calls = extractToolCalls(content);
+          ({ content, calls } = parseSubagentCalls(choice, false, revToolSet));
         }
         lastContent = content;
         if (!calls.length) {
@@ -450,14 +497,13 @@ export async function runParallelWorkers(opts: ParallelWorkersOpts): Promise<{ s
         opts.onStatus?.(`worker ${cleanName}: round ${rounds + 1}/${maxRounds}`);
         let content = "";
         let calls: Array<{ name: string; args: Record<string, unknown>; id?: string }> = [];
+        const workerToolSet = new Set(workerTools.map((t) => t.spec.name));
         if (native) {
           const choice = await provider.chatTools(messages, workerSchemas, opts.signal);
-          content = (choice?.content ?? "").trim();
-          calls = (choice?.toolCalls ?? []).map((c) => ({ name: c.name, args: c.args, id: c.id }));
+          ({ content, calls } = parseSubagentCalls(choice, true, workerToolSet));
         } else {
           const choice = await provider.chatAuto(messages, () => { }, opts.signal);
-          content = (choice?.content ?? "").trim();
-          calls = extractToolCalls(content);
+          ({ content, calls } = parseSubagentCalls(choice, false, workerToolSet));
         }
         lastContent = content;
         if (!calls.length) {
