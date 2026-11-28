@@ -110,11 +110,27 @@ for (const nonVerify of ["python _diag.py", "echo 200", "curl https://example.co
   assert(!ev.VERIFICATION_CMD_RE.test(nonVerify), `backend rejects non-verification cmd: ${nonVerify}`);
 }
 
-// 8. Abnormal outcome with 0 mutations STILL shows card
+// 8. Abnormal outcome with 0 mutations STILL shows card — and NEVER falsely says "Files were changed"
 {
   const t = new EvidenceTracker();
   t.feed({ type: "done", outcome: "protocol-collapsed" });
-  assert(t.snapshot().shouldShow === true, "protocol-collapsed still surfaces Evidence Card");
+  const s = t.snapshot();
+  assert(s.shouldShow === true, "protocol-collapsed still surfaces Evidence Card");
+  assert(s.cause && !s.cause.includes("Files were changed"), `protocol-collapsed with 0 mutations gives honest cause (got: ${s.cause})`);
+}
+
+// 9. Plan Mode with 0 mutations NEVER shows spurious "No verification run / Files were changed" card
+{
+  for (const oc of ["completed", "unverified"]) {
+    const t = new EvidenceTracker();
+    t.feed({ type: "tool-start", id: "p1", name: "plan", args: { objective: "صفحة CanAgent" } });
+    t.feed({ type: "tool-done", id: "p1", seq: 2, meta: {} });
+    t.finalTextNote("تم التخطيط الكامل لصفحة ويب إبداعية.");
+    t.feed({ type: "done", outcome: oc, mode: "plan" });
+    const s = t.snapshot();
+    assert(s.shouldShow === false, `Plan Mode (${oc}) with 0 mutations hides Evidence Card`);
+    assert(!s.cause || !s.cause.includes("Files were changed"), `Plan Mode (${oc}) never claims Files were changed`);
+  }
 }
 
 console.log(fail === 0 ? `\nALL ${pass} PASS` : `\n${fail} FAILED / ${pass} PASS`);

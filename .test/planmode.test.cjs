@@ -90,6 +90,63 @@ const call = (name, args) => ({ content: `<mtool>\n${JSON.stringify({ name, args
     assert(!g.history[0].content.includes("# MODE: PLAN (READ-ONLY)"), "planmode: build mode has no plan section");
   }
 
+  // (e) native toolSchemas() hides mutating tools in Plan Mode and restores them in Build Mode
+  {
+    const g = new Agent({ ...cfg, nativeTools: true }, mkUi());
+    const buildNames = g.toolSchemas().map((s) => s.function.name);
+    assert(buildNames.includes("write") && buildNames.includes("edit"), "planmode: build mode exposes write/edit in toolSchemas");
+    g.setMode("plan");
+    const planNames = g.toolSchemas().map((s) => s.function.name);
+    assert(!planNames.includes("write") && !planNames.includes("edit") && !planNames.includes("pyrun") && !planNames.includes("spawn_workers"), "planmode: plan mode omits mutating tools from toolSchemas");
+    assert(planNames.includes("read") && planNames.includes("plan") && planNames.includes("walk") && planNames.includes("bash"), "planmode: plan mode keeps read/plan/walk/bash in toolSchemas");
+    g.setMode("build");
+    const restoredNames = g.toolSchemas().map((s) => s.function.name);
+    assert(restoredNames.includes("write") && restoredNames.includes("edit"), "planmode: switching back to build restores write/edit in toolSchemas");
+  }
+
+  // (f) Workspace-88 RCA regression: truncated write + blocked write + multiple plan rounds +
+  //     Arabic final plan reply must NEVER trigger CUT OFF error, ANALYSIS PARALYSIS,
+  //     verification/advisory/refusal nudges, or turnOutcome="unverified"
+  {
+    const ui = mkUi();
+    const g = new Agent({ ...cfg, maxIterations: 15, nativeTools: true, supervisorGuards: true }, ui);
+    g.setMode("plan");
+    let r = 0;
+    const nativeSeq = [
+      { content: "", finishReason: "tool_calls", toolCalls: [{ id: "c1", name: "walk", args: { depth: 2 } }] },
+      { content: "", finishReason: "tool_calls", toolCalls: [{ id: "c2", name: "plan", args: { objective: "صفحة CanAgent", files: "index.html: pending\nstyles.css: pending\napp.js: pending", next_step: "تصميم الأقسام" } }] },
+      // Truncated write attempt in Plan Mode — Plan Mode Gate MUST intercept BEFORE __truncated
+      { content: "", finishReason: "tool_calls", toolCalls: [{ id: "c3", name: "write", args: { __truncated: true, __rawChars: 12000, path: "index.html" } }] },
+      // Normal blocked write attempt in Plan Mode — must NOT flip touchedCode/pendingVerification
+      { content: "", finishReason: "tool_calls", toolCalls: [{ id: "c4", name: "write", args: { path: "index.html", content: "<h1>hi</h1>" } }] },
+      // Three consecutive plan updates — must update lastToolRound and NEVER fire ANALYSIS PARALYSIS
+      { content: "", finishReason: "tool_calls", toolCalls: [{ id: "c5", name: "plan", args: { next_step: "تفصيل CSS" } }] },
+      { content: "", finishReason: "tool_calls", toolCalls: [{ id: "c6", name: "plan", args: { next_step: "تفصيل JS" } }] },
+      { content: "", finishReason: "tool_calls", toolCalls: [{ id: "c7", name: "plan", args: { next_step: "تقديم الخطة النهائية" } }] },
+      // Final Arabic plan reply mentioning inability to write in plan mode (must NOT trip refusal/verification/advisory)
+      { content: "# ملخص الخطة النهائية — صفحة CanAgent الاحترافية\n\nأنا في وضع التخطيط (PLAN READ-ONLY) ولا يمكنني إنشاء الملفات. يرجى التحويل إلى وضع البناء (Build Mode) للبدء في كتابة index.html و styles.css و app.js.", finishReason: "stop", toolCalls: [] },
+    ];
+    const providerFn = async (_msgs, schemas) => {
+      // Every round's tools schema in Plan Mode must omit write/edit
+      const names = (schemas || []).map((s) => s.function.name);
+      if (names.includes("write") || names.includes("edit")) {
+        throw new Error("write/edit leaked into Plan Mode toolSchemas");
+      }
+      return nativeSeq[r++] ?? { content: "خطة نهائية جاهزة.", finishReason: "stop", toolCalls: [] };
+    };
+    g.provider = { chatToolsStream: providerFn, chatTools: providerFn, chatAuto: providerFn };
+    await g.run("عاوز اعمل صفحة ويب للوكيل CanAgent بس صفحه تكون إبداعيه واحترافيه تخطف الانظار وتليق بالوكيل وتكون كاملة الاقسام");
+    const allMsgs = g.history.map((m) => String(m.content || "")).join("\n---\n");
+    assert(g.turnOutcome === "completed", `planmode RCA: turnOutcome is completed (got ${g.turnOutcome})`);
+    assert(r === nativeSeq.length, `planmode RCA: ended cleanly right after final plan reply with zero extra nudge rounds (rounds=${r}, expected=${nativeSeq.length})`);
+    assert(!allMsgs.includes("CUT OFF mid-string"), "planmode RCA: truncated write blocked by Plan Gate before truncation error");
+    assert(!allMsgs.includes("ANALYSIS PARALYSIS"), "planmode RCA: ANALYSIS PARALYSIS never fired in Plan Mode");
+    assert(!allMsgs.includes("[verification required]"), "planmode RCA: verification nudge never fired in Plan Mode");
+    assert(!allMsgs.includes("[action required]"), "planmode RCA: advisory nudge never fired in Plan Mode");
+    assert(!allMsgs.includes("[continue challenge]"), "planmode RCA: refusal challenge never fired in Plan Mode");
+    assert(!fs.existsSync(path.join(cwd, "index.html")), "planmode RCA: zero files created on disk");
+  }
+
   console.log(fail === 0 ? `\nPLAN MODE TESTS: ${pass} PASS / 0 FAIL` : `\nPLAN MODE TESTS: ${pass} PASS / ${fail} FAIL`);
   process.exit(fail ? 1 : 0);
 })().catch((e) => { console.error("HARNESS ERROR:", e.stack); process.exit(1); });

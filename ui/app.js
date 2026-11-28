@@ -4462,7 +4462,8 @@ function handleEvent(ev) {
           const after = kids.slice(kids.indexOf(lastEl) + 1);
           const toolAfter = after.some((k) => k.classList && (k.classList.contains("tool-group") || k.classList.contains("ct-deck")));
           if (!toolAfter) {
-            lastEl.className = "msg assistant md";
+            lastEl.className = "msg assistant md tl-text";
+            applyProseDirection(lastEl, lastEl.dataset.narrFull);
             lastEl.innerHTML = mdRender(lastEl.dataset.narrFull);
             enhanceCodeBlocks(lastEl);
             wrapFilePills(lastEl);
@@ -4533,7 +4534,7 @@ function handleEvent(ev) {
       // The final model text arms the badge ONLY (never evidence).
       if (evidenceTracker) {
         evidenceTracker.finalTextNote(lastAssistantText || "");
-        evidenceTracker.feed({ type: "done", outcome: ev.stopped ? "stopped" : ev.outcome });
+        evidenceTracker.feed({ type: "done", outcome: ev.stopped ? "stopped" : ev.outcome, mode: ev.mode || S.mode });
         try { appendEvidenceCard(evidenceTracker.snapshot()); } catch { /* card is best-effort */ }
         evidenceTracker = null;
       }
@@ -5099,7 +5100,7 @@ function renderRestored(messages, sessionName) {
     // from the stored tool events (+ telemetry outcome when available).
     if (restTracker && restToolSeen > 0) {
       restTracker.finalTextNote(lastRestoredAssistantText || "");
-      restTracker.feed({ type: "done", outcome });
+      restTracker.feed({ type: "done", outcome, mode: S.mode });
       try { appendEvidenceCard(restTracker.snapshot()); } catch { /* card is best-effort */ }
     }
     // PLAN-TO-BUILD HANDOFF BAR RESTORE: keep Approve & Build / Revise Plan
@@ -5149,6 +5150,25 @@ chat.addEventListener("scroll", () => { autoScroll = nearBottom(); });
 function esc(s) { const d = document.createElement("div"); d.textContent = s ?? ""; return d.innerHTML; }
 function escAttr(s) { return esc(s).replace(/"/g, "&quot;"); }
 function short(s, n) { return s.length > n ? s.slice(0, n - 1) + "…" : s; }
+
+function isRtlProse(text) {
+  const stripped = String(text ?? "")
+    .replace(/```[\s\S]*?(?:```|$)/g, " ")
+    .replace(/`[^`\n]+`/g, " ")
+    .replace(/https?:\/\/\S+/g, " ");
+  const ar = (stripped.match(/[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF]/g) || []).length;
+  if (ar === 0) return false;
+  const lat = (stripped.match(/[A-Za-z]/g) || []).length;
+  return lat === 0 || (ar >= 6 && ar >= lat * 0.45);
+}
+
+function applyProseDirection(el, rawText) {
+  if (!el) return;
+  const rtl = isRtlProse(rawText);
+  el.classList.toggle("md-rtl", rtl);
+  if (rtl) el.setAttribute("dir", "rtl");
+  else el.removeAttribute("dir");
+}
 
 function mdRender(md) {
   let out = esc(md);
@@ -5226,7 +5246,8 @@ function renderMdTable(rows) {
       return "<tr>" + header.map((_, i) => `<td>${cs[i] ?? ""}</td>`).join("") + "</tr>";
     })
     .join("");
-  return `<table class="md-table"><thead>${th}</thead><tbody>${trs}</tbody></table>`;
+  const tblDir = isRtlProse(rows.join("\n")) ? ' dir="rtl"' : "";
+  return `<table class="md-table"${tblDir}><thead>${th}</thead><tbody>${trs}</tbody></table>`;
 }
 
 /** Wrap bare filename mentions (app.js, src/nn.py) in gray capsules —
@@ -5349,6 +5370,7 @@ function addAssistant(html, cleanText) {
   closeWorkGroup(); // UX 2.0 + TL: a text bubble seals the work group above it
   // dedup: identical final text updates the existing bubble in place
   if (cleanText && cleanText === lastAssistantText && lastAssistantEl && document.body.contains(lastAssistantEl)) {
+    applyProseDirection(lastAssistantEl, cleanText);
     lastAssistantEl.innerHTML = html;
     enhanceCodeBlocks(lastAssistantEl);
     wrapFilePills(lastAssistantEl);
@@ -5358,6 +5380,7 @@ function addAssistant(html, cleanText) {
   const el = document.createElement("div");
   el.className = "msg assistant md tl-text";
   el.innerHTML = html;
+  applyProseDirection(el, cleanText || el.textContent || "");
   enhanceCodeBlocks(el);
   wrapFilePills(el);
   chat.appendChild(el);
@@ -6149,9 +6172,10 @@ function renderTopRightTaskPlan(state, opts) {
       const nextText = (isAr && vm.nextStep === "All planned files verified")
         ? "تم التحقق من جميع الملفات المخططة"
         : vm.nextStep;
+      const footDir = isAr ? "rtl" : "ltr";
       footEl.innerHTML =
-        (nextText ? `<div><strong>${esc(nextLbl)}</strong> ${esc(nextText)}</div>` : "") +
-        (vm.openIssue ? `<div class="${issueCls}"><strong>${esc(issueLbl)}</strong> ${esc(vm.openIssue)}</div>` : "");
+        (nextText ? `<div class="tp-foot-line" dir="${footDir}"><strong>${esc(nextLbl)}</strong> <bdi dir="auto">${esc(nextText)}</bdi></div>` : "") +
+        (vm.openIssue ? `<div class="tp-foot-line ${issueCls}" dir="${footDir}"><strong>${esc(issueLbl)}</strong> <bdi dir="auto">${esc(vm.openIssue)}</bdi></div>` : "");
     } else {
       footEl.classList.add("hidden");
       footEl.innerHTML = "";

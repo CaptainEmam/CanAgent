@@ -122,6 +122,24 @@ export const PARALLEL_READONLY_TOOLS = new Set([
 ]);
 const PARALLEL_READ_CONCURRENCY = 8;
 
+/** Mutating tools strictly disabled in Plan Mode (read-only).
+ *  Shared between native `toolSchemas()` (so the model never sees write/edit
+ *  in its tool list during Plan Mode) and `execToolCall()`'s runtime gate. */
+export const PLAN_MODE_BLOCKED_TOOLS = new Set([
+  "write",
+  "edit",
+  "pyrun",
+  "spawn_workers",
+  "browser_click",
+  "browser_type",
+  "browser_key",
+  "browser_scroll",
+  "computer_click",
+  "computer_type",
+  "computer_key",
+  "computer_scroll",
+]);
+
 /* ── ROADMAP 1.3 — PROJECT MEMORY (AGENTS.md): durable per-workspace knowledge
  *  (working commands, quirks, conventions) written by the agent itself with
  *  the write/edit tools, and auto-injected into the SYSTEM prompt — which
@@ -1326,7 +1344,9 @@ export class Agent {
    *  asks). Session-scoped; defaults to build for a safer boot. */
   mode: "build" | "plan" = "build";
   setMode(m: "build" | "plan"): void {
-    this.mode = m === "plan" ? "plan" : "build";
+    const next = m === "plan" ? "plan" : "build";
+    if (next !== this.mode) this.wmapDirty = true;
+    this.mode = next;
   }
 
   /** Prompt budget in TOKENS (ROADMAP 0.4): the server's REAL n_ctx minus a
@@ -1742,9 +1762,11 @@ export class Agent {
     const subMode = this.cfg.subagents?.mode ?? "explorer";
     const hideReview = subMode === "explorer";
     const hideWorkers = subMode !== "parallel";
+    const inPlanMode = this.mode === "plan";
     return [...this.tools.values()]
       .filter((t) =>
         !t.spec.internal &&
+        (!inPlanMode || !PLAN_MODE_BLOCKED_TOOLS.has(t.spec.name)) &&
         (!hideWorkflows || !WORKFLOW_LIFECYCLE_TOOLS.has(t.spec.name)) &&
         (!hideReview || t.spec.name !== "review") &&
         (!hideWorkers || t.spec.name !== "spawn_workers"),
@@ -2164,7 +2186,7 @@ export class Agent {
       // (19,819 events, ZERO tool executions) on a two-line fix. After 4
       // tool-less rounds inject force-action; the existing empty-response
       // machinery stays the honest backstop if it still cannot act.
-      if (this.roundCounter - this.lastToolRound >= 4 && this.roundCounter - this.lastToolRound < 4 + (this.w2Escalations * 2 || 0) + 1) {
+      if (this.mode !== "plan" && this.roundCounter - this.lastToolRound >= 4 && this.roundCounter - this.lastToolRound < 4 + (this.w2Escalations * 2 || 0) + 1) {
         if (this.w2Escalations < 3) {
           this.w2Escalations++;
           this.pushToolResult('protocol',
@@ -3194,12 +3216,21 @@ export class Agent {
         // that write as a code touch re-arms pendingVerification AFTER the
         // passing test run, forcing one more needless verify→summary cycle
         // (live 07/11: the session's actual last action was exactly this).
-        const touchedCode = roundCalls.some(
-          (c) =>
-            (c.name === "edit" || c.name === "write") &&
-            !currentRoundFailed &&
-            !/agents\.md$/i.test(String(c.args?.path ?? "")),
-        );
+        const isBlockedMutationOutput = (o: string | undefined): boolean =>
+          !!o && (
+            o.includes("PLAN MODE (read-only):") ||
+            o.includes("PLAN REQUIRED (call blocked):") ||
+            o.includes("REFLECTION GATE:")
+          );
+        const touchedCode =
+          this.mode !== "plan" &&
+          roundCalls.some(
+            (c, i) =>
+              (c.name === "edit" || c.name === "write") &&
+              !currentRoundFailed &&
+              !isBlockedMutationOutput(roundOutputs[i]) &&
+              !/agents\.md$/i.test(String(c.args?.path ?? "")),
+          );
         if (touchedCode) {
           this.cmdLoop.reset();
         }
@@ -3472,7 +3503,7 @@ export class Agent {
         hasTaskState: !!this.getTaskState(),
         lastUserText: lastRealUserText(this.history),
       });
-      if (this.supervisorGuards && wantsChallenge) {
+      if (this.supervisorGuards && this.mode !== "plan" && wantsChallenge) {
         // A1-6 — RefusalChallengeGuard: budgets, kind selection, honest stop
         const cd = refusalGuard.beginChallenge();
         if (cd.stop) {
@@ -3514,7 +3545,7 @@ export class Agent {
       // turns into advisory mode by explaining the problem in plain text without
       // calling tools to fix it, do NOT exit the turn. Redirect it to apply
       // the fix with edit/write and verify.
-      if (this.supervisorGuards && (lastRoundHadError || (hadPriorFailure && !pendingVerification))) {
+      if (this.supervisorGuards && this.mode !== "plan" && (lastRoundHadError || (hadPriorFailure && !pendingVerification))) {
         // ECHO BREAKER: this same diagnosis was already redirected once and
         // came back VERBATIM — a second identical redirect round is dead weight.
         if (echoBreaker.isEcho(text).echo) {
@@ -3557,7 +3588,7 @@ export class Agent {
       // Auto-verification interceptor (both protocols):
       // If code was modified (edit/write) following an error, the model is
       // NOT permitted to conclude without running the verification command.
-      if (this.supervisorGuards && pendingVerification) {
+      if (this.supervisorGuards && this.mode !== "plan" && pendingVerification) {
         if (verificationNudges >= 2) {
           this.ui.warn("⚠ edit without verification after 2 nudges — turn ended.");
           this.turnOutcome = "unverified";
@@ -3580,7 +3611,7 @@ export class Agent {
       // Mandatory task verification barrier (both protocols):
       // If the task explicitly required running tests or a verification runner,
       // and tools were executed to write/modify code, the model cannot conclude without passing them.
-      if (this.supervisorGuards && turnToolCalls > 0 && this.filesWrittenTurn.size > 0 && !verifiedExecutionSuccess) {
+      if (this.supervisorGuards && this.mode !== "plan" && turnToolCalls > 0 && this.filesWrittenTurn.size > 0 && !verifiedExecutionSuccess) {
         // FIX (live 07/11 session post-mortem): this used the FIRST user
         // message in the persisted history — in an auto-session that is a
         // message from a LONG-GONE task, so any old task mentioning "test"
@@ -3645,7 +3676,7 @@ export class Agent {
 
       // Honest outcome: a plain reply that concludes WITHOUT the mandated
       // verification (nudges exhausted) is NOT a cleanly completed task.
-      if (this.supervisorGuards && turnToolCalls > 0 && this.filesWrittenTurn.size > 0 && !verifiedExecutionSuccess) {
+      if (this.supervisorGuards && this.mode !== "plan" && turnToolCalls > 0 && this.filesWrittenTurn.size > 0 && !verifiedExecutionSuccess) {
         // Same current-turn scoping as the barrier above — a stale task from
         // session history must never downgrade THIS turn's honest outcome.
         const userPrompt = lastRealUserText(this.history).toLowerCase();
@@ -3658,6 +3689,7 @@ export class Agent {
       // chat/question-aware — real chat answers still end the turn).
       if (
         this.supervisorGuards &&
+        this.mode !== "plan" &&
         turnToolCalls === 0 &&
         narrationNudges < 2 &&
         this.turnUserText.length > 100 &&
@@ -3746,7 +3778,7 @@ export class Agent {
     // Local + honest: ONE warn (max 2 per session) + a task-ledger entry —
     // no workspace rollback, no prompt/history injection. Chat/question turns
     // (CHAT_ONLY_RE, trailing ?) carry no "touch a file" claim — never judged.
-    if (this.objectiveGuardOn && this.turnOutcome === "completed" && this.turnGuardTokens.length > 0 && !this.turnGuardChat) {
+    if (this.objectiveGuardOn && this.mode !== "plan" && this.turnOutcome === "completed" && this.turnGuardTokens.length > 0 && !this.turnGuardChat) {
       const verdict = evaluateTurnCompletion(this.turnGuardTokens, this.turnGuardEvents);
       this.objectiveLedger.record({
         task: this.turnUserText.trim().replace(/\s+/g, " ").slice(0, 120),
@@ -3939,6 +3971,18 @@ export class Agent {
       }
     }
     try {
+      // PLAN MODE GATE (ROADMAP 1.5 — placed BEFORE __truncated / reflection /
+      // plan-gate so even an oversized truncated write call in Plan Mode gets
+      // the clean read-only redirect instead of an ERROR: split-and-write hint
+      // that poisons hadPriorFailure and encourages another write attempt).
+      if (this.mode === "plan" && PLAN_MODE_BLOCKED_TOOLS.has(call.name)) {
+        putResult(
+          `PLAN MODE (read-only): "${call.name}" is blocked. Switch to build mode to apply changes. ` +
+            "Until then: describe the change you would make, update the plan tool state, and present the implementation steps.",
+        );
+        this.ui.toolError(call.name, "plan mode: read-only — mutation blocked");
+        return;
+      }
       if (call.args.__truncated === true) {
         const rawChars = typeof call.args.__rawChars === "number" ? call.args.__rawChars : 0;
         const sizeNote = rawChars > 0 ? ` (~${Math.round(rawChars / 100) / 10}k chars)` : "";
@@ -4038,26 +4082,6 @@ export class Agent {
         return;
       }
 
-      // PLAN MODE GATE (ROADMAP 1.5): read-only enforcement — mutating
-      // built-ins AND mutating browser/computer plugin actions are blocked
-      // with an honest redirect; observations (snapshot/screenshot/tree/
-      // navigate) stay available so the model can still EXPLORE in plan mode.
-      const planBlocked =
-        call.name === "write" || call.name === "edit" || call.name === "pyrun" ||
-        call.name === "spawn_workers" ||
-        call.name === "browser_click" || call.name === "browser_type" ||
-        call.name === "browser_key" || call.name === "browser_scroll" ||
-        call.name === "computer_click" || call.name === "computer_type" ||
-        call.name === "computer_key" || call.name === "computer_scroll";
-      if (this.mode === "plan" && planBlocked) {
-        putResult(
-          `PLAN MODE (read-only): "${call.name}" is blocked. Switch to build mode to apply changes. ` +
-            "Until then: describe the change you would make, update the plan tool state, and present the implementation steps.",
-        );
-        this.ui.toolError(call.name, "plan mode: read-only — mutation blocked");
-        return;
-      }
-
       // PLAN TOOL (ROADMAP 1.1): the model maintains its own task state —
       // stored here, persisted by the server beside the session file, and
       // re-injected as [TASK STATE] into every later request. Missing fields
@@ -4138,6 +4162,7 @@ export class Agent {
         if (typeof call.args.open_issue === "string") {
           s.openIssue = normalizeOpenIssueText(grab("open_issue", 300));
         }
+        this.lastToolRound = this.roundCounter; // plan updates are real tool execution
         this.ui.toolStarted("plan", call.args);
         this.ui.toolDone("plan", call.args, false);
         this.ui.taskPlanUpdated?.({ ...s });

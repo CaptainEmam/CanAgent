@@ -60,6 +60,7 @@
     this.mutatedAny = false;
     this.browserNavLocal = false;
     this.outcome = null;
+    this.mode = null;
     this.finalText = "";
     this.lastFailPreview = ""; // the failing verification's real output (tail)
     this.lastFatal = "";       // runtime error (fatal event), never model text
@@ -181,6 +182,7 @@
     }
     if (ev.type === "done") {
       this.outcome = ev.outcome ?? null;
+      if (ev.mode) this.mode = ev.mode;
       return;
     }
     if (ev.type === "final-text") { // suspicion-only channel (badge, never evidence)
@@ -204,7 +206,16 @@
     if (kind === "failed") return clip(this.lastFailPreview) || "verification exited non-zero (no captured output).";
     if (kind === "error") return clip(this.lastFatal) || "fatal runtime error.";
     if (this.outcome === "stopped") return this.lastFailPreview ? clip(this.lastFailPreview) : "Turn was stopped by the user.";
-    if (kind === "none") return "Files were changed, but no automated test, build, or HTTP check ran afterwards.";
+    if (kind === "none") {
+      const mutated = this.mutatedAny || this.fileOrder.some((p) => this.files[p].added > 0 || this.files[p].removed > 0);
+      if (mutated) return "Files were changed, but no automated test, build, or HTTP check ran afterwards.";
+      if (this.outcome === "protocol-collapsed") return "Turn ended early: tool-call protocol collapsed.";
+      if (this.outcome === "max-iterations") return "Turn reached the maximum iteration budget before finishing.";
+      if (this.outcome === "empty-response") return "Model returned an empty response after retries.";
+      if (this.outcome === "environment-stalled") return "Shell commands timed out repeatedly.";
+      if (this.outcome === "unverified") return "Turn ended without verification.";
+      return null;
+    }
     return null;
   };
 
@@ -239,10 +250,18 @@
       .filter((f) => f.added > 0 || f.removed > 0);
     const cause = kind === "verified" ? null : this.failureCause(kind);
     const abnormalOutcome = Boolean(this.outcome && this.outcome !== "completed");
+    // Plan mode is read-only: when nothing was mutated and no verification or
+    // hard runtime error occurred, never show a spurious "No verification run" card.
+    const suppressPlanNoWork =
+      this.mode === "plan" &&
+      !mutated &&
+      this.verifications.length === 0 &&
+      kind !== "error" &&
+      (this.outcome === "completed" || this.outcome === "unverified" || !this.outcome);
     // Only surface the Evidence Card when there is real workspace work,
     // a verification run, or an abnormal/error outcome — never on pure chat
-    // ("مساء الخير") or clean read-only exploration turns!
-    const shouldShow = mutated || this.verifications.length > 0 || kind === "error" || abnormalOutcome;
+    // ("مساء الخير") or clean read-only exploration / Plan mode turns!
+    const shouldShow = !suppressPlanNoWork && (mutated || this.verifications.length > 0 || kind === "error" || abnormalOutcome);
     return { status, kind, badge, cause, files, greenLive, stale, outcome: this.outcome, shouldShow };
   };
 
