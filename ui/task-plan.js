@@ -102,8 +102,39 @@
     if (/\s/.test(cleanPath) && !cleanPath.includes("/") && !/\.[a-z0-9]{1,8}$/i.test(cleanPath)) return false;
     if (HEADER_WORDS.test(cleanPath) && (String(rest || "").endsWith("/") || !cleanPath.includes("."))) return false;
     const base = cleanPath.split("/").pop() || "";
-    if (!base) return false;
+    if (!base || /^\d+(?:\.\d+)+$/.test(base)) return false;
     return base.includes(".") || KNOWN_EXTENSIONLESS.test(base);
+  }
+
+  function looksLikePlanItemStart(segment, workspace) {
+    const stripped = String(segment || "")
+      .trim()
+      .replace(/^[│├└─┬┼┌┐┘┴\s]+/, "")
+      .replace(/^[-*•+]+\s+/, "")
+      .replace(/^\d+[.)]\s+/, "")
+      .replace(/^\[[^\]]*\]\s*/, "")
+      .trim();
+    if (!stripped || /^[-*•.,:;_\s]+$/.test(stripped)) return false;
+    const { rawPath, rest } = splitPathAndRest(stripped);
+    const clean = stripWorkspacePrefix(rawPath, workspace);
+    return isLikelyFilePath(clean, rest);
+  }
+
+  function expandCommaEntries(chunk, workspace) {
+    if (!chunk.includes(",")) return [chunk];
+    const rawParts = chunk.split(",").map((p) => p.trim()).filter(Boolean);
+    if (rawParts.length <= 1 || !looksLikePlanItemStart(rawParts[0], workspace)) return [chunk];
+    const merged = [rawParts[0]];
+    let splitCount = 0;
+    for (let i = 1; i < rawParts.length; i++) {
+      if (looksLikePlanItemStart(rawParts[i], workspace)) {
+        merged.push(rawParts[i]);
+        splitCount++;
+      } else {
+        merged[merged.length - 1] += ", " + rawParts[i];
+      }
+    }
+    return splitCount > 0 ? merged : [chunk];
   }
 
   function classifyStatus(rawStatus, checkboxDone) {
@@ -141,14 +172,7 @@
       const rawChunks = filesRaw.split(/[;\n]+/).map((c) => c.trim()).filter(Boolean);
       const chunks = [];
       for (const ch of rawChunks) {
-        if (ch.includes(",") && !/[:—–|]/.test(ch) && !/\s+-\s+/.test(ch) && !/\(/.test(ch)) {
-          const parts = ch.split(",").map((p) => p.trim()).filter(Boolean);
-          if (parts.length > 1 && parts.every((p) => isLikelyFilePath(stripWorkspacePrefix(p, workspace), ""))) {
-            chunks.push(...parts);
-            continue;
-          }
-        }
-        chunks.push(ch);
+        chunks.push(...expandCommaEntries(ch, workspace));
       }
 
       for (const chunk of chunks) {

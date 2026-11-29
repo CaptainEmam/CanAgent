@@ -109,10 +109,44 @@ function isLikelyFilePath(cleanPath: string, rest: string): boolean {
     return false;
   }
   const base = cleanPath.split("/").pop() || "";
-  if (!base) return false;
+  if (!base || /^\d+(?:\.\d+)+$/.test(base)) return false;
   // Require either a file extension (foo.py, .env, .gitignore) or a known extensionless filename
   if (base.includes(".") || KNOWN_EXTENSIONLESS.test(base)) return true;
   return false;
+}
+
+function looksLikePlanItemStart(segment: string, workspace?: string): boolean {
+  const stripped = segment
+    .trim()
+    .replace(/^[│├└─┬┼┌┐┘┴\s]+/, "")
+    .replace(/^[-*•+]+\s+/, "")
+    .replace(/^\d+[.)]\s+/, "")
+    .replace(/^\[[^\]]*\]\s*/, "")
+    .trim();
+  if (!stripped || /^[-*•.,:;_\s]+$/.test(stripped)) return false;
+  const { rawPath, rest } = splitPathAndRest(stripped);
+  const clean = normalizePlanPath(rawPath, workspace);
+  return isLikelyFilePath(clean, rest);
+}
+
+/** Split comma-separated file entries (`a.txt: pending, b.py: pending`,
+ *  `a.py (pending), b.py (done)`, `a.py, b.py`) while preserving prose commas
+ *  inside descriptions (`app.py: login, auth, signup`). */
+function expandCommaEntries(chunk: string, workspace?: string): string[] {
+  if (!chunk.includes(",")) return [chunk];
+  const rawParts = chunk.split(",").map((p) => p.trim()).filter(Boolean);
+  if (rawParts.length <= 1 || !looksLikePlanItemStart(rawParts[0], workspace)) return [chunk];
+  const merged: string[] = [rawParts[0]];
+  let splitCount = 0;
+  for (let i = 1; i < rawParts.length; i++) {
+    if (looksLikePlanItemStart(rawParts[i], workspace)) {
+      merged.push(rawParts[i]);
+      splitCount++;
+    } else {
+      merged[merged.length - 1] += ", " + rawParts[i];
+    }
+  }
+  return splitCount > 0 ? merged : [chunk];
 }
 
 function canonicalizeStatus(rest: string, checkboxDone: boolean): string {
@@ -143,20 +177,7 @@ export function parseCanonicalPlanFiles(rawFiles: unknown, workspace?: string): 
   const rawChunks = text.split(/[;\n]+/).map((c) => c.trim()).filter(Boolean);
   const expanded: string[] = [];
   for (const ch of rawChunks) {
-    // Support bare comma-separated file lists ("a.py, b.py, c.py") ONLY when no status/dash separator exists
-    if (
-      ch.includes(",") &&
-      !/[:—–|]/.test(ch) &&
-      !/\s+-\s+/.test(ch) &&
-      !/\(/.test(ch)
-    ) {
-      const parts = ch.split(",").map((p) => p.trim()).filter(Boolean);
-      if (parts.length > 1 && parts.every((p) => isLikelyFilePath(normalizePlanPath(p, workspace), ""))) {
-        expanded.push(...parts);
-        continue;
-      }
-    }
-    expanded.push(ch);
+    expanded.push(...expandCommaEntries(ch, workspace));
   }
 
   const entries: PlanFileEntry[] = [];

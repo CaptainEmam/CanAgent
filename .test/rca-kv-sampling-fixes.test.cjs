@@ -1631,6 +1631,22 @@ const baseCfg = {
         `taskplan 26o: preserves hyphenated filenames intact while stripping spaced dashes (${JSON.stringify(parsed26o)})`,
       );
 
+      // 26u) Comma-separated `file: status` lists parse ALL files from Round 1 while keeping prose commas/decimals intact
+      const commaRaw = "requirements.txt: pending, qr_studio.py: pending, test_qr_studio.py: pending";
+      const parsed26uBe = parseCanonicalPlanFiles(commaRaw, tmp26);
+      const parsed26uFe = parseTaskPlan({ objective: "QR Studio", files: commaRaw, nextStep: "Start" }, tmp26);
+      const proseCommaBe = parseCanonicalPlanFiles("app.py: pending — login, auth, 2.0, helper.py: created", tmp26);
+      const proseCommaFe = parseTaskPlan({ objective: "App", files: "app.py: pending — login, auth, 2.0, helper.py: created", nextStep: "Go" }, tmp26);
+      assert(
+        parsed26uBe.length === 3 &&
+        parsed26uBe.map((e) => e.path).join(",") === "requirements.txt,qr_studio.py,test_qr_studio.py" &&
+        parsed26uFe.total === 3 && parsed26uFe.done === 0 &&
+        parsed26uFe.items.map((i) => i.file).join(",") === "requirements.txt,qr_studio.py,test_qr_studio.py" &&
+        proseCommaBe.length === 2 && proseCommaBe.map((e) => e.path).join(",") === "app.py,helper.py" &&
+        proseCommaFe.total === 2 && proseCommaFe.items.map((i) => i.file).join(",") === "app.py,helper.py",
+        `taskplan 26u: splits comma-separated file:status lists cleanly while keeping prose commas & decimals intact (be=${JSON.stringify(parsed26uBe.map((e) => e.path))}, prose=${JSON.stringify(proseCommaBe.map((e) => e.path))})`,
+      );
+
       // 26p) Folder-only plan placeholder + "None yet" openIssue: auto-populates written files live and hides placeholder issue
       a26.setTaskState({
         objective: "Build Neural Network Studio",
