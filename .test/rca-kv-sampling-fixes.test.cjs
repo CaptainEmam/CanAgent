@@ -2113,6 +2113,59 @@ const baseCfg = {
           st27q && st27q.openIssue === "" && a27q.turnOutcome === "completed",
           `verify 27q: redundancy-blocked 3rd run of passing test keeps openIssue empty & turnOutcome completed (issue=${JSON.stringify(st27q?.openIssue)}, outcome=${a27q.turnOutcome})`,
         );
+
+        // 27r) Full Agent → ui.toolDone → EvidenceTracker flow for `run_tests` (general exec outputPreview)
+        const ev27r = new EvidenceTracker(tmpSub);
+        let seq27r = 0;
+        let lastId27r = 0;
+        const openIds27r = [];
+        const ui27r = {
+          ...noopUi,
+          toolStarted(name, args) {
+            const id = `rt_${++lastId27r}`;
+            openIds27r.push({ id, name });
+            ev27r.feed({ type: "tool-start", id, name, args });
+          },
+          toolDone(name, _args, _trunc, meta) {
+            const idx = openIds27r.findIndex((x) => x.name === name);
+            const id = idx >= 0 ? openIds27r.splice(idx, 1)[0].id : `rt_${++lastId27r}`;
+            ev27r.feed({ type: "tool-done", id, seq: ++seq27r, meta });
+          },
+        };
+        const a27r = new Agent({
+          ...DEFAULTS,
+          nativeTools: true,
+          permissions: { bash: "allow", write: "allow", edit: "allow" },
+          subagents: { mode: "explorer", maxWorkers: 2, isolateWorktrees: false, reviewerReadOnly: true },
+        }, ui27r);
+        let rStep = 0;
+        a27r.setTaskState({ objective: "Run tests e2e", files: "tests/test_smoke.py: pending", nextStep: "Write test", openIssue: "" });
+        a27r.provider = {
+          chatTools: async () => {
+            if (rStep === 0) {
+              rStep++;
+              return { content: "", toolCalls: [{ id: "r1", name: "write", args: { path: "tests/test_smoke.py", content: "def test_ok():\n    assert 1 + 1 == 2\n" } }] };
+            }
+            if (rStep === 1) {
+              rStep++;
+              return { content: "", toolCalls: [{ id: "r2", name: "run_tests", args: { path: "tests/test_smoke.py", full: true } }] };
+            }
+            return { content: "All tests passed successfully.", toolCalls: [] };
+          },
+          chatToolsStream: async (_m, _t, onDelta) => {
+            const r = await a27r.provider.chatTools();
+            if (r.content) onDelta(r.content);
+            return r;
+          },
+        };
+        await a27r.run("Create and verify tests/test_smoke.py");
+        ev27r.finalTextNote("All tests passed successfully.");
+        ev27r.feed({ type: "done", outcome: a27r.turnOutcome, mode: "build" });
+        const snap27r = ev27r.snapshot();
+        assert(
+          snap27r.kind === "verified" && snap27r.greenLive === true && snap27r.badge === null && /passed/i.test(snap27r.status),
+          `evidence 27r: real Agent run_tests emits outputPreview and turns Evidence Card green Verified (got: ${JSON.stringify({ kind: snap27r.kind, status: snap27r.status, badge: snap27r.badge })})`,
+        );
       } finally {
         setWorkspace(prevW27);
       }

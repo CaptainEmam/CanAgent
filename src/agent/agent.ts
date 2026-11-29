@@ -4562,12 +4562,14 @@ export class Agent {
           }
         }
       }
-      // UX 2.1 — terminal rows render their REAL output in the UI: thread an
-      // output excerpt through meta (never sent to the model, UI-only).
-      // EVIDENCE CARD (بند ب): the excerpt keeps HEAD + TAIL — the exit-code
-      // line and test summaries ("12 passed") live at the END of outputs.
+      // UX 2.1 — execution/runner rows render their REAL output in the UI &
+      // feed EvidenceTracker: thread a compact outputPreview (head + preserved
+      // test-summary line + tail) for ALL command/test runner tools (bash,
+      // run_tests, pyrun) unless the tool already supplied its own outputPreview.
       const __out = String(result.output ?? "");
-      const uiMeta = call.name === "bash"
+      const hasExplicitPreview = typeof (result.meta as { outputPreview?: unknown } | undefined)?.outputPreview === "string";
+      const isExecPreviewTool = call.name === "bash" || call.name === "run_tests" || call.name === "pyrun";
+      const uiMeta = isExecPreviewTool && !hasExplicitPreview
         ? { ...(result.meta ?? {}), outputPreview: buildBashOutputPreview(__out) }
         : result.meta;
       ui.toolDone(call.name, call.args, result.truncated === true, uiMeta);
