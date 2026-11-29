@@ -133,12 +133,15 @@
         return;
       }
       if ((name === "browser_snapshot" || name === "browser_screenshot") && this.browserNavLocal) {
+        const out = typeof meta.outputPreview === "string" ? meta.outputPreview : "";
+        const domFailed = meta.domHealthOk === false || /\[DOM HEALTH\]\s*ISSUES DETECTED/i.test(out);
         this.verifications.push({
           cmd: name,
-          exitOk: true,
-          summary: "browser check",
+          exitOk: !domFailed,
+          summary: domFailed ? "DOM/console errors detected" : "browser check",
           seq: ev.seq ?? 0,
         });
+        if (domFailed) this.lastFailPreview = out;
         return;
       }
       if (name === "run_tests") {

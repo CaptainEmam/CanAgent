@@ -20,10 +20,16 @@ const PAGE = `<!doctype html><html><head><title>CanAgent Test Page</title></head
 </body></html>`;
 
 (async () => {
+  const BROKEN_PAGE = `<!doctype html><html><head><title>Broken DOM Page</title></head><body>
+<h1>Broken Shop</h1>
+<img src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==" style="display:none" alt="hidden1"/>
+<script>nonExistentInitFn();</script>
+</body></html>`;
+
   // local test server
   const server = http.createServer((req, res) => {
     res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
-    res.end(PAGE);
+    res.end(req.url === "/broken" ? BROKEN_PAGE : PAGE);
   });
   await new Promise((r) => server.listen(0, "127.0.0.1", r));
   const port = server.address().port;
@@ -131,6 +137,26 @@ const PAGE = `<!doctype html><html><head><title>CanAgent Test Page</title></head
       await browserPanelInput("click", { x: 160, y: 118 }); // the fixed button's center
       const s2 = await byName("browser_snapshot").run({}, ctx);
       assert(s2.output.includes("count: 1"), `panel click REALLY lands (got: ${s2.output.split("\n").find((l) => l.includes("count")) || "no status"})`);
+    }
+
+    // (n) LIVE DOM HEALTH: clean page reports OK; broken page catches real JS exception + hidden <img>
+    {
+      await byName("browser_navigate").run({ url }, ctx);
+      const cleanSnap = await byName("browser_snapshot").run({}, ctx);
+      assert(
+        cleanSnap.output.includes("[DOM HEALTH] OK") && cleanSnap.meta && cleanSnap.meta.domHealthOk === true,
+        `live DOM HEALTH OK on clean page (got: ${cleanSnap.meta && cleanSnap.meta.outputPreview})`,
+      );
+      await byName("browser_navigate").run({ url: url + "broken" }, ctx);
+      const brokenSnap = await byName("browser_snapshot").run({}, ctx);
+      assert(
+        brokenSnap.output.includes("[DOM HEALTH] ISSUES DETECTED:") &&
+          brokenSnap.output.includes("nonExistentInitFn") &&
+          brokenSnap.output.includes("hidden or zero-sized") &&
+          brokenSnap.meta &&
+          brokenSnap.meta.domHealthOk === false,
+        `live DOM HEALTH catches uncaught JS ReferenceError + all-hidden <img> (got: ${brokenSnap.meta && brokenSnap.meta.outputPreview})`,
+      );
     }
 
     // (h) plan-mode mutating names exist for the agent gate (static contract)

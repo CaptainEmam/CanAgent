@@ -198,5 +198,72 @@ for (const nonVerify of ["python _diag.py", "echo 200", "curl https://example.co
   assert(s.status === "Verified: 19 passed · exit 0", `Evidence Card renders exact test count instead of generic exit code (got: ${s.status})`);
 }
 
+// 13. Browser DOM Health formatter + EvidenceTracker pass/fail wiring
+{
+  const { formatDomHealthReport } = require("../dist/plugins/browser/cdp.js");
+  const okRes = formatDomHealthReport({
+    consoleErrors: [],
+    bodyTextLen: 420,
+    totalImgs: 6,
+    visibleImgs: 6,
+    brokenImgs: [],
+    hiddenImgs: 0,
+    overflowPx: 0,
+  });
+  assert(!okRes.hasCriticalIssues && okRes.text.includes("[DOM HEALTH] OK") && okRes.text.includes("6/6 images"), `formatDomHealthReport OK: ${okRes.text}`);
+
+  const modalRes = formatDomHealthReport({
+    consoleErrors: [],
+    bodyTextLen: 300,
+    totalImgs: 5,
+    visibleImgs: 4,
+    brokenImgs: [],
+    hiddenImgs: 1,
+    overflowPx: 0,
+  });
+  assert(!modalRes.hasCriticalIssues && modalRes.text.includes("1 hidden/offscreen"), "partial hidden image (modal/drawer) stays informational OK");
+
+  const failRes = formatDomHealthReport({
+    consoleErrors: ["ReferenceError: renderCart is not defined (line 42)"],
+    bodyTextLen: 200,
+    totalImgs: 10,
+    visibleImgs: 0,
+    brokenImgs: ["missing.png"],
+    hiddenImgs: 10,
+    overflowPx: 0,
+  });
+  assert(
+    failRes.hasCriticalIssues &&
+    failRes.text.includes("[DOM HEALTH] ISSUES DETECTED:") &&
+    failRes.text.includes("ReferenceError: renderCart") &&
+    failRes.text.includes("Broken images (1/10)") &&
+    failRes.text.includes("All 10 <img>"),
+    "formatDomHealthReport flags JS errors, broken images, and all-hidden images",
+  );
+
+  // EvidenceTracker marks local browser_snapshot FAILED when DOM HEALTH reports issues, and VERIFIED once clean
+  const tFail = new EvidenceTracker();
+  tFail.feed({ type: "tool-start", id: "w1", name: "write", args: { path: "index.html" } });
+  tFail.feed({ type: "tool-done", id: "w1", seq: 2, meta: { add: 100, del: 0 } });
+  tFail.feed({ type: "tool-start", id: "n1", name: "browser_navigate", args: { url: "http://127.0.0.1:8123/" } });
+  tFail.feed({ type: "tool-done", id: "n1", seq: 4, meta: {} });
+  tFail.feed({ type: "tool-start", id: "s1", name: "browser_snapshot", args: {} });
+  tFail.feed({ type: "tool-done", id: "s1", seq: 6, meta: { outputPreview: failRes.text, domHealthOk: false } });
+  tFail.feed({ type: "done", outcome: "completed", mode: "build" });
+  const snapFail = tFail.snapshot();
+  assert(snapFail.kind === "failed" && !snapFail.greenLive && snapFail.cause.includes("ReferenceError"), `EvidenceTracker fails on broken DOM/console snapshot (got: ${snapFail.kind}, ${snapFail.status})`);
+
+  const tOk = new EvidenceTracker();
+  tOk.feed({ type: "tool-start", id: "w1", name: "write", args: { path: "index.html" } });
+  tOk.feed({ type: "tool-done", id: "w1", seq: 2, meta: { add: 100, del: 0 } });
+  tOk.feed({ type: "tool-start", id: "n1", name: "browser_navigate", args: { url: "http://127.0.0.1:8123/" } });
+  tOk.feed({ type: "tool-done", id: "n1", seq: 4, meta: {} });
+  tOk.feed({ type: "tool-start", id: "s1", name: "browser_snapshot", args: {} });
+  tOk.feed({ type: "tool-done", id: "s1", seq: 6, meta: { outputPreview: okRes.text, domHealthOk: true } });
+  tOk.feed({ type: "done", outcome: "completed", mode: "build" });
+  const snapOk = tOk.snapshot();
+  assert(snapOk.kind === "verified" && snapOk.greenLive, "EvidenceTracker verifies clean DOM HEALTH browser_snapshot");
+}
+
 console.log(fail === 0 ? `\nALL ${pass} PASS` : `\n${fail} FAILED / ${pass} PASS`);
 process.exit(fail === 0 ? 0 : 1);

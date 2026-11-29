@@ -219,6 +219,64 @@ export function isNavigableUrl(url: string): boolean {
   return /^(https?:\/\/|about:)/i.test(String(url ?? "").trim());
 }
 
+export interface DomHealthReport {
+  consoleErrors: string[];
+  bodyTextLen: number;
+  totalImgs: number;
+  visibleImgs: number;
+  brokenImgs: string[];
+  hiddenImgs: number;
+  overflowPx: number;
+}
+
+/** Format a compact, model-readable `[DOM HEALTH]` summary from real rendered
+ *  DOM + CDP console/exception diagnostics. Critical issues (uncaught JS /
+ *  console errors, broken images, ALL images hidden/0x0, or blank page) set
+ *  `hasCriticalIssues = true`; partial hidden images (e.g. modals/carousels)
+ *  and mild overflow stay informational so healthy pages never false-fail. */
+export function formatDomHealthReport(h: DomHealthReport): { text: string; hasCriticalIssues: boolean } {
+  const issues: string[] = [];
+  if (h.consoleErrors.length > 0) {
+    const sample = h.consoleErrors
+      .slice(0, 3)
+      .map((e) => e.replace(/\s+/g, " ").trim().slice(0, 140))
+      .join(" | ");
+    const more = h.consoleErrors.length > 3 ? ` (+${h.consoleErrors.length - 3} more)` : "";
+    issues.push(`- JS/Console errors (${h.consoleErrors.length}): ${sample}${more}`);
+  }
+  if (h.brokenImgs.length > 0) {
+    const sample = h.brokenImgs.slice(0, 3).join(", ");
+    const more = h.brokenImgs.length > 3 ? ` (+${h.brokenImgs.length - 3} more)` : "";
+    issues.push(`- Broken images (${h.brokenImgs.length}/${h.totalImgs}): ${sample}${more}`);
+  }
+  if (h.totalImgs > 0 && h.visibleImgs === 0 && h.hiddenImgs > 0) {
+    issues.push(
+      `- All ${h.totalImgs} <img> element(s) are hidden or zero-sized (check display:none / visibility / CSS sizing)`,
+    );
+  }
+  if (h.bodyTextLen === 0 && h.visibleImgs === 0) {
+    issues.push("- Blank page: document.body has no visible text or images");
+  }
+
+  const notes: string[] = [];
+  if (h.hiddenImgs > 0 && h.visibleImgs > 0) notes.push(`${h.hiddenImgs} hidden/offscreen img(s)`);
+  if (h.overflowPx > 24) notes.push(`horizontal overflow +${h.overflowPx}px`);
+
+  if (issues.length > 0) {
+    if (notes.length) issues.push(`- Layout notes: ${notes.join("; ")}`);
+    return {
+      text: "[DOM HEALTH] ISSUES DETECTED:\n" + issues.join("\n"),
+      hasCriticalIssues: true,
+    };
+  }
+  const imgPart = h.totalImgs > 0 ? `, ${h.visibleImgs}/${h.totalImgs} images loaded & visible` : "";
+  const notePart = notes.length ? ` (${notes.join("; ")})` : "";
+  return {
+    text: `[DOM HEALTH] OK — 0 JS/console errors${imgPart}${notePart}`,
+    hasCriticalIssues: false,
+  };
+}
+
 export class CdpBrowser {
   private proc: ChildProcess | null = null;
   private ws: WsLike | null = null;
@@ -228,6 +286,8 @@ export class CdpBrowser {
   private eventHandlers = new Map<string, Array<(params: Record<string, unknown>, sessionId?: string) => void>>();
   private sessions = new Map<string, string>(); // targetId → flattened sessionId
   private snapshotEnabled = new Set<string>();
+  private consoleErrors = new Map<string, string[]>(); // sessionId → captured JS/console/log errors
+  private errorListenersWired = false;
   private stderrTail = "";
   private dead = false;
   private screencastOff: (() => void) | null = null;
@@ -613,7 +673,65 @@ export class CdpBrowser {
   async closeTab(targetId: string): Promise<void> {
     await this.httpJson(`/json/close/${targetId}`);
     const sid = this.sessions.get(targetId);
-    if (sid) this.sessions.delete(targetId);
+    if (sid) {
+      this.sessions.delete(targetId);
+      this.consoleErrors.delete(sid);
+    }
+  }
+
+  private recordConsoleError(sessionId: string | undefined, msg: string): void {
+    if (!sessionId) return;
+    const clean = String(msg || "").replace(/\s+/g, " ").trim().slice(0, 260);
+    if (!clean) return;
+    let list = this.consoleErrors.get(sessionId);
+    if (!list) {
+      list = [];
+      this.consoleErrors.set(sessionId, list);
+    }
+    if (list[list.length - 1] === clean) return; // dedup consecutive identical errors
+    if (list.length < 25) list.push(clean);
+  }
+
+  private ensureErrorListeners(): void {
+    if (this.errorListenersWired) return;
+    this.errorListenersWired = true;
+    this.on("Runtime.exceptionThrown", (params, sid) => {
+      const det = (params.exceptionDetails ?? {}) as {
+        text?: string;
+        lineNumber?: number;
+        exception?: { description?: string; value?: unknown };
+      };
+      const raw =
+        det.exception?.description ||
+        (det.exception?.value !== undefined ? String(det.exception.value) : "") ||
+        det.text ||
+        "Uncaught JS exception";
+      const firstLine = String(raw).split(/\r?\n/)[0] || "Uncaught JS exception";
+      const loc = typeof det.lineNumber === "number" ? ` (line ${det.lineNumber + 1})` : "";
+      this.recordConsoleError(sid, `${firstLine}${loc}`);
+    });
+    this.on("Runtime.consoleAPICalled", (params, sid) => {
+      if (params.type !== "error") return;
+      const args = Array.isArray(params.args)
+        ? (params.args as Array<{ value?: unknown; description?: string; type?: string }>)
+        : [];
+      const text = args
+        .map((a) => (a.value !== undefined ? String(a.value) : a.description || a.type || ""))
+        .filter(Boolean)
+        .join(" ");
+      this.recordConsoleError(sid, text || "console.error");
+    });
+    this.on("Log.entryAdded", (params, sid) => {
+      const entry = (params.entry ?? {}) as { level?: string; text?: string; url?: string };
+      if (entry.level !== "error") return;
+      const msg = entry.text || "Browser log error";
+      const src = entry.url ? ` (${entry.url.slice(0, 90)})` : "";
+      this.recordConsoleError(sid, `${msg}${src}`);
+    });
+  }
+
+  getConsoleErrors(sessionId: string): string[] {
+    return [...(this.consoleErrors.get(sessionId) ?? [])];
   }
 
   /** Attach (flatten) to a target and return its session id. Page domains
@@ -621,11 +739,14 @@ export class CdpBrowser {
   async attach(targetId: string): Promise<string> {
     const known = this.sessions.get(targetId);
     if (known) return known;
+    this.ensureErrorListeners();
     const res = await this.send<{ sessionId: string }>("Target.attachToTarget", { targetId, flatten: true });
     const sessionId = res.sessionId;
     this.sessions.set(targetId, sessionId);
+    this.consoleErrors.set(sessionId, []);
     await this.send("Page.enable", {}, sessionId);
     await this.send("Runtime.enable", {}, sessionId);
+    try { await this.send("Log.enable", {}, sessionId); } catch { /* best-effort across CDP builds */ }
     // STEALTH (browser upgrade request): inject before ANY page script runs,
     // on every future navigation of this tab — OWNED LAUNCHES ONLY (F12). A
     // connect-mode tab is the USER'S OWN page in their real Chrome; patching
@@ -757,6 +878,7 @@ export class CdpBrowser {
         off.fn = this.on("Page.loadEventFired", (_p, sid) => { if (sid === sessionId) resolve(); });
         setTimeout(resolve, timeoutMs); // grace: never hang on never-loading pages
       });
+      this.consoleErrors.set(sessionId, []); // fresh error bucket for the new page
       const res = await this.send<{ errorText?: string }>("Page.navigate", { url }, sessionId, timeoutMs);
       if (res.errorText) throw new ToolError(`navigation failed: ${res.errorText}`);
       await loaded;
@@ -984,6 +1106,60 @@ export class CdpBrowser {
       truncated = true;
     }
     return { text, refs, url: info.url, title: info.title, truncated };
+  }
+
+  /** Inspect rendered DOM health (images loaded/visible/hidden, blank body,
+   *  horizontal overflow) + captured CDP JS/console/resource errors. */
+  async captureDomHealth(sessionId: string): Promise<DomHealthReport> {
+    const consoleErrors = this.getConsoleErrors(sessionId);
+    const fallback: DomHealthReport = {
+      consoleErrors,
+      bodyTextLen: 1,
+      totalImgs: 0,
+      visibleImgs: 0,
+      brokenImgs: [],
+      hiddenImgs: 0,
+      overflowPx: 0,
+    };
+    try {
+      const data = await this.eval<Record<string, unknown>>(
+        sessionId,
+        `(() => {
+          const body = document.body;
+          const bodyTextLen = body ? (body.innerText || "").trim().length : 0;
+          const imgs = Array.from(document.querySelectorAll("img"));
+          let visibleImgs = 0;
+          let hiddenImgs = 0;
+          const brokenImgs = [];
+          for (const img of imgs) {
+            const st = window.getComputedStyle(img);
+            const r = img.getBoundingClientRect();
+            const isHidden = st.display === "none" || st.visibility === "hidden" || st.opacity === "0" || (r.width === 0 && r.height === 0);
+            const isBroken = Boolean(img.getAttribute("src")) && img.complete && img.naturalWidth === 0;
+            if (isBroken && brokenImgs.length < 10) {
+              brokenImgs.push((img.getAttribute("src") || img.alt || "(img)").slice(0, 80));
+            }
+            if (isHidden) hiddenImgs++;
+            else if (!isBroken) visibleImgs++;
+          }
+          const de = document.documentElement;
+          const overflowPx = de ? Math.max(0, Math.round(de.scrollWidth - window.innerWidth)) : 0;
+          return { bodyTextLen, totalImgs: imgs.length, visibleImgs, brokenImgs, hiddenImgs, overflowPx };
+        })()`,
+      );
+      if (!data || typeof data !== "object") return fallback;
+      return {
+        consoleErrors,
+        bodyTextLen: Number(data.bodyTextLen ?? 0) || 0,
+        totalImgs: Number(data.totalImgs ?? 0) || 0,
+        visibleImgs: Number(data.visibleImgs ?? 0) || 0,
+        brokenImgs: Array.isArray(data.brokenImgs) ? data.brokenImgs.map(String) : [],
+        hiddenImgs: Number(data.hiddenImgs ?? 0) || 0,
+        overflowPx: Number(data.overflowPx ?? 0) || 0,
+      };
+    } catch {
+      return fallback;
+    }
   }
 
   /** PNG screenshot of the tab; returns base64 (tools write the file). */

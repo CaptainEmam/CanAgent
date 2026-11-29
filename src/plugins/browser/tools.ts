@@ -11,7 +11,7 @@ import path from "node:path";
 import type { Tool, ToolContext, ToolResult } from "../../types";
 import { ToolError } from "../../types";
 import { installDataDir } from "../../util/installkey";
-import { CdpBrowser, type DomRef } from "./cdp";
+import { CdpBrowser, formatDomHealthReport, type DomRef } from "./cdp";
 
 export interface BrowserToolOpts {
   headless: () => boolean;
@@ -161,7 +161,13 @@ export function makeBrowserTools(opts: BrowserToolOpts): Tool[] {
       const snap = await b.captureDomSnapshot(sessionId);
       refs = snap.refs;
       refsTargetId = targetId;
-      return { output: snap.text, truncated: snap.truncated };
+      const health = await b.captureDomHealth(sessionId);
+      const healthFmt = formatDomHealthReport(health);
+      return {
+        output: snap.text + "\n\n" + healthFmt.text,
+        truncated: snap.truncated,
+        meta: { outputPreview: healthFmt.text, domHealthOk: !healthFmt.hasCriticalIssues },
+      };
     },
   });
 
