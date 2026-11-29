@@ -179,5 +179,24 @@ for (const nonVerify of ["python _diag.py", "echo 200", "curl https://example.co
   assert(tBad.snapshot().kind === "failed" && !tBad.snapshot().greenLive, "UI EvidenceTracker rejects Python urllib HTTP 500");
 }
 
+// 12. buildBashOutputPreview preserves test summary even when long trailing stderr warnings push it out of tail
+{
+  const longOutput =
+    "stdout:\n" +
+    "collecting ... collected 19 items\n" +
+    "tests/test_app.py::test_case PASSED\n".repeat(16) +
+    "============================= 19 passed in 0.40s ==============================\n" +
+    "stderr:\n" +
+    "DeprecationWarning: some very long trailing framework warning text. ".repeat(12) +
+    "\nexit code: 0 (success)";
+  const preview = ev.buildBashOutputPreview(longOutput);
+  assert(preview.includes("19 passed in 0.40s") && preview.includes("exit code: 0 (success)"), "buildBashOutputPreview keeps test summary despite long trailing stderr warnings");
+  const t = new EvidenceTracker();
+  t.feed({ type: "tool-start", id: "b1", name: "bash", args: { command: "python -m pytest -v" } });
+  t.feed({ type: "tool-done", id: "b1", seq: 2, meta: { outputPreview: preview } });
+  const s = t.snapshot();
+  assert(s.status === "Verified: 19 passed · exit 0", `Evidence Card renders exact test count instead of generic exit code (got: ${s.status})`);
+}
+
 console.log(fail === 0 ? `\nALL ${pass} PASS` : `\n${fail} FAILED / ${pass} PASS`);
 process.exit(fail === 0 ? 0 : 1);

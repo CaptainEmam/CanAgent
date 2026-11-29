@@ -50,6 +50,7 @@ import {
   DEGENERATE_FINAL_RE,
   thoughtToolSummary,
   INSTALL_CMD_RE,
+  buildBashOutputPreview,
 } from "./evidence";
 import { AdaptiveThinkingController } from "./adaptive-thinking";
 import { rotateGoalAnchor, completedTasksNote, unfinishedTasksNote, compactSystemPrompt, INITIAL_GOAL_STATE, type GoalAnchorState } from "./goal-anchor";
@@ -4567,7 +4568,7 @@ export class Agent {
       // line and test summaries ("12 passed") live at the END of outputs.
       const __out = String(result.output ?? "");
       const uiMeta = call.name === "bash"
-        ? { ...(result.meta ?? {}), outputPreview: __out.length <= 600 ? __out : __out.slice(0, 350) + "\n…(mid output elided)…\n" + __out.slice(-250) }
+        ? { ...(result.meta ?? {}), outputPreview: buildBashOutputPreview(__out) }
         : result.meta;
       ui.toolDone(call.name, call.args, result.truncated === true, uiMeta);
       // book a successful execution for the turn-level redundancy guard

@@ -54,6 +54,30 @@ export const INSTALL_CMD_RE =
 
 /* ── output predicates (moved VERBATIM from their inline sites) ───────── */
 
+/** Build a compact UI outputPreview for bash/test runs (≤ ~750 chars).
+ *  Keeps head + tail AND preserves the last matching test-summary line if a
+ *  trailing stderr warning block pushed it out of the tail window. */
+const TEST_SUMMARY_LINE_RE =
+  /\b(?:\d+\s+passed(?:,\s*\d+\s+failed)?|\d+\s+failed|\d+\s+errors?|Ran\s+\d+\s+tests?|Tests:\s+\d+|\d+\s+passing)\b/i;
+
+export function buildBashOutputPreview(output: string): string {
+  const s = String(output ?? "");
+  if (s.length <= 600) return s;
+  const head = s.slice(0, 350);
+  const tail = s.slice(-250);
+  const kept = head + "\n" + tail;
+  if (!TEST_SUMMARY_LINE_RE.test(kept)) {
+    const lines = s.split(/\r?\n/);
+    for (let i = lines.length - 1; i >= 0; i--) {
+      const ln = lines[i].trim();
+      if (ln && TEST_SUMMARY_LINE_RE.test(ln)) {
+        return head + "\n…(mid output elided)…\n" + ln.slice(0, 140) + "\n…\n" + tail;
+      }
+    }
+  }
+  return head + "\n…(mid output elided)…\n" + tail;
+}
+
 /** The bash tool's success stamp (the ONE canonical success marker). */
 export function exitOk(output: string): boolean {
   return output.includes("exit code: 0 (success)");
