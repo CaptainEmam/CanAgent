@@ -75,7 +75,7 @@ const baseCfg = {
     assert(!/pending/.test(s.files), "R4: no pending left for verified set");
   }
   {
-    // in-progress statuses are also liftable; unknown custom statuses pass through
+    // in-progress statuses are liftable; unknown non-canonical statuses normalize to pending (edb4846 strict enum)
     const a = new Agent({ ...baseCfg }, ui());
     a.setTaskState({
       objective: "x",
@@ -83,10 +83,10 @@ const baseCfg = {
       nextStep: "",
       openIssue: "",
     });
-    a["markTaskFilesDone"](["a.py", "b.py"]);
+    a["markTaskFilesDone"](["a.py"]);
     const s = a.getTaskState();
     assert(s.files.includes("a.py: done"), "R4: 'in progress' → done");
-    assert(s.files.includes("b.py: awaiting review"), "R4: custom status passes through untouched");
+    assert(s.files.includes("b.py: pending"), "R4: unknown custom status canonicalized to pending");
   }
   {
     // no task state → silent no-op (never throws)
@@ -96,12 +96,12 @@ const baseCfg = {
     assert(!threw, "R4: no taskState → no-op without throwing");
   }
   {
-    // files string with a colon INSIDE a windows path (C:\x) still parses
+    // files string with a colon INSIDE a windows path (C:\x) preserves drive letter & normalizes slashes
     const a = new Agent({ ...baseCfg }, ui());
     a.setTaskState({ objective: "parse windows paths", files: "C:\\proj\\a.py: pending; b.py: pending", nextStep: "", openIssue: "" });
     a["markTaskFilesDone"](["C:\\proj\\a.py"]);
     const s = a.getTaskState();
-    assert(s.files.includes("C:\\proj\\a.py: done"), "R4: lastIndexOf(':') keeps windows drive paths intact");
+    assert(s.files.includes("C:/proj/a.py: done"), "R4: Windows drive letter preserved and slashes normalized");
     assert(s.files.includes("b.py: pending"), "R4: unverified sibling stays pending");
   }
 

@@ -133,19 +133,36 @@ function scriptedAgent(script) {
   assert(h8.some((m) => m.content.includes("never reached")), "V8 churn: supervisor redirect continues the loop (scripted round ran)");
   assert(ui.warns.some((w) => w.includes("directed to read and preserve architecture")), "V8 churn: supervisor redirect warning to the user");
 
-  /* ── V8b: churn resets on a PASSING run between edits ──────────────── */
+  /* ── V8b: churn resets ONLY on a REAL passing verification (21bf1dd),
+   *         NOT on trivial print probes like `echo` ─────────────────── */
   ui.warns.length = 0;
   const a8b = scriptedAgent([
     editOn("reset-1"),
-    '<mtool>\n{"name":"bash","args":{"command":"echo churn-reset"}}\n</mtool>',
+    '<mtool>\n{"name":"bash","args":{"command":"python -m pytest -q"}}\n</mtool>',
     editOn("reset-2"),
-    editOn("reset-3"),  // only 2 consecutive since the reset → NO pause
+    editOn("reset-3"),  // only 2 consecutive since real passing test → NO pause
     "done, no pause fired.",
   ]);
+  a8b.tools.set("bash", {
+    spec: a8b.tools.get("bash").spec,
+    run: async () => ({ output: "stdout:\n1 passed in 0.05s\nexit code: 0 (success)" }),
+  });
   await a8b.run("V8b churn reset");
   const h8b = a8b.visibleMessages();
-  assert(!h8b.some((m) => m.content.includes("PAUSE: your last 3 write/edit rounds")), "V8b passing run between edits resets the churn counter (no false PAUSE)");
-  assert(h8b.some((m) => m.role === "user" && m.content.includes("churn-reset")), "V8b bash success observed");
+  assert(!h8b.some((m) => m.content.includes("PAUSE: your last 3 write/edit rounds")), "V8b passing verification between edits resets the churn counter (no false PAUSE)");
+  assert(h8b.some((m) => m.role === "user" && m.content.includes("1 passed")), "V8b passing test output observed");
+
+  // Companion 21bf1dd check: trivial `echo` print probe does NOT erase churn streak
+  const a8bProbe = scriptedAgent([
+    editOn("probe-1"),
+    '<mtool>\n{"name":"bash","args":{"command":"echo churn-reset"}}\n</mtool>',
+    editOn("probe-2"),
+    editOn("probe-3"),
+    "paused as expected.",
+  ]);
+  await a8bProbe.run("V8b print probe does not reset churn");
+  const h8bProbe = a8bProbe.visibleMessages();
+  assert(h8bProbe.some((m) => m.content.includes("PAUSE: your last 3 write/edit rounds")), "V8b-probe trivial echo does NOT reset edit churn counter (21bf1dd contract)");
 
   /* ── V13: double-escaped writer rescue (real session disease) ───────── */
   const rescueBody = "<mtool>\n" + String.raw`{"name":"write","args":{"content":"print(\"rescued\")\n    x = 1\n","path\":\"bf_rescue.py\"}}`  + "\n</mtool>";

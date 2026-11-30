@@ -2,7 +2,8 @@
 const fs = require("fs");
 const { Agent } = require("../dist/agent/agent.js");
 const { loadConfig } = require("../dist/config.js");
-const assert = (c, n) => console.log((c ? "PASS" : "FAIL") + "  " + n);
+let failCount = 0;
+const assert = (c, n) => { if (!c) failCount++; console.log((c ? "PASS" : "FAIL") + "  " + n); };
 
 /* GUARD: ui/app.js ships as-is (no build step) — a syntax error there kills the
  * ENTIRE renderer wiring (live: a stray TS annotation froze the whole app with
@@ -1129,9 +1130,12 @@ function scriptedAgent(script) {
     assert(h31.some(m => m.content.includes("Created .test/.t-noop.txt")), "noop: first write created the file");
     assert(h31.some(m => m.content.includes("OK — no change")), "noop: FIRST identical rewrite is a friendly success");
     // the 3rd identical write is blocked EARLIER by the duplicate-success
-    // churn guard (successSig ledger) — T6 synergy: the tool-level hard
-    // rejection stays as the backstop for paths that bypass that ledger.
-    assert(h31.some(m => m.content.includes("already ran successfully 2 times")), "noop: 3rd identical rewrite blocked by the success-churn guard");
+    // churn guard (successSig ledger) — 21bf1dd emits EDIT OSCILLATION DETECTED
+    // for mutating write/edit repeats instead of the generic read/pip message.
+    assert(
+      h31.some(m => m.content.includes("EDIT OSCILLATION DETECTED") && m.content.includes("already ran 2 times")),
+      "noop: 3rd identical rewrite blocked by the success-churn oscillation guard",
+    );
     try { require("fs").unlinkSync(".test/.t-noop.txt"); } catch { /* */ }
   }
   /* 35) command-loop feedback carries the REAL error excerpt (live: pytest
@@ -1717,7 +1721,7 @@ function scriptedAgent(script) {
   {
     const mk = (n, text) => `<mtool>\n{"name":"write","args":{"path":".test/.t-batch${n}.txt","content":"${text}"}}\n</mtool>`;
     const ui57 = { assistantStreamStart() { return { onDelta() {}, end() {} }; }, toolStarted() {}, toolStatus() {}, toolDone() {}, toolError() {}, warns: [], warn(m) { this.warns.push(m); }, approveTool: async () => true, renderMarkdown() {} };
-    const g57 = new Agent({ ...cfg, model: "koboldcpp/gpt-oss-20b-F16", nativeTools: false }, ui57);
+    const g57 = new Agent({ ...cfg, model: "koboldcpp/gpt-oss-20b-F16", nativeTools: false, subagents: { mode: "explorer" } }, ui57);
     let r57 = 0;
     g57.provider = {
       chatAuto: async () => {
@@ -2247,13 +2251,24 @@ function scriptedAgent(script) {
     assert(s.kind === "error" && s.status.startsWith("Error:") && s.cause.includes("stalled mid-body"),
       "evidence-fail b) fatal → Error state with the runtime cause");
 
-    // (c) claim-without-evidence → fixed non-model cause text
+    // (c) chat-only reply without file mutations → no false failure cause;
+    //     mutated files without verification → fixed non-model cause text
     const t3 = new EvidenceTracker();
     t3.finalTextNote("تم بنجاح!");
     t3.feed({ type: "done", outcome: "completed" });
     s = t3.snapshot();
-    assert(s.cause === "No verification-class tool run exists in this turn — the success claim has no tool evidence.",
-      "evidence-fail c) claim-without-evidence → the fixed cause line (model text never quoted)");
+    assert(s.cause === null, "evidence-fail c1) chat-only reply without mutations has no failure cause");
+
+    const t3m = new EvidenceTracker();
+    t3m.feed({ type: "tool-start", id: "w3", name: "write", args: { path: "app.py" } });
+    t3m.feed({ type: "tool-done", id: "w3", seq: 2, meta: { addedLines: 5, removedLines: 0 } });
+    t3m.finalTextNote("تم بنجاح!");
+    t3m.feed({ type: "done", outcome: "completed" });
+    s = t3m.snapshot();
+    assert(
+      s.cause === "Files were changed, but no automated test, build, or HTTP check ran afterwards." && !s.cause.includes("تم بنجاح"),
+      "evidence-fail c2) mutated files without verification → fixed cause line (model text never quoted)",
+    );
 
     // (d) verified state has NO cause (nothing failed)
     const t4 = new EvidenceTracker();
@@ -2637,5 +2652,6 @@ function scriptedAgent(script) {
   }
 
   console.log("done.");
+  process.exit(failCount ? 1 : 0);
 })().catch((e) => { console.error("HARNESS ERROR:", e); process.exit(1); });
 
