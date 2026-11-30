@@ -175,11 +175,14 @@ export function makeBrowserTools(opts: BrowserToolOpts): Tool[] {
     spec: {
       name: "browser_click",
       description:
-        "[browser plugin] Click the interactive element marked [ref=N] in the LAST browser_snapshot of this tab " +
+        "[browser plugin] Click (or hover with hover=true) the interactive element marked [ref=N] in the LAST browser_snapshot of this tab " +
         "(its real screen position receives a genuine mouse event). Re-snapshot afterwards to see the result. " +
         "OVERLAYS/DIALOGS: if clicks keep landing on a popup/dialog layer (cookie banner, promo dialog, visual-search " +
         "popup), press Escape first (browser_key {key:'Escape'}) or click its [ref] close button — never keep clicking through it.",
-      parameters: { ref: "the [ref=N] number from the last browser_snapshot (required)" },
+      parameters: {
+        ref: "the [ref=N] number from the last browser_snapshot (required)",
+        hover: "true to hover without clicking (triggers CSS menus/tooltips, optional)",
+      },
       needsPermission: "browser",
     },
     run: async (args, ctx): Promise<ToolResult> => {
@@ -200,6 +203,10 @@ export function makeBrowserTools(opts: BrowserToolOpts): Tool[] {
       }
       const { b, sessionId } = await ensureSession(opts);
       const r = refs.get(n)!;
+      if (args.hover === true) {
+        await b.hoverAt(sessionId, r.x, r.y);
+        return { output: `hovered [${n}] "${r.label.slice(0, 60)}" — run browser_snapshot to observe the result.` };
+      }
       await b.clickAt(sessionId, r.x, r.y);
       return { output: `clicked [${n}] "${r.label.slice(0, 60)}" — run browser_snapshot to observe the result.` };
     },
@@ -209,27 +216,67 @@ export function makeBrowserTools(opts: BrowserToolOpts): Tool[] {
     spec: {
       name: "browser_type",
       description:
-        "[browser plugin] Type text into the page. Optionally click the element [ref=N] first to focus it " +
+        "[browser plugin] Type text into the page, pick a <select> dropdown option (select=true), or attach a workspace " +
+        "file to an <input type=\"file\"> (file_path). Optionally click element [ref=N] first to focus it " +
         "(recommended for inputs). Set submit=true to press Enter after typing.",
       parameters: {
-        text: "text to type (required)",
-        ref: "[ref=N] of the input to click first (optional)",
+        text: "text to type, or option value/label when select=true (optional when file_path is set)",
+        ref: "[ref=N] of the target input/select/file element (optional)",
         submit: "true to press Enter after typing (optional)",
+        select: "true to choose a matching <option> inside the <select> at [ref=N] (optional)",
+        file_path: "workspace-relative or absolute path inside the workspace to upload into an <input type=\"file\"> at [ref=N] (optional)",
       },
       needsPermission: "browser",
     },
     run: async (args, ctx): Promise<ToolResult> => {
-      const text = String(args.text ?? "");
       const denied = await connectGate(opts, ctx);
       if (denied) return { output: denied };
 
-      if (!text) return { output: "ERROR: browser_type needs {\"text\":\"…\"}" };
-      const { b, sessionId } = await ensureSession(opts);
       const n = Number(args.ref);
-      if (Number.isInteger(n)) {
-        if (!refs.has(n) || refsTargetId !== currentTargetId) {
-          return { output: "ERROR: unknown or stale ref — take a fresh browser_snapshot first." };
+      const hasRef = args.ref !== undefined && args.ref !== null && String(args.ref).trim() !== "";
+      if (hasRef && (!Number.isInteger(n) || !refs.has(n) || refsTargetId !== currentTargetId)) {
+        return { output: "ERROR: unknown or stale ref — take a fresh browser_snapshot first." };
+      }
+
+      // File upload path (jailed strictly inside workspace — zero arbitrary-file exfil)
+      if (typeof args.file_path === "string" && args.file_path.trim()) {
+        if (!hasRef) {
+          return { output: "ERROR: browser_type file_path requires {\"ref\":N} pointing to the <input type=\"file\"> element." };
         }
+        const wsRoot = path.resolve(opts.workspace());
+        const resolved = path.resolve(wsRoot, args.file_path.trim());
+        const rel = path.relative(wsRoot, resolved);
+        if (rel.startsWith("..") || path.isAbsolute(rel)) {
+          return { output: "ERROR: file_path must resolve inside the workspace directory (path escape refused)." };
+        }
+        if (!fs.existsSync(resolved)) {
+          return { output: `ERROR: file_path does not exist: ${resolved}` };
+        }
+        const { b, sessionId } = await ensureSession(opts);
+        const r = refs.get(n)!;
+        await b.setFileInputAt(sessionId, r.x, r.y, resolved);
+        return { output: `attached file "${path.basename(resolved)}" to [${n}] — run browser_snapshot to observe.` };
+      }
+
+      const text = String(args.text ?? "");
+      if (!text) return { output: "ERROR: browser_type needs {\"text\":\"…\"} (or {\"file_path\":\"…\",\"ref\":N})" };
+      const { b, sessionId } = await ensureSession(opts);
+
+      // Dropdown selection (<select>)
+      if (args.select === true) {
+        if (!hasRef) return { output: "ERROR: browser_type select=true requires {\"ref\":N} of the <select> element." };
+        const r = refs.get(n)!;
+        const chosen = await b.eval<string>(
+          sessionId,
+          `((x,y,val)=>{const el=document.elementFromPoint(x,y);const sel=el&&el.closest('select');if(!sel)return 'ERR:no-select';const low=String(val).toLowerCase();const opt=Array.from(sel.options).find(o=>o.value.toLowerCase()===low||o.text.trim().toLowerCase()===low||o.text.trim().toLowerCase().includes(low));if(!opt)return 'ERR:no-option';sel.value=opt.value;sel.dispatchEvent(new Event('input',{bubbles:true}));sel.dispatchEvent(new Event('change',{bubbles:true}));return 'OK:'+opt.text.trim();})(${Math.round(r.x)},${Math.round(r.y)},${JSON.stringify(text)})`,
+        );
+        if (String(chosen).startsWith("ERR:")) {
+          return { output: `ERROR: could not select "${text}" on [${n}] (${chosen}).` };
+        }
+        return { output: `selected "${String(chosen).slice(3)}" on [${n}] — run browser_snapshot to observe.` };
+      }
+
+      if (hasRef) {
         const r = refs.get(n)!;
         await b.clickAt(sessionId, r.x, r.y);
       } else {
@@ -378,6 +425,141 @@ export function makeBrowserTools(opts: BrowserToolOpts): Tool[] {
         return { output: `closed tab ${idx}; ${rest.length} tab(s) remain.` };
       }
       return { output: `ERROR: unknown browser_tabs action "${action}" (use list|new|select|close)` };
+    },
+  });
+
+  tools.push({
+    spec: {
+      name: "browser_assert",
+      description:
+        "[browser plugin] Wait (optional wait_ms up to 10000ms) and assert real page state without arbitrary JS eval: " +
+        "visible text presence/absence, URL substring, or element existence/visibility/enabled/value by CSS selector or [ref=N]. " +
+        "Returns ASSERT PASS or ASSERT FAIL and feeds the Evidence Card.",
+      parameters: {
+        text: "substring expected in visible document.body.innerText (optional)",
+        absent_text: "substring that MUST NOT appear in visible body text (optional)",
+        url_includes: "substring expected in location.href (optional)",
+        selector: "CSS selector of target element to check (optional)",
+        ref: "[ref=N] from last browser_snapshot to check by coordinates (optional)",
+        value: "expected input .value or element textContent substring (optional, requires selector or ref)",
+        visible: "true or false — assert target element visibility (optional, requires selector or ref)",
+        enabled: "true or false — assert target element is enabled/not disabled (optional, requires selector or ref)",
+        wait_ms: "ms to poll until assertions pass before failing (optional, default 0, max 10000)",
+      },
+    },
+    run: async (args, ctx): Promise<ToolResult> => {
+      const denied = await connectGate(opts, ctx);
+      if (denied) return { output: denied };
+
+      const text = typeof args.text === "string" && args.text ? args.text : undefined;
+      const absentText = typeof args.absent_text === "string" && args.absent_text ? args.absent_text : undefined;
+      const urlIncludes = typeof args.url_includes === "string" && args.url_includes ? args.url_includes : undefined;
+      const selector = typeof args.selector === "string" && args.selector.trim() ? args.selector.trim() : undefined;
+      const hasRef = args.ref !== undefined && args.ref !== null && String(args.ref).trim() !== "";
+      const refNum = hasRef ? Number(args.ref) : NaN;
+      const value = typeof args.value === "string" ? args.value : undefined;
+      const visible = typeof args.visible === "boolean" ? args.visible : undefined;
+      const enabled = typeof args.enabled === "boolean" ? args.enabled : undefined;
+
+      if (!text && !absentText && !urlIncludes && !selector && !hasRef) {
+        return {
+          output: "ERROR: browser_assert needs at least one assertion (text, absent_text, url_includes, selector, or ref).",
+        };
+      }
+      if (hasRef && (!Number.isInteger(refNum) || !refs.has(refNum) || refsTargetId !== currentTargetId)) {
+        return { output: "ERROR: unknown or stale ref — take a fresh browser_snapshot first." };
+      }
+      const refPt = hasRef ? refs.get(refNum)! : null;
+      const waitMs = Math.max(0, Math.min(10_000, Number(args.wait_ms) || 0));
+      const { b, sessionId } = await ensureSession(opts);
+
+      const probeOnce = async (): Promise<{ ok: boolean; failures: string[]; passed: string[] }> => {
+        const payload = JSON.stringify({
+          text,
+          absentText,
+          urlIncludes,
+          selector,
+          refX: refPt ? Math.round(refPt.x) : null,
+          refY: refPt ? Math.round(refPt.y) : null,
+          value,
+          visible,
+          enabled,
+        });
+        const res = await b.eval<{ ok?: boolean; failures?: string[]; passed?: string[] }>(
+          sessionId,
+          `((q) => {
+            const failures = [];
+            const passed = [];
+            const bodyText = document.body ? (document.body.innerText || "") : "";
+            if (q.text !== undefined) {
+              if (bodyText.includes(q.text)) passed.push('text contains ' + JSON.stringify(q.text));
+              else failures.push('expected visible text ' + JSON.stringify(q.text) + ' not found');
+            }
+            if (q.absentText !== undefined) {
+              if (!bodyText.includes(q.absentText)) passed.push('text absent ' + JSON.stringify(q.absentText));
+              else failures.push('unexpected text ' + JSON.stringify(q.absentText) + ' is present');
+            }
+            if (q.urlIncludes !== undefined) {
+              if (location.href.includes(q.urlIncludes)) passed.push('url includes ' + JSON.stringify(q.urlIncludes));
+              else failures.push('url ' + JSON.stringify(location.href) + ' does not include ' + JSON.stringify(q.urlIncludes));
+            }
+            if (q.selector !== undefined || q.refX !== null) {
+              let el = null;
+              try {
+                el = q.selector !== undefined ? document.querySelector(q.selector) : document.elementFromPoint(q.refX, q.refY);
+              } catch (e) {
+                failures.push('invalid selector: ' + String(e && e.message || e));
+                return { ok: false, failures, passed };
+              }
+              if (!el) {
+                if (q.visible === false) {
+                  passed.push('element not present (visible=false)');
+                } else {
+                  failures.push('target element not found (' + (q.selector || ('ref@' + q.refX + ',' + q.refY)) + ')');
+                }
+              } else {
+                passed.push('element found');
+                const st = window.getComputedStyle(el);
+                const r = el.getBoundingClientRect();
+                const isVis = st.display !== 'none' && st.visibility !== 'hidden' && st.opacity !== '0' && (r.width > 0 || r.height > 0);
+                if (q.visible !== undefined) {
+                  if (isVis === q.visible) passed.push('visible=' + isVis);
+                  else failures.push('expected visible=' + q.visible + ', got ' + isVis);
+                }
+                const isEn = !el.disabled && el.getAttribute('aria-disabled') !== 'true';
+                if (q.enabled !== undefined) {
+                  if (isEn === q.enabled) passed.push('enabled=' + isEn);
+                  else failures.push('expected enabled=' + q.enabled + ', got ' + isEn);
+                }
+                if (q.value !== undefined) {
+                  const actual = ('value' in el && el.value !== undefined) ? String(el.value) : (el.textContent || '').trim();
+                  if (actual.includes(q.value)) passed.push('value matches ' + JSON.stringify(q.value));
+                  else failures.push('expected value ' + JSON.stringify(q.value) + ', got ' + JSON.stringify(actual.slice(0, 100)));
+                }
+              }
+            }
+            return { ok: failures.length === 0, failures, passed };
+          })(${payload})`,
+        );
+        return {
+          ok: res?.ok === true,
+          failures: Array.isArray(res?.failures) ? res.failures.map(String) : ["assertion evaluation returned empty result"],
+          passed: Array.isArray(res?.passed) ? res.passed.map(String) : [],
+        };
+      };
+
+      const deadline = Date.now() + waitMs;
+      let last = await probeOnce();
+      while (!last.ok && Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 200));
+        last = await probeOnce();
+      }
+      if (last.ok) {
+        const line = `ASSERT PASS: ${last.passed.join("; ")}`;
+        return { output: line, meta: { outputPreview: line, domHealthOk: true } };
+      }
+      const line = `ASSERT FAIL: ${last.failures.join("; ")}`;
+      return { output: line, meta: { outputPreview: line, domHealthOk: false } };
     },
   });
 

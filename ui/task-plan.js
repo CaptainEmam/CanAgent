@@ -149,7 +149,7 @@
       return { state: "active", key: "active" };
     }
     if (/^(?:created|edited|updated|modified|added|written)\b/i.test(s)) {
-      return { state: "done", key: s.includes("creat") || s.includes("add") ? "created" : "edited" };
+      return { state: "written", key: s.includes("creat") || s.includes("add") ? "created" : "edited" };
     }
     return { state: "pending", key: "pending" };
   }
@@ -206,7 +206,11 @@
     }
 
     const total = items.length;
+    // Honest progress (P1, RCA 2026-11-30): `done` counts ONLY genuinely
+    // verified items (`state === "done"`), never merely written (`created`/
+    // `edited`) files. `written` tracks files written OR verified separately.
     const done = items.filter((it) => it.state === "done").length;
+    const written = items.filter((it) => it.state === "done" || it.state === "written").length;
     const openIssueIsError = Boolean(openIssue) && isRealIssueText(openIssue);
     const hasError = items.some((it) => it.state === "error") || openIssueIsError;
     const isDone = total > 0 && done === total && !hasError;
@@ -220,6 +224,7 @@
       items,
       total,
       done,
+      written,
       pct,
       hasError,
       isDone,

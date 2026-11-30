@@ -2304,6 +2304,7 @@ html[dir="rtl"] .toast .t-bar { transform-origin: right center; }
 }
 .tp-st-ico.pending { color: var(--text-faint); }
 .tp-st-ico.active { color: var(--accent); }
+.tp-st-ico.written { color: var(--accent); opacity: 0.85; }
 .tp-st-ico.done { color: var(--success); }
 .tp-st-ico.error { color: var(--danger); }
 .tp-file {
@@ -2317,6 +2318,7 @@ html[dir="rtl"] .toast .t-bar { transform-origin: right center; }
   flex-shrink: 0;
 }
 .tp-badge.active { color: var(--accent); background: var(--accent-soft); }
+.tp-badge.written { color: var(--accent); background: var(--accent-soft); }
 .tp-badge.done { color: var(--success); background: var(--success-soft); }
 .tp-badge.error { color: var(--danger); background: var(--danger-soft); }
 .tp-pop-foot {

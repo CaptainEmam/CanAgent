@@ -6126,6 +6126,7 @@ function renderTopRightTaskPlan(state, opts) {
   };
   const iconSvg = (st) => {
     if (st === "done") return '<svg viewBox="0 0 16 16" width="13.5" height="13.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="6"/><path d="M5.4 8.2 7.2 10 10.8 6.2"/></svg>';
+    if (st === "written") return '<svg viewBox="0 0 16 16" width="13.5" height="13.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="6"/><circle cx="8" cy="8" r="2.2" fill="currentColor" stroke="none"/></svg>';
     if (st === "active") return '<svg class="ca-spin" viewBox="0 0 16 16" width="13.5" height="13.5" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="8" cy="8" r="5.5" opacity="0.22"/><path d="M13.5 8A5.5 5.5 0 0 0 8 2.5" stroke-linecap="round"/></svg>';
     if (st === "error") return '<svg viewBox="0 0 16 16" width="13.5" height="13.5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><circle cx="8" cy="8" r="6"/><path d="M5.7 5.7 10.3 10.3M10.3 5.7 5.7 10.3"/></svg>';
     return '<svg viewBox="0 0 16 16" width="13.5" height="13.5" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="8" cy="8" r="5.5" opacity="0.5"/></svg>';
@@ -6171,7 +6172,9 @@ function renderTopRightTaskPlan(state, opts) {
       const issueCls = vm.openIssueIsError ? "tp-pop-issue" : "tp-pop-note";
       const nextText = (isAr && vm.nextStep === "All planned files verified")
         ? "تم التحقق من جميع الملفات المخططة"
-        : vm.nextStep;
+        : (isAr && vm.nextStep === "Stopped — verification incomplete")
+          ? "متوقف — التحقق غير مكتمل"
+          : vm.nextStep;
       const footDir = isAr ? "rtl" : "ltr";
       footEl.innerHTML =
         (nextText ? `<div class="tp-foot-line" dir="${footDir}"><strong>${esc(nextLbl)}</strong> <bdi dir="auto">${esc(nextText)}</bdi></div>` : "") +

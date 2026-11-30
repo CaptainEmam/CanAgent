@@ -273,9 +273,12 @@ export function createReviewerSubagent(opts: ReviewerOpts): { run(): Promise<Sub
     `Your job: inspect the exact changed diff lines and touched files, verify edge cases/regressions ` +
     `(including broken UI markup/styles/scripts, invalid tags, wrong API arguments, or dead handlers), ` +
     `and run targeted tests with run_tests when appropriate. Also verify that the test suite actually exercises ` +
-    `the real application entry point / UI constructor (not only isolated helper functions or bare imports) — ` +
-    `if a GUI window, CLI entrypoint, or main app class is never instantiated/invoked in tests, flag ISSUES FOUND ` +
-    `so constructor/widget/wiring bugs are caught by real execution rather than assumed by reading. ` +
+    `the real application entry point / UI constructor AND interactive callbacks/rendering (not only isolated helper ` +
+    `functions, bare imports, or shallow hasattr/callable/assertIsNotNone checks) — if a GUI window, CLI entrypoint, ` +
+    `or main app class is never instantiated/invoked in tests, OR if GUI/DOM tests only assert hasattr/callable/isNotNone ` +
+    `without invoking real handlers, rendering, or state transitions (so broken widget APIs like CTkImage on Canvas, ` +
+    `missing colorchooser imports, or invalid dialog options go undetected), flag ISSUES FOUND so constructor, widget, ` +
+    `and runtime wiring bugs are caught by real execution rather than assumed by reading. ` +
     `Available tools: ${revNames}. You CANNOT modify files. End with a crisp verdict: PASS (no issues) or ISSUES FOUND with exact file:line findings.`;
 
   const execCall = async (name: string, args: Record<string, unknown>): Promise<string> => {

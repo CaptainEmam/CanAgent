@@ -595,7 +595,7 @@ export function errorHintFor(output: string, command?: string): string | null {
   } else if (has("PermissionError") || has("WinError 32")) {
     hint =
       "A file/process is held by another process: stop the holder by its exact PID, close other test runs, and never delete a directory your own code created as part of the task.";
-  } else if (/(?:network\s+unavailable|ConnectionRefusedError|ConnectError|APIConnectionError|URLError|ECONNREFUSED|ENOTFOUND)/i.test(output)) {
+  } else if (/\b(?:network\s+unavailable|ConnectionRefusedError|ConnectError|APIConnectionError|URLError|ECONNREFUSED|ENOTFOUND)\b/i.test(output)) {
     hint =
       "External network or service is unavailable in this environment. In unit tests, mock/patch the network or fetch function (e.g. unittest.mock.patch) instead of calling a live network or catching/swallowing the error in production code.";
   }
@@ -1580,10 +1580,11 @@ export function formatKillExit(
   elapsedMs: number,
   timeoutMs: number,
   killedByStop: boolean,
+  killedByTimeout = false,
 ): string {
   if (exitCode === 0) return "exit code: 0 (success)";
   if (killedByStop) return "exit code: ? (killed: USER STOP)";
-  if (exitSignal && elapsedMs >= timeoutMs - 750)
+  if (killedByTimeout || (exitSignal && elapsedMs >= timeoutMs - 750))
     return `exit code: ? (killed: TOOL TIMEOUT — the command hung ${Math.round(elapsedMs / 1000)}s with no exit)`;
   if (exitSignal) return `exit code: ? (killed by external signal ${exitSignal} — user stop, antivirus or system)`;
   return `exit code: ${exitCode ?? "?"} (FAILED)`;
@@ -1694,10 +1695,15 @@ const bashTool: Tool = {
     const py = await detectPython(ctx.cwd);
     return new Promise<ToolResult>((resolve) => {
       const runEnv = buildBashEnv(ctx.cwd, process.env, py);
+      // Give exec a +5s backstop beyond `timeout` so our own `timeoutTimer`
+      // always fires `killTree(false)` FIRST while cmd.exe is still alive —
+      // otherwise Node's built-in exec timeout kills cmd.exe first, leaving
+      // grandchildren (e.g. python GUI apps) orphaned on Windows (RCA 2026-11-30).
+      const execHardTimeout = timeout + 5_000;
       const child =
         process.platform === "win32"
-          ? exec(command, { cwd: ctx.cwd, timeout, windowsHide: true, maxBuffer: 8 * 1024 * 1024, env: runEnv, encoding: "buffer" })
-          : execFile("/bin/sh", ["-c", command], { cwd: ctx.cwd, timeout, maxBuffer: 8 * 1024 * 1024, env: runEnv, encoding: "buffer" });
+          ? exec(command, { cwd: ctx.cwd, timeout: execHardTimeout, windowsHide: true, maxBuffer: 8 * 1024 * 1024, env: runEnv, encoding: "buffer" })
+          : execFile("/bin/sh", ["-c", command], { cwd: ctx.cwd, timeout: execHardTimeout, maxBuffer: 8 * 1024 * 1024, env: runEnv, encoding: "buffer" });
       // A3 — accumulate raw bytes; decode ONCE (multi-byte chars split
       // across chunks stay intact). Defensive: exec streams may still emit
       // strings in some backends — coerce before the Buffer.concat.
@@ -1705,13 +1711,14 @@ const bashTool: Tool = {
       const errBuf: Buffer[] = [];
       let settled = false;
       let killedByStop = false;
+      let killedByTimeout = false;
       let exitCode: number | null = null;
       let exitSignal: NodeJS.Signals | null = null;
       let graceTimer: NodeJS.Timeout | null = null;
       const startedAt = Date.now();
-      // TIMEOUT TREE-KILL (deep dive 2026-11-15): exec's own timeout kills
-      // only the direct cmd.exe child — pytest/uvicorn grandchildren survive
-      // holding ports/locks. Mirror the abort path's tree kill on timeout too.
+      // TIMEOUT TREE-KILL (deep dive 2026-11-15 + RCA 2026-11-30): fire BEFORE
+      // execHardTimeout so taskkill /T /F tears down cmd.exe AND every
+      // grandchild (pytest/uvicorn/GUI python) cleanly with zero orphans.
       const timeoutTimer = setTimeout(() => killTree(false), timeout);
       // ROADMAP 0.2 — USER-STOP KILLS THE PROCESS TREE: plain child.kill()
       // only terminates the direct cmd.exe child on Windows — pytest/uvicorn
@@ -1719,7 +1726,8 @@ const bashTool: Tool = {
       // timeout. taskkill /T /F tears down the whole tree immediately.
       const killTree = (byStop: boolean) => {
         if (settled || !child.pid) return;
-        killedByStop = byStop;
+        if (byStop) killedByStop = true;
+        else killedByTimeout = true;
         if (process.platform === "win32") {
           execFile("taskkill", ["/pid", String(child.pid), "/T", "/F"], { windowsHide: true }, () => {});
         } else {
@@ -1746,7 +1754,7 @@ const bashTool: Tool = {
         if (!out.trim() && !err.trim()) output = killedByStop ? "(no output — killed by user stop)" : "(no output)";
         // honest status — the model MUST know when a command FAILED, and
         // HONESTLY WHY it was killed (timeout / user stop / external)
-        output += formatKillExit(exitCode, exitSignal, Date.now() - startedAt, timeout, killedByStop);
+        output += formatKillExit(exitCode, exitSignal, Date.now() - startedAt, timeout, killedByStop, killedByTimeout);
         if (killedByStop) output += "\n(command KILLED by user stop — do not relaunch; the turn is over)";
         output = output.trim();
         // traceback noise collapse + one deterministic hint on failure

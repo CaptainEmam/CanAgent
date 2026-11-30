@@ -22,6 +22,8 @@ export interface SysEnv {
   pipLine: string | null;
   /** "cmd.exe" on Windows, "/bin/sh" elsewhere */
   shellLine: string;
+  /** Desktop/GUI session availability (zero-cost env check; stops "headless" hallucinations) */
+  desktopLine?: string | null;
   /** workspace root that was probed */
   cwd: string;
 }
@@ -54,6 +56,17 @@ export async function probeSystemEnvUncached(cwd: string): Promise<SysEnv> {
     })(),
   ]);
   const gitM = /^git version (\S+)/.exec(gitRaw || "");
+  let desktopLine: string | null = null;
+  if (process.platform === "win32") {
+    const sess = String(process.env.SESSIONNAME ?? "").trim();
+    desktopLine = /^services$/i.test(sess)
+      ? "headless (Windows Services session)"
+      : "interactive Windows desktop (GUI apps can launch)";
+  } else if (process.platform === "darwin") {
+    desktopLine = "interactive macOS desktop";
+  } else if (process.env.DISPLAY || process.env.WAYLAND_DISPLAY) {
+    desktopLine = "interactive desktop";
+  }
   return {
     osLine: `${os.platform()} ${os.release()} ${os.arch()}`,
     nodeVersion: process.version,
@@ -61,6 +74,7 @@ export async function probeSystemEnvUncached(cwd: string): Promise<SysEnv> {
     python,
     pipLine: pipRaw,
     shellLine: process.platform === "win32" ? "cmd.exe" : "/bin/sh",
+    desktopLine,
     cwd,
   };
 }
@@ -84,7 +98,7 @@ export function formatSysEnv(e: SysEnv): string {
     e.shellLine === "cmd.exe"
       ? "cmd.exe (double quotes only; no $() or '…' quoting; ls/grep may exist via Git — check before assuming)"
       : e.shellLine;
-  lines.push(`- OS: ${e.osLine} · shell: ${shellLaw}`);
+  lines.push(`- OS: ${e.osLine}${e.desktopLine ? ` · desktop: ${e.desktopLine}` : ""} · shell: ${shellLaw}`);
   const parts = [`node: ${e.nodeVersion}`, `git: ${e.gitVersion ?? "NOT FOUND (git commands will fail)"}`];
   lines.push(`- ${parts.join(" · ")}`);
   lines.push(`- ${formatPythonInfo(e.python)}${e.pipLine ? ` · ${e.pipLine} via <python> -m pip` : ""}`);

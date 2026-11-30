@@ -1477,9 +1477,9 @@ const baseCfg = {
       openIssue: "None",
     });
     assert(
-      vmBulleted && vmBulleted.total === 3 && vmBulleted.done === 2 && !vmBulleted.hasError && vmBulleted.openIssue === "" &&
-      vmBulleted.items[0].file === "requirements.txt" && vmBulleted.items[2].file === "app/auth.py",
-      `taskplan 26i: strips leading bullets/backticks and ignores 'None' openIssue (got ${JSON.stringify(vmBulleted)})`,
+      vmBulleted && vmBulleted.total === 3 && vmBulleted.done === 1 && vmBulleted.written === 2 && !vmBulleted.hasError && vmBulleted.openIssue === "" &&
+      vmBulleted.items[0].file === "requirements.txt" && vmBulleted.items[0].state === "written" && vmBulleted.items[2].file === "app/auth.py" && vmBulleted.items[2].state === "done",
+      `taskplan 26i: strips leading bullets/backticks, separates written vs verified, and ignores 'None' openIssue (got ${JSON.stringify(vmBulleted)})`,
     );
 
     // 26j) Agent live auto-marks bulleted/newline plan files on absolute Windows write + test verification
@@ -1507,9 +1507,9 @@ const baseCfg = {
       a26.markTaskFilesDone([path.join(tmp26, "app", "main.py"), "app/auth.py"]);
       const afterDone = parseTaskPlan(a26.getTaskState(), tmp26);
       assert(
-        afterCreate.done === 1 && afterCreate.items[0].key === "created" && afterCreate.items[1].state === "pending" &&
+        afterCreate.done === 0 && afterCreate.written === 1 && afterCreate.items[0].state === "written" && afterCreate.items[0].key === "created" && afterCreate.items[1].state === "pending" &&
         afterDone.done === 2 && afterDone.isDone && planUpdates.length === 2,
-        `taskplan 26j: matches Windows absolute paths against bulleted newline plan entries live (${afterCreate.done}->${afterDone.done}, updates=${planUpdates.length})`,
+        `taskplan 26j: matches Windows absolute paths against bulleted newline plan entries live (${afterCreate.written}->${afterDone.done}, updates=${planUpdates.length})`,
       );
 
       // 26k) Descriptive statuses (e.g. "dependencies", "async DB setup"), no-colon lines, and trailing "-" ghost item
@@ -1535,14 +1535,15 @@ const baseCfg = {
       const end26k = parseTaskPlan(a26.getTaskState(), tmp26);
       assert(
         before26k.total === 4 && before26k.done === 0 &&
-        mid26k.total === 4 && mid26k.done === 3 &&
+        mid26k.total === 4 && mid26k.done === 0 && mid26k.written === 3 &&
         mid26k.items.find((i) => i.file === "requirements.txt")?.key === "created" &&
         mid26k.items.find((i) => i.file === "team_tracker_final/database.py")?.key === "created" &&
         mid26k.items.find((i) => i.file === "team_tracker_final/models.py")?.key === "created" &&
         mid26k.items.find((i) => i.file === "pyproject.toml")?.state === "pending" &&
+        end26k.done === 2 &&
         end26k.items.find((i) => i.file === "requirements.txt")?.key === "verified" &&
         end26k.items.find((i) => i.file === "team_tracker_final/database.py")?.key === "verified",
-        `taskplan 26k: live-updates descriptive statuses + bare paths + ignores trailing '-' (total=${before26k.total}, mid=${mid26k.done}, end=${end26k.done})`,
+        `taskplan 26k: live-updates descriptive statuses + bare paths + ignores trailing '-' (total=${before26k.total}, midWritten=${mid26k.written}, endDone=${end26k.done})`,
       );
 
       // 26l) When all planned files reach verified/done, stale round-1 openIssue clears & nextStep updates cleanly
@@ -1585,12 +1586,12 @@ const baseCfg = {
         before26m.total === 6 && !before26m.items.some((i) => i.file === "project") &&
         before26m.items[0].file === "main.py" &&
         before26m.items[3].file === "engine/activations.py" &&
-        mid26m.done === 3 &&
+        mid26m.done === 0 && mid26m.written === 3 &&
         mid26m.items.find((i) => i.file === "engine/__init__.py")?.key === "created" &&
         mid26m.items.find((i) => i.file === "engine/activations.py")?.key === "created" &&
         mid26m.items.find((i) => i.file === "engine/neural_network.py")?.key === "created" &&
         mid26m.items.find((i) => i.file === "gui/__init__.py")?.state === "pending",
-        `taskplan 26m: filters folder header, strips em-dash desc, matches subfolder writes without __init__.py collision (total=${before26m.total}, done=${mid26m.done})`,
+        `taskplan 26m: filters folder header, strips em-dash desc, matches subfolder writes without __init__.py collision (total=${before26m.total}, written=${mid26m.written})`,
       );
 
       // 26n) Exotic multi-model formats: bold/backticks, checkboxes, tree glyphs, parentheses, commas, Dockerfile, array input
@@ -1662,10 +1663,10 @@ const baseCfg = {
       const end26p = parseTaskPlan(a26.getTaskState(), tmp26);
       assert(
         before26p.openIssue === "" && before26p.total === 0 &&
-        mid26p.total === 2 && mid26p.done === 2 &&
-        mid26p.items[0].file === "neural_network_studio/engine/nn.py" && mid26p.items[0].key === "created" &&
-        end26p.isDone && end26p.items.every((i) => i.key === "verified"),
-        `taskplan 26p: auto-populates files when plan only listed a folder & hides 'None yet' (mid=${mid26p.done}/${mid26p.total}, endDone=${end26p.isDone})`,
+        mid26p.total === 2 && mid26p.done === 0 && mid26p.written === 2 && !mid26p.isDone &&
+        mid26p.items[0].file === "neural_network_studio/engine/nn.py" && mid26p.items[0].state === "written" && mid26p.items[0].key === "created" &&
+        end26p.isDone && end26p.done === 2 && end26p.items.every((i) => i.key === "verified"),
+        `taskplan 26p: auto-populates files when plan only listed a folder & keeps written unverified until tests pass (mid=${mid26p.written}/${mid26p.total}, endDone=${end26p.isDone})`,
       );
 
       // 26q) plan.open_issue is OPTIONAL in tool schema & neutral notes never render as red errors or block isDone
@@ -1736,11 +1737,12 @@ const baseCfg = {
       await a26r.run("Build NN Studio");
       const vm26r = parseTaskPlan(a26r.getTaskState(), tmp26);
       assert(
-        vm26r && vm26r.total === 3 && vm26r.done === 1 &&
+        vm26r && vm26r.total === 3 && vm26r.done === 0 && vm26r.written === 1 &&
+        vm26r.items.find((i) => i.file === "main.py")?.state === "written" &&
         vm26r.items.find((i) => i.file === "main.py")?.key === "created" &&
         vm26r.items.find((i) => i.file === "engine.py")?.state === "pending" &&
         vm26r.items.find((i) => i.file === "tests/test_nn.py")?.state === "pending",
-        `taskplan 26r: clamps fabricated plan statuses to pending until real write/verify lands (done=${vm26r?.done}/${vm26r?.total}, items=${JSON.stringify(vm26r?.items?.map((x) => x.file + ':' + x.key))})`,
+        `taskplan 26r: clamps fabricated plan statuses to pending until real write/verify lands (written=${vm26r?.written}/${vm26r?.total}, done=${vm26r?.done}, items=${JSON.stringify(vm26r?.items?.map((x) => x.file + ':' + x.key))})`,
       );
 
       // 26s) markTaskTestFailure marks failed test file test-RED + real openIssue; passing verification restores green

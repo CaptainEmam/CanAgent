@@ -1,5 +1,6 @@
 import { TOOLS, pyrunTool, errorHintFor, extractMultilinePythonBody } from "../tools";
 import { PluginHost } from "../plugins";
+import { teardownLaunchedGuiApps } from "../plugins/desktop/tools";
 import { skillTrust, skillContentHash, skillAutoLoadDecision } from "../plugins/skills";
 import { configPath, saveConfigPartial, endpointPort } from "../config";
 import { appendLearnings } from "../learnings";
@@ -764,6 +765,17 @@ const SHELL_FIRST_WORD_RE =
 const MANDATORY_VERIFY_RE =
   /\b(?:run|execute|launch|fire)\b[^.!?;\n]{0,60}\b(?:tests?|suite|verification|pytest|verify)\b|\b(?:pytest|npm\s+(?:run\s+)?test|npx\s+(?:jest|vitest)|go\s+test|cargo\s+test|test_chaos|_verify\w*)\b|\b(?:make\s+sure|prove|confirm)\b[^.!?;\n]{0,60}\b(?:tests?|pass(?:es|ing)?|it\s+works)\b|\u0627\u062E\u062A\u0628\u0631|\u0627\u0644\u0627\u062E\u062A\u0628\u0627\u0631\u0627\u062A|\u062A\u062D\u0642\u0642/i;
 
+/** Execution/verification/UI-test action verb detector (RCA 2026-11-30):
+ *  short imperative commands like "run the app and make DOM test" (88 chars)
+ *  slipped past the >100-char Narration Guard and ended "completed" with 0
+ *  tools. Scoped to execution/testing/GUI-interaction verbs (and paired with
+ *  QUESTION_START_RE + trailing `?`) so pure chat, questions ("how do I run
+ *  tests?"), and lightweight stub-provider unit tests remain unaffected. */
+const EXEC_VERIFY_ACTION_RE =
+  /\b(?:run|execute|launch|start|test|verify|check|inspect|debug|open|click|make\s+(?:a\s+)?(?:dom\s+)?test)\b|(?:شغّل|شغل|نفّذ|نفذ|اختبر|تأكد|تاكد|جرّب|جرب)/i;
+const QUESTION_START_RE =
+  /^\s*(?:what|how|why|when|where|who|which|explain|describe|tell\s+me|can\s+you\s+explain|could\s+you\s+explain|is\s+it|are\s+there|do\s+you|does\s+|اشرح|وضّح|وضح|ليه|لماذا|كيف|إزاي|ازاي|ما\s+هو|ما\s+هي|هل)\b/i;
+
 /** POSIX python heredoc (`python - <<'PY' … PY`) → the python BODY to execute
  *  via the internal pyrun tool; null when the command is not a python heredoc.
  *  cmd.exe can never run a heredoc, so these are lifted, not run as-is. Shared
@@ -932,6 +944,12 @@ export class Agent {
    *  phantom work (live: 20+ cosmetic rewrites of a finished 10-line file,
    *  then hopping to duplicate files — the task was done after 2 rounds). */
   private verifiedFiles = new Set<string>();
+  /** Per-turn test/script files whose latest execution FAILED (RCA 2026-11-30):
+   *  prevents a passing run of a DIFFERENT test (e.g. dom_test.py) from
+   *  falsely marking a failed script (e.g. dom_test.ps1) as verified. */
+  private failedTestFilesTurn = new Set<string>();
+  /** True while an isolated Reviewer has flagged unresolved ISSUES FOUND. */
+  private reviewerIssueOpen = false;
   private filesWrittenTurn = new Set<string>();
   /** Compact diff hunks captured from this turn's write/edit calls so the
    *  isolated Reviewer sees exact modified lines even in non-git workspaces. */
@@ -1220,11 +1238,22 @@ export class Agent {
 
     let changed = false;
     const matchedTargets = new Set<string>();
+    if (nextStatus === "done" && this.failedTestFilesTurn.size > 0) {
+      for (const t of targetPairs) {
+        this.failedTestFilesTurn.delete(t.key);
+        for (const fk of [...this.failedTestFilesTurn]) {
+          if (matchesPlanEntry(t.key, fk, baseCounts)) this.failedTestFilesTurn.delete(fk);
+        }
+      }
+    }
     for (const e of entries) {
       const hit = targetPairs.find((t) => matchesPlanEntry(e.key, t.key, baseCounts));
       if (!hit) continue;
       matchedTargets.add(hit.key);
-      if (isTerminalDoneStatus(e.status) || e.status === nextStatus) continue;
+      if (e.status === nextStatus) continue;
+      // RCA 2026-11-30: re-editing a previously verified file MUST downgrade it
+      // back to `edited` (stale until re-verified) rather than staying green.
+      if (nextStatus !== "edited" && isTerminalDoneStatus(e.status)) continue;
       e.status = nextStatus;
       changed = true;
     }
@@ -1244,7 +1273,9 @@ export class Agent {
     const allVerified =
       nextStatus === "done" &&
       entries.length > 0 &&
-      entries.every((e) => isTerminalDoneStatus(e.status));
+      entries.every((e) => isTerminalDoneStatus(e.status)) &&
+      !this.reviewerIssueOpen &&
+      this.failedTestFilesTurn.size === 0;
     if (allVerified) {
       if (s.openIssue) {
         s.openIssue = "";
@@ -1269,21 +1300,54 @@ export class Agent {
     }
   }
 
-  /** Reflect a real failing verification run in Task Plan so the UI never shows
-   *  false green progress while tests are red. Marks failed test files as `test-RED`
-   *  and records a crisp 1-line failure summary in `openIssue`. */
-  private markTaskTestFailure(roundOutputs: string[]): void {
+  /** Extract workspace-relative file paths referenced directly in a command
+   *  (e.g. `python dom_test.py`, `powershell -File dom_test.ps1`, `pytest tests/a.py`). */
+  private extractCommandScriptKeys(cmd: string): string[] {
+    const out: string[] = [];
+    for (const m of String(cmd || "").matchAll(/["']?([^\s"'&|;]+\.(?:py|ps1|js|cjs|mjs|ts|tsx|sh|bat|cmd))["']?/gi)) {
+      const k = this.relPlanKey(m[1]);
+      if (k && !out.includes(k)) out.push(k);
+    }
+    return out;
+  }
+
+  private isScriptFileKey(key: string): boolean {
+    return /\.(?:ps1|bat|cmd|sh)$/i.test(key);
+  }
+
+  private isTestFileKey(key: string): boolean {
+    return /(?:^|\/)(?:test_[^/]+\.py|[^/]+_test\.py|dom_test\.[^/]+|runtests\.py|[^/]+\.(?:test|spec)\.[^/]+)$/i.test(key);
+  }
+
+  /** Reflect a real failing verification/script run in Task Plan so the UI never
+   *  shows false green progress while tests/scripts are red. Marks failed test
+   *  files (pytest, unittest, PowerShell/shell scripts) as `test-RED` and tracks
+   *  them in `failedTestFilesTurn`. */
+  private markTaskTestFailure(roundOutputs: string[], roundCalls: ParsedToolCall[] = []): void {
     const s = this.taskState;
-    if (!s) return;
     const joined = roundOutputs.join("\n");
     const summaryMatch =
-      /(\d+\s+failed(?:,\s*\d+\s+passed)?|\d+\s+errors?)/i.exec(joined) ||
+      /(\d+\s+failed(?:,\s*\d+\s+passed)?|\d+\s+errors?|Failed:\s*[1-9]\d*|FAILED\s*\([^)\n]{1,60}\))/i.exec(joined) ||
       /(AssertionError[^\n]{0,120}|ModuleNotFoundError[^\n]{0,120}|ImportError[^\n]{0,120}|SyntaxError[^\n]{0,120})/i.exec(joined);
     const failedFiles: string[] = [];
     for (const m of joined.matchAll(/FAILED\s+([^\s:]+?\.py)\b/g)) {
       const norm = normalizePlanPath(m[1], getCwd()).toLowerCase();
       if (norm && !failedFiles.includes(norm)) failedFiles.push(norm);
     }
+    for (let i = 0; i < roundCalls.length; i++) {
+      const c = roundCalls[i];
+      const out = roundOutputs[i] ?? "";
+      if (c.name === "bash" && typeof c.args.command === "string" && !verificationOutputOk(out)) {
+        for (const k of this.extractCommandScriptKeys(c.args.command)) {
+          if (!failedFiles.includes(k)) failedFiles.push(k);
+        }
+      } else if (c.name === "run_tests" && typeof c.args.path === "string" && !verificationOutputOk(out)) {
+        const k = this.relPlanKey(c.args.path);
+        if (k && !failedFiles.includes(k)) failedFiles.push(k);
+      }
+    }
+    for (const f of failedFiles) this.failedTestFilesTurn.add(f);
+    if (!s) return;
     let changed = false;
     const entries = parseCanonicalPlanFiles(s.files || "", getCwd());
     if (entries.length && failedFiles.length) {
@@ -1305,6 +1369,10 @@ export class Agent {
     const nextIssue = summaryMatch ? `Tests failed: ${summaryMatch[1].trim()}` : "Verification failed";
     if (s.openIssue !== nextIssue) {
       s.openIssue = nextIssue;
+      changed = true;
+    }
+    if (s.nextStep === "All planned files verified") {
+      s.nextStep = "Fix failing verification";
       changed = true;
     }
     if (changed) {
@@ -1749,11 +1817,35 @@ export class Agent {
             "- After editing 2 or more files, call `review` ONCE before your final summary so an impartial fresh context checks your diff and tests."
           : "";
     const pluginTools = [...this.pluginHost.tools];
+    // Honest disabled-plugin capability notice (P2, RCA 2026-11-30): if the
+    // active request asks for web/browser or desktop GUI testing while the
+    // corresponding native plugin is disabled in Settings (plugins.allow),
+    // surface a concise 1-line note so the model adapts honestly instead of
+    // silently working blind.
+    const latestReq = lastRealUserText(this.history);
+    const missingPluginNotes: string[] = [];
+    if (
+      !this.tools.has("browser_navigate") &&
+      /\b(?:browser|web\s*app|frontend|webpage|html|localhost:\d+|127\.0\.0\.1:\d+)\b|متصفح|موقع|صفحة\s+ويب/i.test(latestReq)
+    ) {
+      missingPluginNotes.push(
+        "- NOTE: native `browser` plugin is disabled in Settings (`plugins.allow`); verify web apps via local HTTP/curl or Playwright CLI, or ask the user to enable the `browser` plugin.",
+      );
+    }
+    if (
+      !this.tools.has("computer_tree") &&
+      /\b(?:desktop\s+(?:app|gui)|tkinter|customtkinter|pyqt|pyside|gui\s+test|computer\s+use)\b|واجهة\s+التطبيق|سطح\s+المكتب/i.test(latestReq)
+    ) {
+      missingPluginNotes.push(
+        "- NOTE: native `computer` plugin is disabled in Settings (`plugins.allow`); verify GUI apps via headless/widget instantiation tests, or ask the user to enable the `computer` plugin.",
+      );
+    }
+    const pluginGapSection = missingPluginNotes.length ? "\n\n# PLUGIN AVAILABILITY\n" + missingPluginNotes.join("\n") : "";
     if (this.gemmaFamily) {
       const base = this.nativeTools
         ? gemmaSystemPrompt(getCwd(), new Date().toDateString())
         : systemPrompt(getCwd(), new Date().toDateString(), pluginTools);
-      return base + envSection + memory + map + skillsSection + subagentsSection + modeSection + GEMMA_THOUGHT_TAIL;
+      return base + envSection + pluginGapSection + memory + map + skillsSection + subagentsSection + modeSection + GEMMA_THOUGHT_TAIL;
     }
     const base = this.nativeTools
       ? nativeSystemPrompt(getCwd(), new Date().toDateString())
@@ -1764,8 +1856,8 @@ export class Agent {
     // rides INSIDE the system prompt every round (langTail keys on the last
     // real user message), not only on harness notices.
     return (this.harmonyModel
-      ? base + HARMONY_PLAN_SECTION + envSection + memory + map + skillsSection + subagentsSection + modeSection
-      : base + envSection + memory + map + skillsSection + subagentsSection + modeSection) +
+      ? base + HARMONY_PLAN_SECTION + envSection + pluginGapSection + memory + map + skillsSection + subagentsSection + modeSection
+      : base + envSection + pluginGapSection + memory + map + skillsSection + subagentsSection + modeSection) +
       "\n\n# LANGUAGE LAW (refreshed every round — overrides ALL other signals)" + langTail(this.history);
   }
 
@@ -2188,6 +2280,18 @@ export class Agent {
     this.editsAfterLastGreen = 0;
     this.forceWriteOnlyForFile = "";
     this.verifiedFiles.clear();
+    this.failedTestFilesTurn.clear();
+    this.reviewerIssueOpen = false;
+    // Sync stale "All planned files verified" banner when a new follow-up request starts
+    if (
+      this.taskState &&
+      this.taskState.nextStep === "All planned files verified" &&
+      userText.trim().length >= 12 &&
+      !/^(?:continue|كمل|اكمل|أكمل|تابع)$/i.test(userText.trim())
+    ) {
+      this.taskState.nextStep = userText.trim().replace(/\s+/g, " ").slice(0, 140);
+      this.ui.taskPlanUpdated?.({ ...this.taskState });
+    }
     this.roundGuards.reset(); // 1c: churn/dup/failure streaks + freeze sets + budget ledger
     // ZOMBIE-STATE FIX (deep dive 2026-11-15): the controller was never reset
     // between turns — a previous turn's failureSeen sticky-failed into the
@@ -2900,7 +3004,14 @@ export class Agent {
       // (2) round-level: identical failing ROUNDS — feedback after 2, stop after 4.
       const sig = roundCalls.map((c) => `${c.name}\u0000${JSON.stringify(c.args)}`).join("|");
       const failed = outputFailed; // Phase 2: the ledger-free dialect lives in evidence.ts
-      const allFailed = roundOutputs.length > 0 && roundOutputs.every(failed);
+      // RCA 2026-11-30: redundancy-blocked repeats of already-succeeded calls
+      // are NOT runtime failures — exclude them from `allFailed` too (matching
+      // roundHasFailure & currentRoundFailed below) so they never falsely fire
+      // STOP EDITING / PERSISTENT_FAILURE on non-edit rounds.
+      const isDupSuccessOut = (o?: string) =>
+        Boolean(o && /already ran successfully \d+ times earlier/i.test(o));
+      const nonDupSuccessOutputs = roundOutputs.filter((o) => !isDupSuccessOut(o));
+      const allFailed = nonDupSuccessOutputs.length > 0 && nonDupSuccessOutputs.every(failed);
       const toolsExecuted = collect.length > 0 || executedFinal > 0;
       let dupFeedbackSent = false;
       if (scan.dupSkipped) {
@@ -3023,7 +3134,20 @@ export class Agent {
       );
       if (redVerifyThisRound) {
         guards.armRed(); // R7: lone-red rounds arm too (guard-sim S3b)
-        this.markTaskTestFailure(roundOutputs);
+        this.markTaskTestFailure(roundOutputs, roundCalls);
+      } else if (roundHasFailure) {
+        // Also record failing script runs (e.g. `powershell -File dom_test.ps1`)
+        // that aren't in VERIFICATION_CMD_RE so they are marked test-RED and
+        // never falsely auto-verified when another script passes later.
+        const failedScriptRan = roundCalls.some(
+          (c, i) =>
+            c.name === "bash" &&
+            typeof c.args.command === "string" &&
+            !isDupAlreadySucceeded(roundOutputs[i]) &&
+            !verificationOutputOk(roundOutputs[i] ?? "") &&
+            this.extractCommandScriptKeys(c.args.command).some((k) => this.isScriptFileKey(k) || this.isTestFileKey(k)),
+        );
+        if (failedScriptRan) this.markTaskTestFailure(roundOutputs, roundCalls);
       }
       let verifiedGreenThisRound = false;
       if (roundHasFailure) {
@@ -3048,6 +3172,38 @@ export class Agent {
         if (failedVerify) {
           try { markVerdict(getCwd(), "red"); } catch { /* ledger best-effort */ }
         }
+        // Track passing test/script files and clear them from failedTestFilesTurn
+        const executedPassKeys = new Set<string>();
+        let ranBroadSuite = false;
+        for (let i = 0; i < roundCalls.length; i++) {
+          const c = roundCalls[i];
+          const out = roundOutputs[i] ?? "";
+          if (!verificationOutputOk(out)) continue;
+          if (c.name === "run_tests") {
+            if (typeof c.args.path === "string" && c.args.path.trim()) {
+              executedPassKeys.add(this.relPlanKey(c.args.path));
+            } else {
+              ranBroadSuite = true;
+            }
+          } else if (c.name === "bash" && typeof c.args.command === "string") {
+            const keys = this.extractCommandScriptKeys(c.args.command);
+            for (const k of keys) executedPassKeys.add(k);
+            if (
+              keys.length === 0 &&
+              /\b(?:pytest|py\.test|unittest\s+discover|npm\s+(?:run\s+)?test|vitest|jest|mocha|go\s+test|cargo\s+test|compileall)\b/i.test(
+                c.args.command,
+              )
+            ) {
+              ranBroadSuite = true;
+            }
+          }
+        }
+        for (const k of executedPassKeys) this.failedTestFilesTurn.delete(k);
+        if (ranBroadSuite) {
+          for (const k of [...this.failedTestFilesTurn]) {
+            if (!this.isScriptFileKey(k)) this.failedTestFilesTurn.delete(k);
+          }
+        }
         if (verifyRan && !failedVerify) {
           verifiedGreenThisRound = true;
           for (const f of this.filesWrittenTurn) this.verifiedFiles.add(f);
@@ -3060,9 +3216,36 @@ export class Agent {
           this.suppressThinkingRounds = 0;
           // R5: a green verification proves the current state — lift freezes
           guards.liftFreezes();
-          // R4: files written this turn just passed verification → mark them
-          // done in the model's own plan state (sidecar persists it)
-          this.markTaskFilesDone(this.filesWrittenTurn);
+          // R4 + P1 per-file honesty: mark verified files done WITHOUT falsely
+          // promoting unrun/failed test scripts (e.g. red dom_test.ps1 stays
+          // test-RED when python dom_test.py passes).
+          const hasFailedKey = (rel: string): boolean => {
+            if (this.failedTestFilesTurn.has(rel)) return true;
+            const base = rel.split("/").pop() || "";
+            return [...this.failedTestFilesTurn].some(
+              (fk) => fk === rel || fk.endsWith("/" + rel) || rel.endsWith("/" + fk) || (Boolean(base) && fk === base),
+            );
+          };
+          const wasExecutedAndPassed = (rel: string): boolean => {
+            if (executedPassKeys.has(rel)) return true;
+            return [...executedPassKeys].some((pk) => pk === rel || pk.endsWith("/" + rel) || rel.endsWith("/" + pk));
+          };
+          const filesToMarkDone: string[] = [];
+          for (const f of this.filesWrittenTurn) {
+            const rel = this.relPlanKey(f);
+            if (!rel) continue;
+            if (this.isScriptFileKey(rel)) {
+              if (wasExecutedAndPassed(rel) && !hasFailedKey(rel)) filesToMarkDone.push(f);
+            } else if (this.isTestFileKey(rel)) {
+              if ((ranBroadSuite || wasExecutedAndPassed(rel)) && !hasFailedKey(rel)) filesToMarkDone.push(f);
+            } else {
+              if (this.failedTestFilesTurn.size === 0) filesToMarkDone.push(f);
+            }
+          }
+          if (this.reviewerIssueOpen && this.failedTestFilesTurn.size === 0) {
+            this.reviewerIssueOpen = false;
+          }
+          if (filesToMarkDone.length > 0) this.markTaskFilesDone(filesToMarkDone);
           // R7: red→green mid-turn = productive loop — extend the budget once
           // per red→green transition, ONLY for file-level/full-suite verifications
           // (not single-node `pytest file.py::Cls::test_one` or `-k` spot checks),
@@ -3294,6 +3477,48 @@ export class Agent {
         }
         if (roundCalls.some((c) => c.name === "review")) {
           reviewCalledThisTurn = true;
+          // REVIEWER-UNLOCK FIX (RCA 2026-11-30): when the isolated Reviewer
+          // flags real defects (`ISSUES FOUND`, excluding negated phrasing like
+          // "no issues found" / "no other issues found"), clear the phantom-
+          // polish file lock so the model can immediately fix what the Reviewer
+          // caught, and arm `hadPriorFailure` so the subsequent edit requires
+          // fresh test verification before finishing.
+          const hasReviewerIssuesFound = (output: string): boolean => {
+            for (const m of output.matchAll(/\bissues?\s+found\b/gi)) {
+              const prefix = output.slice(Math.max(0, (m.index ?? 0) - 28), m.index ?? 0);
+              if (/\b(?:no|zero|0|without)(?:\s+(?:other|further|new|real|major|critical|blocking))?\s*$/i.test(prefix)) {
+                continue;
+              }
+              return true;
+            }
+            return false;
+          };
+          const reviewerFlagged = roundCalls.some(
+            (c, i) =>
+              c.name === "review" &&
+              typeof roundOutputs[i] === "string" &&
+              hasReviewerIssuesFound(roundOutputs[i]),
+          );
+          if (reviewerFlagged) {
+            this.verifiedFiles.clear();
+            this.phantomPolishBlocks = 0;
+            this.reviewerIssueOpen = true;
+            hadPriorFailure = true;
+            this.lastRoundFailed = true;
+            if (this.taskState) {
+              this.taskState.openIssue = "[Reviewer] Issues found — fix and re-verify";
+              if (this.taskState.nextStep === "All planned files verified") {
+                this.taskState.nextStep = "Address Reviewer findings";
+              }
+              this.ui.taskPlanUpdated?.({ ...this.taskState });
+            }
+          } else {
+            this.reviewerIssueOpen = false;
+            if (this.taskState?.openIssue?.startsWith("[Reviewer]")) {
+              this.taskState.openIssue = "";
+              this.ui.taskPlanUpdated?.({ ...this.taskState });
+            }
+          }
         }
         if (touchedCode && hadPriorFailure) {
           pendingVerification = true;
@@ -3745,19 +3970,30 @@ export class Agent {
         const userPrompt = lastRealUserText(this.history).toLowerCase();
         if (MANDATORY_VERIFY_RE.test(userPrompt)) this.turnOutcome = "unverified";
       }
-      // NARRATION GUARD (live 07/11 hard-bench ×2): a SHORT text-only reply
-      // on an active workspace task with ZERO tool calls the whole turn is
-      // usually an "announced but not executed" action ("→ creating X…").
-      // Ending there reports a false "completed". Nudge to ACT (bounded,
-      // chat/question-aware — real chat answers still end the turn).
+      // NARRATION GUARD (live 07/11 hard-bench ×2 + RCA 2026-11-30): a text-only
+      // reply on an active workspace task with ZERO tool calls the whole turn is
+      // usually an "announced but not executed" action or an unverified claim
+      // ("The app runs correctly…"). Covers both long tasks (>100 chars) and
+      // concise imperative commands ("run the app and make DOM test…", >=12 chars)
+      // while staying strictly hands-off on pure chat and questions.
+      const lastUserText = lastRealUserText(this.history).trim();
+      const isQuestionPrompt = /[?\u061F]\s*$/.test(lastUserText) || QUESTION_START_RE.test(lastUserText);
+      const isChatOnlyPrompt = CHAT_ONLY_RE.test(lastUserText) && !EXEC_VERIFY_ACTION_RE.test(lastUserText);
+      const shortExecDemand =
+        !isQuestionPrompt &&
+        !isChatOnlyPrompt &&
+        lastUserText.length >= 12 &&
+        EXEC_VERIFY_ACTION_RE.test(lastUserText);
+      const demandsAction =
+        !isQuestionPrompt &&
+        !isChatOnlyPrompt &&
+        (this.turnUserText.length > 100 || shortExecDemand);
       if (
         this.supervisorGuards &&
         this.mode !== "plan" &&
         turnToolCalls === 0 &&
         narrationNudges < 2 &&
-        this.turnUserText.length > 100 &&
-        !CHAT_ONLY_RE.test(lastRealUserText(this.history)) &&
-        !/[?\u061F]\s*$/.test(lastRealUserText(this.history))
+        demandsAction
       ) {
         const lastA = [...this.history].reverse().find((m) => m.role === "assistant" && (m.content || "").trim());
         const narration = (lastA?.content || "").replace(/\s+/g, " ").trim();
@@ -3766,20 +4002,27 @@ export class Agent {
           // text once — repeating the notice cannot produce the tool call.
           if (echoBreaker.isEcho(text).echo) {
             this.ui.warn("⚠ identical narration re-sent after nudge — echo loop stopped.");
-            if (lastRoundHadError || hadPriorFailure) this.turnOutcome = "unverified";
+            if (lastRoundHadError || hadPriorFailure || shortExecDemand) this.turnOutcome = "unverified";
             return;
           }
           echoBreaker.note(text);
           narrationNudges++;
           this.history.push({
             role: "user",
-            content: "[system harness notice: automated guard, NOT user text] [narration without action] Your reply ANNOUNCED the next step but executed nothing — no tool call was made this turn. " +
-              "Announcements are not work. Respond NOW with a REAL tool call that performs the announced step " +
-              "(write the file / run the command). Do not narrate again — ACT." + langTail(this.history),
+            content: "[system harness notice: automated guard, NOT user text] [narration without action] Your reply ANNOUNCED or CLAIMED the result without executing anything — no tool call was made this turn. " +
+              "Announcements and claims are not work. Respond NOW with a REAL tool call that performs the requested step " +
+              "(run the command / inspect the app / write the file). Do not narrate again — ACT." + langTail(this.history),
           });
           this.ui.warn(`⚠ narration without action — execution nudge sent (${narrationNudges}/2)`);
           continue;
         }
+      }
+      // Honest zero-tool outcome (RCA 2026-11-30): if an explicit run/test/verify
+      // request still ends with ZERO tool calls (nudges exhausted or long text-only
+      // claim), NEVER brand it "completed" — otherwise GoalAnchor promotes an
+      // unexecuted request into COMPLETED TASKS.
+      if (this.supervisorGuards && this.mode !== "plan" && turnToolCalls === 0 && shortExecDemand) {
+        this.turnOutcome = "unverified";
       }
       // EVIDENCE-GATED COMPLETION (bench 0, run A-2, 2026-11-13): a DEGENERATE
       // final reply — empty, or a leaked special token like <|mask_start|> (the
@@ -3870,6 +4113,22 @@ export class Agent {
           }
         }
       } catch { /* learning is best-effort — never breaks teardown */ }
+    }
+    // Honest Task Plan state on incomplete/aborted turns (RCA 2026-11-30):
+    // never leave "All planned files verified" displayed when the turn stopped
+    // or ended unverified.
+    if (this.turnOutcome !== "completed" && this.taskState?.nextStep === "All planned files verified") {
+      this.taskState.nextStep =
+        this.turnOutcome === "unverified"
+          ? "Stopped — verification incomplete"
+          : `Incomplete (${this.turnOutcome})`;
+      this.ui.taskPlanUpdated?.({ ...this.taskState });
+    }
+    try {
+      const guiSummary = await teardownLaunchedGuiApps();
+      if (guiSummary) this.ui.warn(guiSummary);
+    } catch {
+      /* GUI teardown must never break the turn */
     }
     const spawned = new Map(this.spawnedPorts);
     this.spawnedPorts.clear();
@@ -4241,14 +4500,32 @@ export class Agent {
       // Turn-level redundancy guard: an EXACT call that already SUCCEEDED twice
       // in this turn is never re-run — re-running a successful call (pip
       // install×49 seen live) is pure churn, installs are idempotent.
-      // BROWSER PRESSURE-TEST FIX (2026-11-04 live bing mission): the browser
-      // OBSERVATION tools (snapshot/screenshot) take NO arguments — their
-      // signature is identical on every call, but the PAGE underneath changes
-      // with each navigation. Blocking their re-run blinded the model after
-      // every click ("skip: identical call already succeeded 2×" loop) even
-      // though observing the new page is exactly the intended work. They are
-      // read-only → exempt; every state-changing tool keeps the full gate.
-      const isObservationTool = call.name === "browser_snapshot" || call.name === "browser_screenshot";
+      // OBSERVATION-TOOL EXEMPTION (2026-11-04 browser + 2026-11-30 desktop):
+      // observation tools take NO arguments (or action:"list"), so their
+      // signature is identical on every call even while the screen/page
+      // underneath changes. Blocking them blinded the agent after every click
+      // (both browser_snapshot AND computer_tree/computer_screenshot). They are
+      // read-only → exempt. Interactive UI actions (click/type/key/scroll) get
+      // a bounded higher cap (6) so focus/retry/pagination clicks work without
+      // permitting infinite loops.
+      const isObservationTool =
+        call.name === "browser_snapshot" ||
+        call.name === "browser_screenshot" ||
+        call.name === "browser_assert" ||
+        call.name === "computer_tree" ||
+        call.name === "computer_screenshot" ||
+        (call.name === "computer_window" && call.args.action === "log") ||
+        (call.name === "browser_tabs" && (!call.args.action || call.args.action === "list"));
+      const isInteractiveUiTool =
+        call.name === "computer_click" ||
+        call.name === "computer_type" ||
+        call.name === "computer_key" ||
+        call.name === "computer_scroll" ||
+        call.name === "computer_window" ||
+        call.name === "browser_click" ||
+        call.name === "browser_type" ||
+        call.name === "browser_key" ||
+        call.name === "browser_scroll";
       const turnSig = callSignature(call);
       // R2 (session RCA 10/11): read-only diagnostics get a HIGHER re-run cap —
       // re-running pytest/a diag script after an edit is the intended verify
@@ -4260,9 +4537,12 @@ export class Agent {
           typeof call.args.command === "string" &&
           DIAGNOSTIC_CMD_RE.test(call.args.command));
       const isMutatingEdit = call.name === "edit" || call.name === "write";
-      const successCap = isObservationTool ? Infinity : isDiagnosticBash ? 4 : 2;
+      const successCap = isObservationTool ? Infinity : isInteractiveUiTool ? 6 : isDiagnosticBash ? 4 : 2;
       const successCount = isObservationTool ? 0 : (this.successSig.get(turnSig) ?? 0);
       if (successCount >= successCap) {
+        // Count a blocked tool attempt against W2 so ANALYSIS PARALYSIS
+        // ("ZERO tool execution") never fires falsely during churn redirects.
+        this.lastToolRound = this.roundCounter;
         if (isMutatingEdit) {
           // RCA 23/11: edit/write oscillation (A → B → A → B on the wrong method)
           // previously got a misleading "pip/read/list calls are idempotent" error.
@@ -4282,9 +4562,11 @@ export class Agent {
         putResult(
           "ERROR: this EXACT call already ran successfully " + successCount +
             " times earlier in this turn and its outputs are above; re-running it is blocked as churn.\n" +
-            (isDiagnosticBash
-              ? "The last result is still current — no file changed since. Change the code (or the script) FIRST, then re-run."
-              : "pip/read/list calls are idempotent — do NOT repeat them. Continue with the NEXT uncompleted step: write the code files, run the tests."),
+            (isInteractiveUiTool
+              ? "Repeating the same UI action at identical coordinates/ref is not changing state — observe with computer_tree/browser_snapshot and target a different element or strategy."
+              : isDiagnosticBash
+                ? "The last result is still current — no file changed since. Change the code (or the script) FIRST, then re-run."
+                : "pip/read/list calls are idempotent — do NOT repeat them. Continue with the NEXT uncompleted step: write the code files, run the tests."),
         );
         ui.toolStatus("skip: identical call already succeeded " + successCount + "× this turn");
         return;
@@ -4568,7 +4850,12 @@ export class Agent {
       // run_tests, pyrun) unless the tool already supplied its own outputPreview.
       const __out = String(result.output ?? "");
       const hasExplicitPreview = typeof (result.meta as { outputPreview?: unknown } | undefined)?.outputPreview === "string";
-      const isExecPreviewTool = call.name === "bash" || call.name === "run_tests" || call.name === "pyrun";
+      const isExecPreviewTool =
+        call.name === "bash" ||
+        call.name === "run_tests" ||
+        call.name === "pyrun" ||
+        call.name === "computer_window" ||
+        call.name === "browser_assert";
       const uiMeta = isExecPreviewTool && !hasExplicitPreview
         ? { ...(result.meta ?? {}), outputPreview: buildBashOutputPreview(__out) }
         : result.meta;

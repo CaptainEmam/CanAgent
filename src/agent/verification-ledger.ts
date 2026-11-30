@@ -89,7 +89,14 @@ export function reconcileRoundOutcome(
         c.name === "walk" ||
         c.name === "grep" ||
         c.name === "glob" ||
-        c.name === "explore", // ROADMAP 2.3: read-only by construction
+        c.name === "explore" || // ROADMAP 2.3: read-only by construction
+        c.name === "review" ||
+        c.name === "computer_tree" ||
+        c.name === "computer_screenshot" ||
+        (c.name === "computer_window" && c.args?.action === "log") ||
+        c.name === "browser_snapshot" ||
+        c.name === "browser_screenshot" ||
+        c.name === "browser_assert",
     );
 
   const isDiagnosticProbeRound = isDiagnosticProbeOnly(roundCalls);

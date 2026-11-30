@@ -221,6 +221,8 @@ export function isNavigableUrl(url: string): boolean {
 
 export interface DomHealthReport {
   consoleErrors: string[];
+  networkErrors?: string[];
+  dialogs?: string[];
   bodyTextLen: number;
   totalImgs: number;
   visibleImgs: number;
@@ -230,12 +232,16 @@ export interface DomHealthReport {
 }
 
 /** Format a compact, model-readable `[DOM HEALTH]` summary from real rendered
- *  DOM + CDP console/exception diagnostics. Critical issues (uncaught JS /
- *  console errors, broken images, ALL images hidden/0x0, or blank page) set
- *  `hasCriticalIssues = true`; partial hidden images (e.g. modals/carousels)
- *  and mild overflow stay informational so healthy pages never false-fail. */
+ *  DOM + CDP console/exception/network/dialog diagnostics. Critical issues
+ *  (uncaught JS / console errors, HTTP 4xx/5xx or failed network requests,
+ *  broken images, ALL images hidden/0x0, or blank page) set
+ *  `hasCriticalIssues = true`; partial hidden images (e.g. modals/carousels),
+ *  JS dialogs, and mild overflow stay informational so healthy pages never
+ *  false-fail. */
 export function formatDomHealthReport(h: DomHealthReport): { text: string; hasCriticalIssues: boolean } {
   const issues: string[] = [];
+  const netErrors = h.networkErrors ?? [];
+  const dialogs = h.dialogs ?? [];
   if (h.consoleErrors.length > 0) {
     const sample = h.consoleErrors
       .slice(0, 3)
@@ -243,6 +249,14 @@ export function formatDomHealthReport(h: DomHealthReport): { text: string; hasCr
       .join(" | ");
     const more = h.consoleErrors.length > 3 ? ` (+${h.consoleErrors.length - 3} more)` : "";
     issues.push(`- JS/Console errors (${h.consoleErrors.length}): ${sample}${more}`);
+  }
+  if (netErrors.length > 0) {
+    const sample = netErrors
+      .slice(0, 3)
+      .map((e) => e.replace(/\s+/g, " ").trim().slice(0, 140))
+      .join(" | ");
+    const more = netErrors.length > 3 ? ` (+${netErrors.length - 3} more)` : "";
+    issues.push(`- Network errors (${netErrors.length}): ${sample}${more}`);
   }
   if (h.brokenImgs.length > 0) {
     const sample = h.brokenImgs.slice(0, 3).join(", ");
@@ -259,11 +273,15 @@ export function formatDomHealthReport(h: DomHealthReport): { text: string; hasCr
   }
 
   const notes: string[] = [];
+  if (dialogs.length > 0) {
+    const sample = dialogs.slice(-2).join(" | ");
+    notes.push(`JS dialog(s) (${dialogs.length}): ${sample}`);
+  }
   if (h.hiddenImgs > 0 && h.visibleImgs > 0) notes.push(`${h.hiddenImgs} hidden/offscreen img(s)`);
   if (h.overflowPx > 24) notes.push(`horizontal overflow +${h.overflowPx}px`);
 
   if (issues.length > 0) {
-    if (notes.length) issues.push(`- Layout notes: ${notes.join("; ")}`);
+    if (notes.length) issues.push(`- Layout/Dialog notes: ${notes.join("; ")}`);
     return {
       text: "[DOM HEALTH] ISSUES DETECTED:\n" + issues.join("\n"),
       hasCriticalIssues: true,
@@ -272,7 +290,7 @@ export function formatDomHealthReport(h: DomHealthReport): { text: string; hasCr
   const imgPart = h.totalImgs > 0 ? `, ${h.visibleImgs}/${h.totalImgs} images loaded & visible` : "";
   const notePart = notes.length ? ` (${notes.join("; ")})` : "";
   return {
-    text: `[DOM HEALTH] OK — 0 JS/console errors${imgPart}${notePart}`,
+    text: `[DOM HEALTH] OK — 0 JS/console/network errors${imgPart}${notePart}`,
     hasCriticalIssues: false,
   };
 }
@@ -287,6 +305,8 @@ export class CdpBrowser {
   private sessions = new Map<string, string>(); // targetId → flattened sessionId
   private snapshotEnabled = new Set<string>();
   private consoleErrors = new Map<string, string[]>(); // sessionId → captured JS/console/log errors
+  private networkErrors = new Map<string, string[]>(); // sessionId → captured HTTP 4xx/5xx & failed requests
+  private dialogs = new Map<string, string[]>(); // sessionId → captured JS alert/confirm/prompt dialogs
   private errorListenersWired = false;
   private stderrTail = "";
   private dead = false;
@@ -676,20 +696,26 @@ export class CdpBrowser {
     if (sid) {
       this.sessions.delete(targetId);
       this.consoleErrors.delete(sid);
+      this.networkErrors.delete(sid);
+      this.dialogs.delete(sid);
     }
   }
 
-  private recordConsoleError(sessionId: string | undefined, msg: string): void {
+  private recordBucket(map: Map<string, string[]>, sessionId: string | undefined, msg: string, cap = 25): void {
     if (!sessionId) return;
     const clean = String(msg || "").replace(/\s+/g, " ").trim().slice(0, 260);
     if (!clean) return;
-    let list = this.consoleErrors.get(sessionId);
+    let list = map.get(sessionId);
     if (!list) {
       list = [];
-      this.consoleErrors.set(sessionId, list);
+      map.set(sessionId, list);
     }
-    if (list[list.length - 1] === clean) return; // dedup consecutive identical errors
-    if (list.length < 25) list.push(clean);
+    if (list[list.length - 1] === clean) return; // dedup consecutive identical entries
+    if (list.length < cap) list.push(clean);
+  }
+
+  private recordConsoleError(sessionId: string | undefined, msg: string): void {
+    this.recordBucket(this.consoleErrors, sessionId, msg, 25);
   }
 
   private ensureErrorListeners(): void {
@@ -728,10 +754,45 @@ export class CdpBrowser {
       const src = entry.url ? ` (${entry.url.slice(0, 90)})` : "";
       this.recordConsoleError(sid, `${msg}${src}`);
     });
+    this.on("Network.responseReceived", (params, sid) => {
+      const resp = (params.response ?? {}) as { status?: number; url?: string; statusText?: string };
+      const status = Number(resp.status ?? 0);
+      const url = String(resp.url ?? "");
+      if (status < 400) return;
+      // Ignore benign missing /favicon.ico 404 on local dev servers
+      if (status === 404 && /\/favicon\.ico(?:[?#]|$)/i.test(url)) return;
+      const shortUrl = url.slice(0, 120);
+      this.recordBucket(this.networkErrors, sid, `HTTP ${status}${resp.statusText ? " " + resp.statusText : ""} ${shortUrl}`);
+    });
+    this.on("Network.loadingFailed", (params, sid) => {
+      if (params.canceled === true) return;
+      const errText = String(params.errorText ?? "");
+      if (!errText || /ERR_ABORTED/i.test(errText)) return;
+      const type = String(params.type ?? "request");
+      this.recordBucket(this.networkErrors, sid, `${errText} (${type})`);
+    });
+    this.on("Page.javascriptDialogOpening", (params, sid) => {
+      const type = String(params.type ?? "alert");
+      const message = String(params.message ?? "").replace(/\s+/g, " ").trim().slice(0, 140);
+      this.recordBucket(this.dialogs, sid, `${type}: "${message}"`, 10);
+      // In our managed stealth browser, auto-handle blocking JS dialogs so
+      // Runtime.evaluate / browser_snapshot never freeze waiting for modal input.
+      if (this.owned && sid) {
+        void this.send("Page.handleJavaScriptDialog", { accept: type === "alert" }, sid, 3000).catch(() => {});
+      }
+    });
   }
 
   getConsoleErrors(sessionId: string): string[] {
     return [...(this.consoleErrors.get(sessionId) ?? [])];
+  }
+
+  getNetworkErrors(sessionId: string): string[] {
+    return [...(this.networkErrors.get(sessionId) ?? [])];
+  }
+
+  getDialogs(sessionId: string): string[] {
+    return [...(this.dialogs.get(sessionId) ?? [])];
   }
 
   /** Attach (flatten) to a target and return its session id. Page domains
@@ -744,9 +805,12 @@ export class CdpBrowser {
     const sessionId = res.sessionId;
     this.sessions.set(targetId, sessionId);
     this.consoleErrors.set(sessionId, []);
+    this.networkErrors.set(sessionId, []);
+    this.dialogs.set(sessionId, []);
     await this.send("Page.enable", {}, sessionId);
     await this.send("Runtime.enable", {}, sessionId);
     try { await this.send("Log.enable", {}, sessionId); } catch { /* best-effort across CDP builds */ }
+    try { await this.send("Network.enable", {}, sessionId); } catch { /* best-effort across CDP builds */ }
     // STEALTH (browser upgrade request): inject before ANY page script runs,
     // on every future navigation of this tab — OWNED LAUNCHES ONLY (F12). A
     // connect-mode tab is the USER'S OWN page in their real Chrome; patching
@@ -879,6 +943,8 @@ export class CdpBrowser {
         setTimeout(resolve, timeoutMs); // grace: never hang on never-loading pages
       });
       this.consoleErrors.set(sessionId, []); // fresh error bucket for the new page
+      this.networkErrors.set(sessionId, []);
+      this.dialogs.set(sessionId, []);
       const res = await this.send<{ errorText?: string }>("Page.navigate", { url }, sessionId, timeoutMs);
       if (res.errorText) throw new ToolError(`navigation failed: ${res.errorText}`);
       await loaded;
@@ -1112,8 +1178,12 @@ export class CdpBrowser {
    *  horizontal overflow) + captured CDP JS/console/resource errors. */
   async captureDomHealth(sessionId: string): Promise<DomHealthReport> {
     const consoleErrors = this.getConsoleErrors(sessionId);
+    const networkErrors = this.getNetworkErrors(sessionId);
+    const dialogs = this.getDialogs(sessionId);
     const fallback: DomHealthReport = {
       consoleErrors,
+      networkErrors,
+      dialogs,
       bodyTextLen: 1,
       totalImgs: 0,
       visibleImgs: 0,
@@ -1150,6 +1220,8 @@ export class CdpBrowser {
       if (!data || typeof data !== "object") return fallback;
       return {
         consoleErrors,
+        networkErrors,
+        dialogs,
         bodyTextLen: Number(data.bodyTextLen ?? 0) || 0,
         totalImgs: Number(data.totalImgs ?? 0) || 0,
         visibleImgs: Number(data.visibleImgs ?? 0) || 0,
@@ -1175,6 +1247,30 @@ export class CdpBrowser {
   }
 
   /* ── input ── */
+
+  async hoverAt(sessionId: string, x: number, y: number): Promise<void> {
+    await this.send("Input.dispatchMouseEvent", { type: "mouseMoved", x, y }, sessionId, INPUT_SEND_MS);
+  }
+
+  /** Attach a local file to an `<input type="file">` at (x, y) via CDP DOM.setFileInputFiles. */
+  async setFileInputAt(sessionId: string, x: number, y: number, filePath: string): Promise<void> {
+    await this.send("DOM.enable", {}, sessionId, INPUT_SEND_MS);
+    const loc = await this.send<{ backendNodeId?: number }>(
+      "DOM.getNodeForLocation",
+      { x: Math.round(x), y: Math.round(y), includeUserAgentShadowDOM: false },
+      sessionId,
+      INPUT_SEND_MS,
+    );
+    if (!loc?.backendNodeId) {
+      throw new ToolError(`no DOM element found at (${Math.round(x)},${Math.round(y)}) for file upload`);
+    }
+    await this.send(
+      "DOM.setFileInputFiles",
+      { backendNodeId: loc.backendNodeId, files: [filePath] },
+      sessionId,
+      INPUT_SEND_MS,
+    );
+  }
 
   async clickAt(sessionId: string, x: number, y: number, button = "left", clickCount = 1): Promise<void> {
     const btn = button === "right" ? "right" : button === "middle" ? "middle" : "left";

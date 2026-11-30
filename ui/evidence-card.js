@@ -59,6 +59,8 @@
     this.toolCount = 0;
     this.mutatedAny = false;
     this.browserNavLocal = false;
+    this.guiLaunched = false;
+    this.guiObserved = false;
     this.outcome = null;
     this.mode = null;
     this.finalText = "";
@@ -138,10 +140,79 @@
         this.verifications.push({
           cmd: name,
           exitOk: !domFailed,
-          summary: domFailed ? "DOM/console errors detected" : "browser check",
+          summary: domFailed ? "DOM/console/network errors detected" : "browser check",
           seq: ev.seq ?? 0,
         });
         if (domFailed) this.lastFailPreview = out;
+        return;
+      }
+      if (name === "browser_assert" && this.browserNavLocal) {
+        const out = typeof meta.outputPreview === "string" ? meta.outputPreview : "";
+        const failed = meta.domHealthOk === false || /^ASSERT FAIL:/i.test(out) || /^ERROR:/i.test(out);
+        this.verifications.push({
+          cmd: "browser_assert",
+          exitOk: !failed,
+          summary: failed ? (out.slice(0, 90) || "browser assert failed") : "browser assert passed",
+          seq: ev.seq ?? 0,
+        });
+        if (failed) this.lastFailPreview = out;
+        return;
+      }
+      if (name === "computer_window") {
+        const act = String((args && args.action) || "").toLowerCase();
+        const out = typeof meta.outputPreview === "string" ? meta.outputPreview : "";
+        const hasCrash =
+          /^(?:ERROR:|FAIL)/i.test(out) ||
+          /exited early|Traceback \(most recent call last\):|\b(?:TclError|SyntaxError|ModuleNotFoundError|ImportError|AttributeError)\b/i.test(out);
+        if (act === "launch") {
+          if (hasCrash) {
+            this.verifications.push({
+              cmd: "computer_window launch",
+              exitOk: false,
+              summary: "GUI startup failed",
+              seq: ev.seq ?? 0,
+            });
+            this.lastFailPreview = out;
+          } else {
+            this.guiLaunched = true;
+          }
+          return;
+        }
+        if (act === "log") {
+          if (hasCrash) {
+            this.verifications.push({
+              cmd: "computer_window log",
+              exitOk: false,
+              summary: "GUI runtime error in log",
+              seq: ev.seq ?? 0,
+            });
+            this.lastFailPreview = out;
+          } else if (this.guiLaunched && this.guiObserved) {
+            this.verifications.push({
+              cmd: "computer_window log",
+              exitOk: true,
+              summary: "desktop GUI check (clean log)",
+              seq: ev.seq ?? 0,
+            });
+          }
+          return;
+        }
+        if (act === "close" && this.guiLaunched && this.guiObserved) {
+          const prev = this.verifications.length ? this.verifications[this.verifications.length - 1] : null;
+          if (!prev || prev.exitOk) {
+            this.verifications.push({
+              cmd: "computer_window close",
+              exitOk: true,
+              summary: "desktop GUI check",
+              seq: ev.seq ?? 0,
+            });
+          }
+          return;
+        }
+        return;
+      }
+      if ((name === "computer_tree" || name === "computer_screenshot") && this.guiLaunched) {
+        this.guiObserved = true;
         return;
       }
       if (name === "run_tests") {
@@ -256,8 +327,8 @@
     const claims = SUCCESS_WORDS_RE.test(this.finalText);
     const badge =
       this.outcome === "unverified" ? "Unverified" :
-      (!greenLive && claims) ? "Unverified (claim without evidence)" :
-      null;
+        (!greenLive && claims) ? "Unverified (claim without evidence)" :
+          null;
     const files = this.fileOrder
       .map((p) => ({ path: p, added: this.files[p].added, removed: this.files[p].removed, diff: this.files[p].diff || null }))
       .filter((f) => f.added > 0 || f.removed > 0);

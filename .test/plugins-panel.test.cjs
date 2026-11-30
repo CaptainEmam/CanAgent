@@ -51,8 +51,8 @@ const CONFIG_BACKUP = fs.readFileSync(CONFIG_FILE, "utf8");
     assert(doc && doc.servers === 0 && doc.kind === "skills", "canagent-guide listed as a skills plugin (no MCP servers)");
     const browser = d1.plugins.find((p) => p.name === "browser");
     const computer = d1.plugins.find((p) => p.name === "computer");
-    assert(browser && browser.kind === "native" && browser.tools === 8, `native browser plugin listed (8 tools, got ${browser && browser.tools})`);
-    assert(computer && computer.kind === "native" && computer.tools === 6, `native computer plugin listed (6 tools, got ${computer && computer.tools})`);
+    assert(browser && browser.kind === "native" && browser.tools === 9, `native browser plugin listed (9 tools, got ${browser && browser.tools})`);
+    assert(computer && computer.kind === "native" && computer.tools === 7, `native computer plugin listed (7 tools, got ${computer && computer.tools})`);
     assert(typeof d1.allowAll === "boolean" && Array.isArray(d1.skipped), "allowAll flag + skipped reasons present");
     // ACTIVE FLAGS MIRROR THE USER'S LIVE CONFIG (the panel is the truth —
     // the user may have trimmed the list from the UI at any time)

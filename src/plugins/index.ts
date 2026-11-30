@@ -19,7 +19,7 @@ import { McpStdioClient, type McpToolDef } from "./mcp";
 import { SkillRegistry, makeSkillTool } from "./skills";
 import { makeBrowserTools } from "./browser/tools";
 import { shutdownBrowser } from "./browser/tools";
-import { makeComputerTools } from "./desktop/tools";
+import { makeComputerTools, shutdownDesktopApps } from "./desktop/tools";
 import { makePdfTools } from "./pdf/tools";
 import { makeXlsxTools } from "./xlsx/tools";
 import { makeDocxTools } from "./docx/tools";
@@ -84,7 +84,8 @@ export const NATIVE_PLUGINS: Array<{
     version: "1.0.0",
     description:
       "Real browser control built into CanAgent: drives the installed Edge/Chrome over the DevTools protocol — " +
-      "navigate, text snapshots with clickable [ref] elements, click/type/key/scroll, screenshots, tabs.",
+      "navigate, text snapshots with [ref] + DOM/console/network/dialog health, click/hover/type/select/upload/key/scroll, " +
+      "wait+assert (browser_assert), screenshots, tabs.",
     make: () =>
       makeBrowserTools({
         // headless: the dedicated browser.headless key wins; plugins.browserHeadless
@@ -99,8 +100,8 @@ export const NATIVE_PLUGINS: Array<{
     name: "computer",
     version: "1.0.0",
     description:
-      "Real desktop control built into CanAgent (Windows): full-screen screenshots, UI Automation element tree with " +
-      "screen rectangles, mouse clicks, keyboard typing (full Unicode), key chords, scrolling.",
+      "Real desktop control built into CanAgent (Windows): launch/focus/log/close GUI apps, DPI-aware screenshots, " +
+      "targeted UI Automation tree + automatic Windows OCR with clickable [ref] elements, mouse, keyboard, scrolling.",
     make: () => makeComputerTools({ workspace: () => currentWorkspace }),
   },
   {
@@ -161,6 +162,7 @@ function installExitHook(): void {
   process.on("exit", () => {
     for (const h of liveHosts) h.killChildren();
     shutdownBrowser();
+    shutdownDesktopApps();
   });
 }
 

@@ -6,13 +6,111 @@
  * error. The UIA tree gives coordinates, so vision-less local models can
  * act too: tree → pick element rect → click its center. */
 
+import { execFile, execFileSync, spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import type { Tool, ToolContext, ToolResult } from "../../types";
-import { isShellFocus, psClick, psFocusedWindow, psKey, psScreenshot, psScroll, psTree, psType, resolveChord } from "./ps";
+import { ToolError } from "../../types";
+import { detectPython } from "../../pythonenv";
+import { classifyBashCommand } from "../../tools/bashguard";
+import { buildBashEnv } from "../../tools/index";
+import {
+  isShellFocus,
+  psClick,
+  psFindWindow,
+  psFocusedWindow,
+  psFocusWindow,
+  psKey,
+  psOcrRegion,
+  psScreenshot,
+  psScroll,
+  psTreeDetailed,
+  psType,
+  resolveChord,
+  type UiRefEntry,
+} from "./ps";
 
 export interface ComputerToolOpts {
   workspace: () => string;
+}
+
+interface LaunchedGuiApp {
+  pid: number;
+  guiPid?: number;
+  command: string;
+  logPath: string;
+  startedAt: number;
+  exited?: boolean;
+  exitCode?: number | null;
+}
+
+/** Last computer_tree clickable refs (UIA + OCR) — mirrors browser_snapshot refs. */
+let uiRefs = new Map<number, UiRefEntry>();
+
+/** Agent-launched GUI apps tracked for log reading, safe close, and automatic
+ *  end-of-turn / process-exit teardown (never touches unrelated user windows). */
+const launchedApps = new Map<number, LaunchedGuiApp>();
+
+function readLogTail(logPath: string, maxLines = 60): string {
+  try {
+    if (!fs.existsSync(logPath)) return "(log file not created yet)";
+    const raw = fs.readFileSync(logPath, "utf8").trimEnd();
+    if (!raw) return "(log empty — 0 errors/output so far)";
+    const lines = raw.split(/\r?\n/);
+    const tail = lines.slice(-Math.max(5, Math.min(200, maxLines))).join("\n");
+    return tail.slice(-8000);
+  } catch (err) {
+    return `(could not read log: ${err instanceof Error ? err.message : String(err)})`;
+  }
+}
+
+function killPidTreeAsync(pid: number): Promise<void> {
+  return new Promise((resolve) => {
+    if (process.platform === "win32") {
+      execFile("taskkill", ["/pid", String(pid), "/T", "/F"], { windowsHide: true, timeout: 10_000 }, () => resolve());
+    } else {
+      try { process.kill(-pid, "SIGKILL"); } catch { try { process.kill(pid, "SIGKILL"); } catch { /* gone */ } }
+      resolve();
+    }
+  });
+}
+
+/** End-of-turn teardown for agent-launched GUI apps (called by Agent.runTeardown). */
+export async function teardownLaunchedGuiApps(): Promise<string> {
+  if (launchedApps.size === 0) return "";
+  const entries = [...launchedApps.values()];
+  launchedApps.clear();
+  const stopped: string[] = [];
+  for (const app of entries) {
+    if (app.exited) continue;
+    const pids = new Set<number>([app.pid]);
+    if (app.guiPid && app.guiPid !== app.pid) pids.add(app.guiPid);
+    for (const p of pids) await killPidTreeAsync(p);
+    stopped.push(`PID ${app.guiPid ?? app.pid}`);
+  }
+  if (!stopped.length) return "";
+  return `🧹 teardown: closed leftover GUI app(s) launched this turn: ${stopped.join(", ")}`;
+}
+
+/** Sync process-exit hook (called by PluginHost exit handler). */
+export function shutdownDesktopApps(): void {
+  if (launchedApps.size === 0) return;
+  const entries = [...launchedApps.values()];
+  launchedApps.clear();
+  for (const app of entries) {
+    if (app.exited) continue;
+    const pids = new Set<number>([app.pid]);
+    if (app.guiPid && app.guiPid !== app.pid) pids.add(app.guiPid);
+    for (const p of pids) {
+      try {
+        if (process.platform === "win32") {
+          execFileSync("taskkill", ["/pid", String(p), "/T", "/F"], { windowsHide: true, timeout: 4000 });
+        } else {
+          process.kill(-p, "SIGKILL");
+        }
+      } catch { /* best-effort exit cleanup */ }
+    }
+  }
 }
 
 function winOnly(): ToolResult | null {
@@ -95,15 +193,56 @@ export function makeComputerTools(opts: ComputerToolOpts): Tool[] {
     spec: {
       name: "computer_tree",
       description:
-        "[computer plugin] Read the OPEN WINDOWS as a text tree via UI Automation: element types, names and REAL screen " +
-        "rectangles (x,y w×h). Pick an element and use its rect center as computer_click coordinates — no vision needed.",
-      parameters: {},
+        "[computer plugin] Read OPEN WINDOWS as a UI Automation text tree with clickable [ref=N] markers and physical " +
+        "screen rectangles (x,y w×h). Pass pid or title to inspect ONE window deeply (depth=8); if a targeted window " +
+        "has sparse custom-rendered controls (e.g. Tkinter/CustomTkinter/Pygame/Canvas) or ocr=true, native Windows OCR " +
+        "automatically extracts visible text lines with clickable [ref=N] coordinates.",
+      parameters: {
+        pid: "target window PID to inspect deeply (optional)",
+        title: "target window title substring to inspect deeply (optional)",
+        depth: "max UIA tree depth (optional, default 8 when targeted, 3 full-screen)",
+        ocr: "true to force native Windows OCR text+coordinates on the target/screen (optional)",
+      },
     },
-    run: async (): Promise<ToolResult> => {
+    run: async (args): Promise<ToolResult> => {
       const guard = winOnly();
       if (guard) return guard;
-      const text = await psTree(120);
-      return { output: text, truncated: text.length >= 9000 };
+      const pid = args.pid !== undefined && Number.isFinite(Number(args.pid)) ? Math.trunc(Number(args.pid)) : undefined;
+      const title = typeof args.title === "string" && args.title.trim() ? args.title.trim() : undefined;
+      const depth = args.depth !== undefined && Number.isFinite(Number(args.depth)) ? Math.trunc(Number(args.depth)) : undefined;
+      const res = await psTreeDetailed({ pid, title, depth });
+      const nextRefs = new Map<number, UiRefEntry>();
+      for (const r of res.refs) nextRefs.set(r.ref, r);
+
+      let out = res.text;
+      const targeted = pid !== undefined || Boolean(title);
+      const wantOcr = args.ocr === true || (targeted && Boolean(res.matchedWindow) && res.namedControls <= 2);
+      if (wantOcr && res.matchedWindow) {
+        try {
+          const startRef = res.refs.length + 1;
+          const ocrRefs = await psOcrRegion(
+            res.matchedWindow.x,
+            res.matchedWindow.y,
+            res.matchedWindow.w,
+            res.matchedWindow.h,
+            startRef,
+            res.matchedWindow.pid,
+          );
+          for (const r of ocrRefs) nextRefs.set(r.ref, r);
+          if (ocrRefs.length > 0) {
+            const lines = ocrRefs.map(
+              (r) => `  [ref=${r.ref}] "${r.name.slice(0, 80)}" center=(${r.x},${r.y}) (${r.w}x${r.h})`,
+            );
+            out += `\n\n[OCR TEXT — ${ocrRefs.length} line(s), clickable via computer_click {"ref":N}]\n` + lines.join("\n");
+          } else {
+            out += "\n\n[OCR TEXT] (no text recognized in target window region)";
+          }
+        } catch (err) {
+          out += `\n\n[OCR TEXT] (unavailable: ${err instanceof Error ? err.message.slice(0, 120) : String(err)})`;
+        }
+      }
+      uiRefs = nextRefs;
+      return { output: out, truncated: out.length >= 9000 };
     },
   });
 
@@ -111,11 +250,12 @@ export function makeComputerTools(opts: ComputerToolOpts): Tool[] {
     spec: {
       name: "computer_click",
       description:
-        "[computer plugin] Click at real screen coordinates (from computer_tree rectangles or computer_screenshot). " +
-        "This moves the actual mouse — re-read computer_tree after acting.",
+        "[computer plugin] Click an element by [ref=N] from the last computer_tree (UIA or OCR) OR at physical screen " +
+        "coordinates (x, y). Re-read computer_tree after acting to observe UI state changes.",
       parameters: {
-        x: "screen X (required)",
-        y: "screen Y (required)",
+        ref: "the [ref=N] number from the last computer_tree (optional — preferred over raw x/y)",
+        x: "screen X (optional if ref is given)",
+        y: "screen Y (optional if ref is given)",
         button: "left | right | middle (optional, default left)",
         double: "true for a double-click (optional)",
       },
@@ -124,14 +264,188 @@ export function makeComputerTools(opts: ComputerToolOpts): Tool[] {
     run: async (args): Promise<ToolResult> => {
       const guard = winOnly();
       if (guard) return guard;
+      const button = args.button === "right" ? "right" : args.button === "middle" ? "middle" : "left";
+      const dbl = args.double === true;
+      if (args.ref !== undefined && args.ref !== null && String(args.ref).trim() !== "") {
+        const refNum = Number(args.ref);
+        const hit = Number.isInteger(refNum) ? uiRefs.get(refNum) : undefined;
+        if (!hit) {
+          return {
+            output: "ERROR: unknown or stale ref — call computer_tree first, then pass a valid [ref=N] from its output.",
+          };
+        }
+        await psClick(hit.x, hit.y, button, dbl);
+        return {
+          output: `clicked ${button}${dbl ? " ×2" : ""} [ref=${hit.ref}] "${hit.name.slice(0, 60)}" (${hit.source}) at (${hit.x},${hit.y}) — computer_tree to observe.`,
+        };
+      }
       const x = Number(args.x);
       const y = Number(args.y);
       if (!Number.isFinite(x) || !Number.isFinite(y)) {
-        return { output: "ERROR: computer_click needs {\"x\":…,\"y\":…} — get coordinates from computer_tree." };
+        return { output: "ERROR: computer_click needs {\"ref\":N} or {\"x\":…,\"y\":…} — get refs/coordinates from computer_tree." };
       }
-      const button = args.button === "right" ? "right" : args.button === "middle" ? "middle" : "left";
-      await psClick(x, y, button, args.double === true);
-      return { output: `clicked ${button}${args.double ? " ×2" : ""} at (${Math.round(x)},${Math.round(y)}) — computer_tree to observe.` };
+      await psClick(x, y, button, dbl);
+      return { output: `clicked ${button}${dbl ? " ×2" : ""} at (${Math.round(x)},${Math.round(y)}) — computer_tree to observe.` };
+    },
+  });
+
+  tools.push({
+    spec: {
+      name: "computer_window",
+      description:
+        "[computer plugin] Manage desktop GUI application windows for E2E testing: " +
+        "launch (detached with stdout/stderr log capture, waits for window, auto-cleaned on turn end), " +
+        "focus (restore + bring window to foreground by pid/title), " +
+        "log (read runtime stdout/stderr tracebacks of a launched app), " +
+        "close (terminate an agent-launched GUI app cleanly by pid).",
+      parameters: {
+        action: "launch | focus | log | close (required)",
+        command: "shell command to launch detached, e.g. \"python main.py\" (required for action=launch)",
+        pid: "target PID (optional for focus/log/close)",
+        title: "target window title substring (optional for focus)",
+        wait_ms: "ms to wait for the launched window to appear (optional, default 4000, max 15000)",
+        tail_lines: "number of log lines to return for action=log (optional, default 60)",
+      },
+      needsPermission: "computer",
+    },
+    run: async (args, ctx): Promise<ToolResult> => {
+      const guard = winOnly();
+      if (guard) return guard;
+      const action = String(args.action ?? "").trim().toLowerCase();
+      const cwd = ctx?.cwd || opts.workspace();
+
+      if (action === "launch") {
+        const command = String(args.command ?? "").trim();
+        if (!command) return { output: "ERROR: computer_window launch needs {\"action\":\"launch\",\"command\":\"python main.py\"}" };
+        // SECURITY LAW: GUI launch executes a real command — it MUST pass the
+        // exact same bashguard classifier + bash approval gate as bashTool.
+        const verdict = classifyBashCommand(command, cwd, { protectedPorts: ctx?.protectedPorts });
+        if (verdict.verdict === "deny") throw new ToolError(verdict.reason);
+        if (verdict.verdict === "ask") {
+          const ok = ctx?.requestApproval ? await ctx.requestApproval(verdict.reason) : false;
+          if (!ok) {
+            return { output: `ERROR: BLOCKED by safety policy — user did not approve launching: ${verdict.reason}` };
+          }
+        }
+        if (ctx?.approve) await ctx.approve("bash", { command });
+
+        const logsDir = path.join(opts.workspace(), ".canagent", "gui-logs");
+        fs.mkdirSync(logsDir, { recursive: true });
+        const logPath = path.join(logsDir, `gui-${new Date().toISOString().replace(/[:.]/g, "-")}.log`);
+        const fd = fs.openSync(logPath, "a");
+        const py = await detectPython(cwd);
+        const runEnv = buildBashEnv(cwd, process.env, py);
+        // On Windows, `detached: false` + `stdio: ["ignore", fd, fd]` + `child.unref()`
+        // keeps the child non-blocking while preserving reliable stdout/stderr file
+        // inheritance (libuv's `detached: true` sets DETACHED_PROCESS which drops
+        // inherited stdio handles on cmd.exe).
+        const child = spawn("cmd.exe", ["/d", "/s", "/c", `"${command}"`], {
+          cwd,
+          env: runEnv,
+          detached: false,
+          windowsHide: true,
+          windowsVerbatimArguments: true,
+          stdio: ["ignore", fd, fd],
+        });
+        fs.closeSync(fd);
+        const pid = child.pid ?? 0;
+        if (!pid) return { output: "ERROR: failed to spawn GUI process (no PID returned)." };
+        const entry: LaunchedGuiApp = { pid, command, logPath, startedAt: Date.now() };
+        launchedApps.set(pid, entry);
+        child.on("exit", (code) => {
+          entry.exited = true;
+          entry.exitCode = code;
+        });
+        child.unref();
+
+        const waitMs = Math.max(500, Math.min(15_000, Number(args.wait_ms) || 4000));
+        const deadline = Date.now() + waitMs;
+        let win = null;
+        while (Date.now() < deadline) {
+          if (entry.exited) break;
+          win = await psFindWindow({ pid, includeChildren: true }).catch(() => null);
+          if (win) break;
+          await new Promise((r) => setTimeout(r, 350));
+        }
+        if (entry.exited) {
+          launchedApps.delete(pid);
+          const tail = readLogTail(logPath, 60);
+          return {
+            output: `ERROR: launched process exited early (exit code: ${entry.exitCode ?? "?"}) — check startup log:\n${tail}`,
+          };
+        }
+        if (win) {
+          entry.guiPid = win.pid;
+          if (win.pid !== pid) launchedApps.set(win.pid, entry);
+          return {
+            output:
+              `launched pid=${win.pid} (window="${win.title}", rect=${win.x},${win.y} ${win.w}x${win.h}) · log=${logPath}\n` +
+              `Next: computer_window {"action":"focus","pid":${win.pid}} → computer_tree {"pid":${win.pid}} to inspect controls/OCR, ` +
+              `and computer_window {"action":"log","pid":${win.pid}} to check runtime errors.`,
+          };
+        }
+        const tail = readLogTail(logPath, 30);
+        return {
+          output:
+            `launched pid=${pid} (no visible top-level window appeared within ${waitMs}ms) · log=${logPath}\n` +
+            `log tail:\n${tail}`,
+        };
+      }
+
+      if (action === "focus") {
+        const pid = args.pid !== undefined && Number.isFinite(Number(args.pid)) ? Math.trunc(Number(args.pid)) : undefined;
+        const title = typeof args.title === "string" && args.title.trim() ? args.title.trim() : undefined;
+        if (pid === undefined && !title) {
+          return { output: "ERROR: computer_window focus needs {\"action\":\"focus\",\"pid\":…} or {\"action\":\"focus\",\"title\":\"…\"}" };
+        }
+        const res = await psFocusWindow({ pid, title });
+        return { output: res.ok ? res.note : `ERROR: ${res.note}` };
+      }
+
+      if (action === "log") {
+        const pid = args.pid !== undefined && Number.isFinite(Number(args.pid)) ? Math.trunc(Number(args.pid)) : undefined;
+        const tailLines = Number(args.tail_lines) || 60;
+        let app = pid !== undefined ? launchedApps.get(pid) : undefined;
+        if (!app && launchedApps.size > 0) {
+          app = [...launchedApps.values()].sort((a, b) => b.startedAt - a.startedAt)[0];
+        }
+        if (!app) {
+          return { output: "ERROR: no launched GUI app log found — launch the app with computer_window {\"action\":\"launch\",…} first." };
+        }
+        const status = app.exited ? `exited (code ${app.exitCode ?? "?"})` : "running";
+        return {
+          output: `log for pid=${app.guiPid ?? app.pid} (${status}) [${app.logPath}]:\n${readLogTail(app.logPath, tailLines)}`,
+        };
+      }
+
+      if (action === "close") {
+        const pid = args.pid !== undefined && Number.isFinite(Number(args.pid)) ? Math.trunc(Number(args.pid)) : undefined;
+        if (pid === undefined) {
+          const summary = await teardownLaunchedGuiApps();
+          return { output: summary || "no agent-launched GUI apps currently running." };
+        }
+        const tracked = launchedApps.get(pid);
+        if (!tracked) {
+          const ok = ctx?.requestApproval
+            ? await ctx.requestApproval(`Terminate external process PID ${pid} (not launched by computer_window)?`)
+            : false;
+          if (!ok) {
+            return { output: `ERROR: PID ${pid} was not launched by CanAgent and termination was not approved.` };
+          }
+          await killPidTreeAsync(pid);
+          return { output: `closed external PID ${pid}.` };
+        }
+        const pids = new Set<number>([tracked.pid]);
+        if (tracked.guiPid) pids.add(tracked.guiPid);
+        for (const p of pids) {
+          await killPidTreeAsync(p);
+          launchedApps.delete(p);
+        }
+        tracked.exited = true;
+        return { output: `closed launched GUI app pid=${tracked.guiPid ?? tracked.pid}.` };
+      }
+
+      return { output: `ERROR: unknown computer_window action "${action}" (use launch | focus | log | close)` };
     },
   });
 
