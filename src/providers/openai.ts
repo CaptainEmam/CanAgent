@@ -1,6 +1,8 @@
 import type { Config } from "../config";
 import { decodeHarmonyText } from "../harmony";
 import { decodeGemmaText, isGemmaModel, parseGemmaArgsObject } from "../gemma";
+import { assertWithinBudget, BudgetExceededError } from "./spend-guard";
+export { BudgetExceededError };
 
 export interface ChatMessage {
   role: "system" | "user" | "assistant" | "tool";
@@ -642,6 +644,8 @@ export class OpenAIProvider {
     let lastErr: unknown = null;
     for (let attempt = 0; attempt < maxAttempts; attempt++) {
       if (signal?.aborted) throw new ProviderError("aborted before request (user stop)", 0);
+      // Opt-in server-side spend/token ceiling: enforced BEFORE issuing the next HTTP call
+      assertWithinBudget(USAGE, this.cfg.model, this.cfg.baseURL, this.cfg.budget);
       USAGE.requests++;
       const controller = new AbortController();
       const onExternalAbort = () => controller.abort();
@@ -723,7 +727,7 @@ export class OpenAIProvider {
         }
         return resp;
       } catch (e) {
-        if (signal?.aborted) throw e; // real user stop — never retried
+        if (signal?.aborted || e instanceof BudgetExceededError) throw e; // user stop or hard spend cap — never retried
         const msg = String((e as Error)?.message || e);
         const transient =
           /terminated|fetch failed|ECONNRESET|ECONNREFUSED|EPIPE|socket hang up|network|aborted|timeout/i.test(msg);

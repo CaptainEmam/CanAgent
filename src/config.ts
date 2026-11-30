@@ -51,6 +51,21 @@ export interface PluginsConfig {
   browserHeadless?: boolean;
 }
 
+/** Optional server-side token & USD spend guard (disabled by default; local
+ *  endpoints default to $0 unless explicit rates are set). */
+export interface BudgetConfig {
+  /** Hard cap on cumulative session tokens (in + out). Null/0 = unlimited. */
+  maxSessionTokens?: number | null;
+  /** Hard cap on estimated cumulative session spend (USD). Null/0 = unlimited. */
+  maxSessionUsd?: number | null;
+  /** Optional explicit rate override ($ per 1M input tokens). */
+  inputUsdPerMillion?: number;
+  /** Optional explicit rate override ($ per 1M output tokens). */
+  outputUsdPerMillion?: number;
+  /** Warning ratio (0..1, default 0.8 = warn at 80% of ceiling). */
+  warnRatio?: number;
+}
+
 export interface AgentConfig {
   /** Wire protocol for tool calls — UNIFIED CONTRACT:
    *  ALL models run OpenAI-standard NATIVE `tool_calls` (`tools` schema) by
@@ -110,6 +125,8 @@ export interface AgentConfig {
   autoSession: boolean;
   /** Persisted workspace folder chosen in the desktop app ("" = not chosen yet). */
   workspace: string;
+  /** Optional server-side session token/USD budget guard (opt-in, off by default). */
+  budget?: BudgetConfig;
 }
 
 /** BROWSER ENGINE SETTINGS (browser upgrade request 2026-11-04):
@@ -195,6 +212,8 @@ export interface Config {
   plugins?: PluginsConfig;
   /** Opt-in Subagents & Multi-Agent mode (see SubagentsConfig). Default "explorer". */
   subagents?: SubagentsConfig;
+  /** Optional server-side session token/USD budget guard (see BudgetConfig). Default OFF. */
+  budget?: BudgetConfig;
   /** ROADMAP 2.2 — record every chat turn (tools/warns/outcome/usage) as an
    *  append-only JSONL under .sessions/.telemetry/. Local-only data. */
   telemetry?: boolean;

@@ -33,6 +33,7 @@ import { workflowEngine, WORKFLOW_LIFECYCLE_TOOLS } from "../workflow/engine";
 import type { WorkflowPermissionGate } from "../types";
 import { createRescuer, rescueEnabled, type RescuePayload, type Rescuer } from "./rescue";
 import { buildRoundBase, compressToolMsg, sanitizeToolPairs, estimateRoundTokens, renderSessionFiles } from "./round-context";
+import { TurnVerificationState } from "./verification-state";
 import { RoundGuards } from "./round-guards";
 import { RoundScanner, batchHeldNote, type DeferredResult } from "./round-executor";
 import { reconcileRoundOutcome, reconcileVerificationSuccess, type VerificationState } from "./verification-ledger";
@@ -942,24 +943,19 @@ export class Agent {
   /** Native path: force write tool after identical string edit failure */
   private forceWriteOnlyForFile = "";
 
-  /** PHANTOM-POLISH lock (per turn): files already written AND verified by a
-   *  passing bash run THIS TURN. Re-writing them with NO active failure is
-   *  phantom work (live: 20+ cosmetic rewrites of a finished 10-line file,
-   *  then hopping to duplicate files — the task was done after 2 rounds). */
-  private verifiedFiles = new Set<string>();
-  /** True once the model observes live rendered UI/DOM/logs AFTER files were
-   *  verified green this turn (allows one bounded post-observation refinement). */
-  private liveObservedAfterGreen = false;
-  /** Strictly bounded (1/turn) re-open budget for `verifiedFiles` when live
-   *  observation or explicit `plan` signals a genuine improvement pass — keeps
-   *  phantom-polish protection intact while never trapping real UI/design fixes. */
-  private verifiedUnlockBudget = 1;
-  /** Per-turn test/script files whose latest execution FAILED (RCA 2026-11-30):
-   *  prevents a passing run of a DIFFERENT test (e.g. dom_test.py) from
-   *  falsely marking a failed script (e.g. dom_test.ps1) as verified. */
-  private failedTestFilesTurn = new Set<string>();
-  /** True while an isolated Reviewer has flagged unresolved ISSUES FOUND. */
-  private reviewerIssueOpen = false;
+  /** Unified per-turn verification, lock, unlock-budget, reviewer-issue, and
+   *  duplicate-success state machine (single source of truth — agent/verification-state.ts).
+   *  Backward-compatible getters below preserve every existing internal/test contract. */
+  private verification = new TurnVerificationState();
+  private get verifiedFiles(): Set<string> { return this.verification.verifiedFiles; }
+  private get failedTestFilesTurn(): Set<string> { return this.verification.failedTestFilesTurn; }
+  private get reviewerIssueOpen(): boolean { return this.verification.reviewerIssueOpen; }
+  private set reviewerIssueOpen(v: boolean) { this.verification.reviewerIssueOpen = v; }
+  private get phantomPolishBlocks(): number { return this.verification.phantomPolishBlocks; }
+  private set phantomPolishBlocks(v: number) { this.verification.phantomPolishBlocks = v; }
+  private get phantomStop(): boolean { return this.verification.phantomStop; }
+  private set phantomStop(v: boolean) { this.verification.phantomStop = v; }
+  private get successSig(): Map<string, number> { return this.verification.successSig; }
   private filesWrittenTurn = new Set<string>();
   /** Compact diff hunks captured from this turn's write/edit calls so the
    *  isolated Reviewer sees exact modified lines even in non-git workspaces. */
@@ -976,8 +972,6 @@ export class Agent {
   private get frozenFiles(): Set<string> {
     return this.roundGuards.frozenFiles;
   }
-  private phantomPolishBlocks = 0;
-  private phantomStop = false;
   /** Mirror of the round-loop's lastRoundHadError — readable in execToolCall
    *  so error-driven edits to a verified file are NEVER blocked. */
   private lastRoundFailed = false;
@@ -997,11 +991,6 @@ export class Agent {
     const p = endpointPort(this.cfg.baseURL);
     return p === null ? [] : [p];
   }
-
-  /** Turn-level redundant-call ledger: callSignature → how many times that
-   *  EXACT call already SUCCEEDED this turn. Identical re-runs after 2
-   *  successes are blocked (pip install×49 churn seen live). */
-  private successSig = new Map<string, number>();
 
   /** SHADOW-GIT snapshot ledger (ROADMAP 0.1): mutating calls whose results
    *  LANDED are recorded here and flushed as ONE post-batch commit at the
@@ -2275,7 +2264,7 @@ export class Agent {
     let pendingCollapseAttempt = 0;
     // EDIT-CHURN circuit breaker state — Phase 1c: owned by this.roundGuards
     this.spawnedPorts.clear();
-    this.successSig.clear();
+    this.verification.resetTurn();
     this.cmdLoop.reset();
     this.hangGuard.reset();
     this.pendingBashTimeoutCap = null;
@@ -2289,11 +2278,6 @@ export class Agent {
     this.lastGreenVerificationStep = -1;
     this.editsAfterLastGreen = 0;
     this.forceWriteOnlyForFile = "";
-    this.verifiedFiles.clear();
-    this.liveObservedAfterGreen = false;
-    this.verifiedUnlockBudget = 1;
-    this.failedTestFilesTurn.clear();
-    this.reviewerIssueOpen = false;
     // Sync stale "All planned files verified" banner when a new follow-up request starts
     if (
       this.taskState &&
@@ -2312,8 +2296,6 @@ export class Agent {
     this.filesWrittenTurn.clear();
     this.turnDiffs = [];
     this.readFileCountTurn.clear();
-    this.phantomPolishBlocks = 0;
-    this.phantomStop = false;
     this.lastRoundFailed = false;
     this.planGateBlocks = 0;
     this.planGateOpen = false;
@@ -3512,9 +3494,7 @@ export class Agent {
               hasReviewerIssuesFound(roundOutputs[i]),
           );
           if (reviewerFlagged) {
-            this.verifiedFiles.clear();
-            this.phantomPolishBlocks = 0;
-            this.reviewerIssueOpen = true;
+            this.verification.onReviewerIssuesFound();
             hadPriorFailure = true;
             this.lastRoundFailed = true;
             if (this.taskState) {
@@ -3525,7 +3505,7 @@ export class Agent {
               this.ui.taskPlanUpdated?.({ ...this.taskState });
             }
           } else {
-            this.reviewerIssueOpen = false;
+            this.verification.onReviewerPass();
             if (this.taskState?.openIssue?.startsWith("[Reviewer]")) {
               this.taskState.openIssue = "";
               this.ui.taskPlanUpdated?.({ ...this.taskState });
@@ -4649,48 +4629,31 @@ export class Agent {
 
       // Track live UI/DOM/log inspection AFTER files were verified green — lets
       // the model perform one bounded post-observation refinement cycle without
-      // hitting a false FILE LOCKED wall (RCA 2026-11-30).
+      // hitting a false FILE LOCKED wall (unified in VerificationState).
       if (
-        this.verifiedFiles.size > 0 &&
-        (call.name === "computer_tree" ||
-          call.name === "computer_screenshot" ||
-          call.name === "browser_snapshot" ||
-          call.name === "browser_screenshot" ||
-          (call.name === "computer_window" && call.args.action === "log"))
+        call.name === "computer_tree" ||
+        call.name === "computer_screenshot" ||
+        call.name === "browser_snapshot" ||
+        call.name === "browser_screenshot" ||
+        (call.name === "computer_window" && call.args.action === "log")
       ) {
-        this.liveObservedAfterGreen = true;
+        this.verification.noteLiveObservation();
       }
 
-      // PHANTOM-POLISH lock: this file was written AND verified (bash exit 0)
-      // earlier THIS TURN and there is no active failure — re-writing it is
-      // phantom work (live: 20+ cosmetic rewrites of a finished file). Error-
-      // driven modification is exempt via lastRoundFailed.
-      // POST-OBSERVATION REFINEMENT (RCA 2026-11-30): if the model inspected
-      // live UI/DOM output after green tests and wants to refine the file, grant
-      // AT MOST ONE bounded unlock per turn (preserving V18–V21 phantom protection).
-      if (
-        (call.name === "write" || call.name === "edit") &&
-        typeof call.args.path === "string" &&
-        this.verifiedFiles.has(normPath(call.args.path)) &&
-        !this.lastRoundFailed
-      ) {
-        if (this.liveObservedAfterGreen && this.verifiedUnlockBudget > 0) {
-          this.verifiedUnlockBudget--;
-          this.liveObservedAfterGreen = false;
-          this.verifiedFiles.delete(normPath(call.args.path));
-          this.phantomPolishBlocks = 0;
-        } else {
+      // PHANTOM-POLISH lock + bounded post-observation refinement (VerificationState):
+      if ((call.name === "write" || call.name === "edit") && typeof call.args.path === "string") {
+        const lockDecision = this.verification.evaluateWriteLock(normPath(call.args.path), this.lastRoundFailed);
+        if (lockDecision === "hard-stop") {
+          this.lastToolRound = this.roundCounter;
+          putResult(
+            "TASK COMPLETE (supervisor): the requested files were written and VERIFIED successfully. The turn is over — do not issue more tool calls.",
+          );
+          this.ui.toolError(call.name, "task complete: turn ended by supervisor");
+          return;
+        }
+        if (lockDecision === "locked") {
           // Guard-blocked write attempt ≠ thinking-only paralysis (W2)
           this.lastToolRound = this.roundCounter;
-          this.phantomPolishBlocks++;
-          if (this.phantomPolishBlocks >= 3) {
-            putResult(
-              "TASK COMPLETE (supervisor): the requested files were written and VERIFIED successfully. The turn is over — do not issue more tool calls.",
-            );
-            this.phantomStop = true;
-            this.ui.toolError(call.name, "task complete: turn ended by supervisor");
-            return;
-          }
           putResult(
             `FILE LOCKED: ${call.args.path} was already written and VERIFIED successfully this turn (a verification command passed). ` +
             "There is NO active error to fix — rewriting it again is phantom work. The task is COMPLETE: " +

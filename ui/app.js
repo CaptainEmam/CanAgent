@@ -4580,6 +4580,12 @@ function handleEvent(ev) {
       void refreshSessions(); // the auto-save just finalized — list & highlight now
       break;
     }
+    case "final": {
+      // Server emits `final` right before `done` (empty text by design because
+      // the renderer accumulates streamed assistant text); handled explicitly
+      // per src/server/sse-contract.ts so no unhandled-SSE noise is logged.
+      break;
+    }
     case "error": {
       // IN-BAND ERROR (deep dive 2026-11-15): the switch had no error case —
       // an error event was silently swallowed until stream end. Surface it
