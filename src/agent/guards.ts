@@ -188,11 +188,13 @@ export const REPEAT_FEEDBACK =
   "Never repeat your previous call verbatim.";
 
 export const PERSISTENT_FAILURE_FEEDBACK =
+  "[system harness notice: automated guard, NOT user text]\n" +
   "STOP EDITING. You have now failed MANY consecutive rounds on the same error — your hypothesis loop is not working.\n" +
-  "Diagnose FIRST with ONE command that prints the FULL untruncated error:\n" +
-  "- Import/Startup errors (FastAPI/Pydantic/SQLAlchemy): run the module import DIRECTLY — bash: python -c \"import app.main\" (or the exact failing module from the traceback). The output is small and NEVER truncated: it names the exact file, line and field.\n" +
-  "- Test runs: pytest -x --tb=long -q and read the FIRST traceback frames completely.\n" +
-  "Then state the exact failing file:line:symbol in one line, and make ONE targeted edit on THAT spot. Do not touch any other file until the diagnostic proves what is wrong.";
+  "Diagnose FIRST with ONE focused check that prints the FULL untruncated error:\n" +
+  "- Import/Startup/Runtime errors: reproduce the single failing import or function call directly so the exact file, line, and exception print cleanly.\n" +
+  "- Test failures: run ONLY the single failing test (`pytest -x --tb=long -q <test>`) and read the FIRST traceback frames completely.\n" +
+  "- Environment/Dependency errors (missing native DLLs, version quirks): do NOT keep installing unrelated or conflicting packages — adapt using libraries that already work in this environment.\n" +
+  "Then state the exact failing file:line:symbol in one line, and make ONE targeted change on THAT spot.";
 
 export interface GuardEvent {
   type: "inject" | "warn";

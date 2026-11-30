@@ -4524,6 +4524,7 @@ function handleEvent(ev) {
         }
       }
       else if (ev.outcome === "protocol-collapsed") addActivity("warn", "⚠ turn ended: tool-call protocol collapsed");
+      else if (ev.outcome === "verification-stalled") addActivity("warn", "⚠ turn ended: repeated failures without passing verification — stopped to prevent further loop waste");
       else if (ev.outcome === "unverified") addActivity("warn", "⚠ turn ended: final reply without verification");
       else if (ev.outcome === "max-iterations") addActivity("warn", "⚠ turn ended: iteration budget exhausted — task NOT confirmed complete (write \"continue\" to resume)");
       else if (ev.outcome === "fatal") addActivity("warn", "⚠ turn crashed: model round failed — task NOT complete");

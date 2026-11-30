@@ -294,6 +294,7 @@
       const mutated = this.mutatedAny || this.fileOrder.some((p) => this.files[p].added > 0 || this.files[p].removed > 0);
       if (mutated) return "Files were changed, but no automated test, build, or HTTP check ran afterwards.";
       if (this.outcome === "protocol-collapsed") return "Turn ended early: tool-call protocol collapsed.";
+      if (this.outcome === "verification-stalled") return "Turn stopped after repeated failures without passing verification.";
       if (this.outcome === "max-iterations") return "Turn reached the maximum iteration budget before finishing.";
       if (this.outcome === "empty-response") return "Model returned an empty response after retries.";
       if (this.outcome === "environment-stalled") return "Shell commands timed out repeatedly.";

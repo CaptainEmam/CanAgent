@@ -103,15 +103,17 @@ export function outputFailed(output: string): boolean {
   return /(^|\n)ERROR:/.test(output) || /exit code: (?!0\b)/.test(output);
 }
 
-/** True when a tool output is a navigation/guardrail refusal (not a code or
- *  runtime failure): NO-OP write, maxTokens cutoff, or unwindowed large-file
- *  `read` refusal. Keeping these out of round failure ledgers prevents false
- *  `STOP EDITING` / `CHURN_PAUSE` triggers on healthy work. */
-function isNonFailureRefusal(o: string): boolean {
+/** True when a tool output is a navigation/guardrail/syntax-lint refusal (not a
+ *  code or runtime failure): NO-OP write, maxTokens cutoff, unwindowed large-file
+ *  `read` refusal, or pre-execution Windows POSIX linter rejection. Keeping these
+ *  out of round failure ledgers prevents false `STOP EDITING` / `CHURN_PAUSE` /
+ *  `12 consecutive failing rounds` triggers on non-executed lint refusals. */
+export function isNonFailureRefusal(o: string): boolean {
   return (
     o.includes("NO-OP WRITE REJECTED") ||
     o.includes("was CUT OFF mid-string by the output token ceiling") ||
-    (o.includes("REFUSED:") && o.includes("To read the entire file anyway"))
+    (o.includes("REFUSED:") && o.includes("To read the entire file anyway")) ||
+    (o.includes("ERROR: REJECTED:") && o.includes("was NOT executed"))
   );
 }
 

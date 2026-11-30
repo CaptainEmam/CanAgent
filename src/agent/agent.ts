@@ -45,6 +45,7 @@ import {
   exitOk,
   verificationOutputOk,
   outputFailed,
+  isNonFailureRefusal,
   roundHasFailureSig,
   currentRoundFailedSig,
   ledgerFailed,
@@ -74,6 +75,7 @@ import {
   EchoBreaker,
   STRUCTURAL_EDIT_FEEDBACK,
   CROSS_FILE_CHURN_FEEDBACK,
+  PERSISTENT_FAILURE_FEEDBACK,
   CHAT_ONLY_RE,
   REFLECTION_REQUIRED,
   isReflectionDeposit,
@@ -1044,7 +1046,7 @@ export class Agent {
    *  instead of a blanket "task completed" (live 18:45: the model died on an
    *  empty response mid-edit — file written, verification never ran — and the
    *  screen still said ✔ completed). Set on every early-return path in run(). */
-  turnOutcome: "completed" | "empty-response" | "protocol-collapsed" | "unverified" | "max-iterations" | "fatal" | "environment-stalled" = "completed";
+  turnOutcome: "completed" | "empty-response" | "protocol-collapsed" | "verification-stalled" | "unverified" | "max-iterations" | "fatal" | "environment-stalled" = "completed";
   /** MISLABEL FIX (deep dive 2026-11-15): how the PREVIOUS turn really ended —
    *  consumed by rotateGoalAnchor so an aborted/unverified task is never
    *  promoted to the anchor's "COMPLETED TASKS (do not redo)" list. */
@@ -1120,6 +1122,20 @@ export class Agent {
       return;
     }
     this.turnOutcome = "protocol-collapsed";
+  }
+
+  /** Lock point for persistent failure-budget stops where the tool-call
+   *  protocol itself remained valid (RCA 2026-11-30: never mislabel a
+   *  debugging/verification stall as `protocol-collapsed`). */
+  private lockStalled(): void {
+    if (this.lastGreenVerificationStep >= 0 && this.editsAfterLastGreen === 0) {
+      this.turnOutcome = "completed";
+      this.ui.warn(
+        "⚠ failure guard stopped the turn — but the work was VERIFIED GREEN on disk (no changes after the passing run). Reported as completed.",
+      );
+      return;
+    }
+    this.turnOutcome = "verification-stalled";
   }
 
   /** set once the generation-cap probe has run (see probeGenerationCap) */
@@ -3009,8 +3025,10 @@ export class Agent {
       // STOP EDITING / PERSISTENT_FAILURE on non-edit rounds.
       const isDupSuccessOut = (o?: string) =>
         Boolean(o && /already ran successfully \d+ times earlier/i.test(o));
-      const nonDupSuccessOutputs = roundOutputs.filter((o) => !isDupSuccessOut(o));
-      const allFailed = nonDupSuccessOutputs.length > 0 && nonDupSuccessOutputs.every(failed);
+      const actionableOutputs = roundOutputs.filter(
+        (o) => !isDupSuccessOut(o) && !(o && isNonFailureRefusal(o)),
+      );
+      const allFailed = actionableOutputs.length > 0 && actionableOutputs.every(failed);
       const toolsExecuted = collect.length > 0 || executedFinal > 0;
       let dupFeedbackSent = false;
       if (scan.dupSkipped) {
@@ -3066,11 +3084,28 @@ export class Agent {
         );
         const rfVerdict = guards.roundFailure.observe(sig, allFailed, verifiedThisRound);
         for (const ev of rfVerdict.events) {
-          if (ev.type === "inject") this.pushToolResult("protocol", ev.text);
-          else this.ui.warn(ev.text);
+          if (ev.type === "inject") {
+            let text = ev.text;
+            if (ev.text === PERSISTENT_FAILURE_FEEDBACK) {
+              const digest = this.recentFailureDigest(3);
+              if (digest.length) {
+                text += "\nObserved recent errors in this session:\n- " + digest.join("\n- ");
+              }
+              // Arm structured reflection ONLY on non-edit (terminal/diagnostic/
+              // dependency) failure loops — edit-churn loops are owned exclusively
+              // by ChurnBreaker so the two guards never collide or double-arm
+              // (RCA 2026-11-30; preserves guard-sim S2/V8 contracts).
+              const isNonEditRound = roundCalls.every((c) => c.name !== "write" && c.name !== "edit");
+              if (!rfVerdict.repeat && isNonEditRound) this.armReflection();
+            }
+            this.pushToolResult("protocol", text);
+          } else {
+            this.ui.warn(ev.text);
+          }
         }
         if (rfVerdict.stop) {
-          this.lockCollapsed();
+          if (rfVerdict.repeat) this.lockCollapsed();
+          else this.lockStalled();
           return;
         }
         identicalRepeat = rfVerdict.repeat;
