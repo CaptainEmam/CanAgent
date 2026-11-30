@@ -1450,6 +1450,8 @@ export class Agent {
   private wmapDirty = true;
   /** Multi-round thinking suppression after repeated length-cut loops in one turn. */
   private suppressThinkingRounds = 0;
+  /** Sticky thinking suppression after 3+ length-cut loops in one turn (cleared on green verification or next turn). */
+  private suppressThinkingSticky = false;
   /** FULL-SUITE THROTTLE (T4): untargeted test-suite bash runs this turn —
    *  the 2nd+ run appends a targeted-iteration economy note to the result. */
   private fullSuiteRuns = 0;
@@ -2303,6 +2305,7 @@ export class Agent {
     this.reflectionPending = false;
     this.reflectionBlocks = 0;
     this.suppressThinkingRounds = 0;
+    this.suppressThinkingSticky = false;
     this.wmapDirty = true;
     this.turnUserText = userText;
     // ABORT-DRAIN (deep dive 2026-11-15): the abort returns below leave the
@@ -2360,8 +2363,8 @@ export class Agent {
         this.history[0].content = this.buildSystemPrompt();
         this.wmapDirty = false;
       }
-      if (this.suppressThinkingRounds > 0) {
-        this.suppressThinkingRounds--;
+      if (this.suppressThinkingSticky || this.suppressThinkingRounds > 0) {
+        if (this.suppressThinkingRounds > 0) this.suppressThinkingRounds--;
         this.provider.suppressThinkingForNextRequest?.();
       }
       await this.flushPendingSnapshot(); // ROADMAP 0.1: land last round's batch as one snapshot
@@ -3210,6 +3213,7 @@ export class Agent {
           // gate's whole purpose is served; open it without a deposit.
           this.reflectionPending = false;
           this.suppressThinkingRounds = 0;
+    this.suppressThinkingSticky = false;
           // R5: a green verification proves the current state — lift freezes
           guards.liftFreezes();
           // R4 + P1 per-file honesty: mark verified files done WITHOUT falsely
@@ -3595,18 +3599,42 @@ export class Agent {
             this.turnOutcome = "empty-response";
             return;
           }
-          // TEXT-PROTOCOL path (session RCA 06/11 + 23/11):
-          // Retry 1-2 suppresses thinking so the answer/tool channel ships.
-          // If the same turn already hit 2+ length-cut thinking loops, keep
-          // thinking suppressed for 2 rounds (instead of 1) so the model does
-          // not immediately ping-pong back into another 4-minute thinking loop.
+          // TEXT-PROTOCOL / NON-HARMONY path (session RCA 06/11 + 23/11 + 30/11):
+          // Escalating thinking suppression prevents 4×50s ping-pong loops on
+          // local hybrid-thinking models (Qwen3/3.6) that ignore reasoning_effort:
+          //   cut #1 → 1 suppressed retry round (fast unblock)
+          //   cut #2 → 4 suppressed rounds + compact failure digest (prevents
+          //            amnesia repeats like re-testing a broken DLL library)
+          //   cut #3+ → sticky until a green verification or turn end.
           if (!this.harmonyModel && lengthStreak <= 2) {
-            if (turnLengthCuts >= 2) {
-              this.suppressThinkingRounds = 2;
+            if (turnLengthCuts >= 3) {
+              this.suppressThinkingSticky = true;
+            } else if (turnLengthCuts === 2) {
+              this.suppressThinkingRounds = 4;
             } else {
               this.provider.suppressThinkingForNextRequest?.();
             }
-            this.ui.warn(`⚠ generation cap cut the analysis (round ${lengthStreak}/5) — retrying with thinking disabled`);
+            if (turnLengthCuts >= 2) {
+              const tail = this.history[this.history.length - 1];
+              if (tail?.role === "user" && tail.content.includes("[thinking-cap recovery]")) {
+                this.history.pop();
+              }
+              const digest = this.recentFailureDigest(3);
+              const digestBlock = digest.length
+                ? "\nAlready-observed failures (do NOT repeat disproved approaches):\n- " + digest.join("\n- ")
+                : "";
+              this.pushToolResult(
+                "protocol",
+                `[system harness notice: automated guard, NOT user text] [thinking-cap recovery] Your reasoning exceeded the generation cap (cut #${turnLengthCuts} this turn), so thinking is now disabled so your tool call ships cleanly. Issue ONE concrete tool call immediately based on the verified facts in this session.${digestBlock}`,
+              );
+            }
+            const warnDetail =
+              turnLengthCuts >= 3
+                ? ` (round ${lengthStreak}/5, cut #${turnLengthCuts} this turn) — thinking disabled until verification passes`
+                : turnLengthCuts === 2
+                  ? ` (round ${lengthStreak}/5, cut #${turnLengthCuts} this turn) — thinking disabled for next 4 rounds`
+                  : ` (round ${lengthStreak}/5) — retrying with thinking disabled`;
+            this.ui.warn(`⚠ generation cap cut the analysis${warnDetail}`);
             continue;
           }
           if (lengthStreak > 2 && this.history[this.history.length - 1]?.content.includes("[generation budget exhausted]")) {
@@ -4997,6 +5025,38 @@ export class Agent {
         } catch { /* ledger best-effort */ }
       }
     } catch { /* snapshot is a safety net, never a gate */ }
+  }
+
+  /** Extract up to `maxItems` distinct high-signal failure lines from recent
+   *  tool results in history (newest-first) so thinking-suppressed recovery
+   *  and dynamic diagnostic guards ground the model in exact observed errors
+   *  instead of letting it repeat disproved paths (RCA 2026-11-30). */
+  private recentFailureDigest(maxItems = 3): string[] {
+    const out: string[] = [];
+    const seen = new Set<string>();
+    const errLineRe =
+      /^(?:[A-Za-z_]*(?:Error|Exception)\s*:|FAILED\s+\S+|E\s+\S+|exit code:\s*(?!0\b).*killed: TOOL TIMEOUT|ERROR:(?!\s*(?:NO-OP WRITE|REFUSED)))/;
+    const start = Math.max(0, this.history.length - 18);
+    for (let i = this.history.length - 1; i >= start && out.length < maxItems; i--) {
+      const m = this.history[i];
+      if (m.role !== "tool" && !(m.role === "user" && m.content.startsWith("<mresult") && !m.content.startsWith('<mresult tool="protocol"'))) {
+        continue;
+      }
+      const lines = m.content.split(/\r?\n/);
+      // Scan bottom-up inside each tool output so the final exception / timeout line wins first
+      for (let li = lines.length - 1; li >= 0 && out.length < maxItems; li--) {
+        const line = lines[li].trim();
+        if (!line || line.length < 8) continue;
+        if (!errLineRe.test(line)) continue;
+        const clipped = line.replace(/\s+/g, " ").slice(0, 140);
+        const key = clipped.toLowerCase();
+        if (seen.has(key)) continue;
+        seen.add(key);
+        out.push(clipped);
+        break; // at most 1 headline error per tool result for breadth
+      }
+    }
+    return out;
   }
 
   private pushToolResult(name: string, output: string, testMode?: boolean, native?: NativeToolCall) {
