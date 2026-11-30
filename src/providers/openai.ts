@@ -2,6 +2,13 @@ import type { Config } from "../config";
 import { decodeHarmonyText } from "../harmony";
 import { decodeGemmaText, isGemmaModel, parseGemmaArgsObject } from "../gemma";
 import { assertWithinBudget, BudgetExceededError } from "./spend-guard";
+import {
+  resolveProviderProfile,
+  isOpenAIReasoningModel,
+  isReasoningModelId,
+  normalizeMistralToolId,
+} from "./provider-profiles";
+import type { LLMProvider } from "./types";
 export { BudgetExceededError };
 
 export interface ChatMessage {
@@ -11,6 +18,9 @@ export interface ChatMessage {
   tool_call_id?: string;
   /** assistant role: native tool calls issued with this message (harmony models) */
   toolCalls?: NativeToolCall[];
+  /** assistant role: captured reasoning/thinking text (re-sent as `reasoning_content`
+   *  for providers like DeepSeek Reasoner / Moonshot Kimi that require it on tool rounds). */
+  thinking?: string;
   /** VISION (user role): data-URL images attached to this message. The wire
    *  builder sends images ONLY on the LAST message carrying them — older
    *  rounds degrade to their text so history resends never re-upload MBs. */
@@ -23,6 +33,9 @@ export interface NativeToolCall {
   id: string;
   name: string;
   args: Record<string, unknown>;
+  /** Provider-specific opaque metadata attached to a tool call (e.g. Gemini 3
+   *  `extra_content.google.thought_signature`), preserved verbatim across rounds. */
+  extraContent?: Record<string, unknown>;
 }
 
 /** REASONING CONTROLLER — prompt soft-switch table: models that can disable
@@ -82,13 +95,30 @@ export interface UsageStats {
   retries: number;
   tokensIn: number;
   tokensOut: number;
+  /** Cached prompt tokens reported by providers supporting prompt caching
+   *  (OpenAI `prompt_tokens_details.cached_tokens`, DeepSeek `prompt_cache_hit_tokens`,
+   *  Anthropic `cache_read_input_tokens`, Gemini `cachedContentTokenCount`). */
+  cachedTokensIn?: number;
 }
-let USAGE: UsageStats = { requests: 0, retries: 0, tokensIn: 0, tokensOut: 0 };
+let USAGE: UsageStats = { requests: 0, retries: 0, tokensIn: 0, tokensOut: 0, cachedTokensIn: 0 };
 export function getUsage(): UsageStats {
   return { ...USAGE };
 }
 export function resetUsage(): void {
-  USAGE = { requests: 0, retries: 0, tokensIn: 0, tokensOut: 0 };
+  USAGE = { requests: 0, retries: 0, tokensIn: 0, tokensOut: 0, cachedTokensIn: 0 };
+}
+export function recordUsageDelta(delta: {
+  requests?: number;
+  retries?: number;
+  tokensIn?: number;
+  tokensOut?: number;
+  cachedTokensIn?: number;
+}): void {
+  if (delta.requests) USAGE.requests += delta.requests;
+  if (delta.retries) USAGE.retries += delta.retries;
+  if (delta.tokensIn) USAGE.tokensIn += delta.tokensIn;
+  if (delta.tokensOut) USAGE.tokensOut += delta.tokensOut;
+  if (delta.cachedTokensIn) USAGE.cachedTokensIn = (USAGE.cachedTokensIn || 0) + delta.cachedTokensIn;
 }
 
 /**
@@ -227,7 +257,7 @@ export function sanitizeTrailingAssistants(messages: ChatMessage[]): ChatMessage
   return out;
 }
 
-export class OpenAIProvider {
+export class OpenAIProvider implements LLMProvider {
   constructor(private cfg: Config) {}  /** ONE-SHOT THINKING SUPPRESS (armed by the agent after an empty
    *  `length`-cut round on the text protocol) — consumed by the NEXT body()
    *  build, which drops reasoning_effort and sends the qwen off-switch. */
@@ -270,8 +300,12 @@ export class OpenAIProvider {
     return Promise.race([p, bail]).finally(() => clearTimeout(timer));
   }
 
+  private cleanBaseURL(): string {
+    return (this.cfg.baseURL || "").replace(/\/+$/, "");
+  }
+
   private endpoint(): string {
-    return `${this.cfg.baseURL}/chat/completions`;
+    return `${this.cleanBaseURL()}/chat/completions`;
   }
 
   /** CLOUD vs LOCAL gate (2026-11-05 user request: generalize the sampler
@@ -296,12 +330,18 @@ export class OpenAIProvider {
   }
 
   private headers(): Record<string, string> {
-    const h: Record<string, string> = { "Content-Type": "application/json" };
+    const profile = resolveProviderProfile(this.cfg.baseURL);
+    const h: Record<string, string> = {
+      "Content-Type": "application/json",
+      ...(profile?.extraHeaders ?? {}),
+    };
     if (this.cfg.apiKey) h.Authorization = `Bearer ${this.cfg.apiKey}`;
     return h;
   }
 
   private body(messages: ChatMessage[], stream: boolean, tools?: object[]): string {
+    const profile = resolveProviderProfile(this.cfg.baseURL);
+    const local = this.isLocalEndpoint();
     // TRAILING-ASSISTANT SHIELD: applied at the single wire choke point (see
     // the function above) — every send path is covered by one fix.
     messages = sanitizeTrailingAssistants(messages);
@@ -312,6 +352,7 @@ export class OpenAIProvider {
     for (let i = messages.length - 1; i >= 0; i--) {
       if (messages[i].images?.length) { lastImaged = i; break; }
     }
+    const strictMistralIds = !!profile?.strictToolCallIdLen9;
     // Harmony continuation fields (tool_call_id / toolCalls) serialize only
     // when present — plain gemma-style history is unaffected.
     const wire = messages.map((m, i) => {
@@ -323,109 +364,118 @@ export class OpenAIProvider {
           ...m.images.map((u) => ({ type: "image_url", image_url: { url: u } })),
         ];
       }
-      if (m.tool_call_id) out.tool_call_id = m.tool_call_id;
-      if (m.toolCalls?.length)
-        out.tool_calls = m.toolCalls.map((t) => ({
-          id: t.id,
+      if (m.tool_call_id) {
+        out.tool_call_id = strictMistralIds ? normalizeMistralToolId(m.tool_call_id, i) : m.tool_call_id;
+      }
+      if (m.toolCalls?.length) {
+        out.tool_calls = m.toolCalls.map((t, ti) => ({
+          id: strictMistralIds ? normalizeMistralToolId(t.id, ti) : t.id,
           type: "function",
           function: { name: t.name, arguments: JSON.stringify(t.args ?? {}) },
+          ...(t.extraContent ? { extra_content: t.extraContent } : {}),
         }));
+        // DeepSeek Reasoner / Moonshot Kimi require `reasoning_content` echoed
+        // on assistant messages that issued tool_calls within the same turn.
+        if (profile?.resendReasoningContent && typeof m.thinking === "string" && m.thinking.trim()) {
+          out.reasoning_content = m.thinking;
+        }
+      }
       return out;
     });
-    // Sampling: temperature defaults LOW (0.2 — coding wants determinism);
-    // every other field is sent ONLY when set in canagent.config.json and supported
-    // by the target endpoint. Cloud providers (Google, OpenAI) reject custom samplers
-    // (min_p, rep_pen, top_k) with HTTP 400 Bad Request.
-    const isGoogle = /googleapis\.com/i.test(this.cfg.baseURL);
-    const isOpenAI = /api\.openai\.com/i.test(this.cfg.baseURL);
-    const isAnthropic = /api\.anthropic\.com/i.test(this.cfg.baseURL);
-    const isZhipuCloud = /(?:open\.bigmodel\.cn|api\.z\.ai)/i.test(this.cfg.baseURL);
+    const isGoogle = profile?.id === "google" || /googleapis\.com/i.test(this.cfg.baseURL);
+    const isOpenAI = profile?.id === "openai" || /api\.openai\.com/i.test(this.cfg.baseURL);
+    const isAnthropic = profile?.id === "anthropic" || /api\.anthropic\.com/i.test(this.cfg.baseURL);
+    const isZhipuCloud = !!profile?.zhipuThinkingField || /(?:open\.bigmodel\.cn|api\.z\.ai)/i.test(this.cfg.baseURL);
+    const isOaiReasonModel = isOpenAIReasoningModel(this.cfg.model);
+    const isAnyReasonModel = isReasoningModelId(this.cfg.model);
+    const harmony = /\b(gpt-oss|harmony)\b/i.test(this.cfg.model);
+    const reasoningLevel = this.cfg.reasoning?.level ?? this.cfg.reasoningEffort ?? "medium";
+    const effort = reasoningLevel === "off" ? "low" : reasoningLevel;
+    const suppressOnce = this.suppressThinkingOnce;
+    this.suppressThinkingOnce = false;
+
+    // Decide whether `reasoning_effort` should ride on this request:
+    // - LOCAL endpoints keep 100% existing behavior (reasoning-controller contract).
+    // - CLOUD endpoints consult `profile.reasoningEffortMode` so plain non-thinking
+    //   models (Groq Llama, Mistral, DeepSeek, Cerebras, etc.) don't hit 400s.
+    let allowReasoningEffort = !suppressOnce && !this.isReasoningEffortBlocked() && (harmony || reasoningLevel !== "off");
+    if (allowReasoningEffort && !local && profile?.reasoningEffortMode) {
+      if (profile.reasoningEffortMode === "never") allowReasoningEffort = false;
+      else if (profile.reasoningEffortMode === "reasoning-models-only" && !isAnyReasonModel) allowReasoningEffort = false;
+    }
+
     // ONE-SHOT TEMPERATURE OVERRIDE (collapse recovery attempt 2): consumed
     // here, then the configured value returns for every later request.
     const tempOnce = this.temperatureOnce;
     this.temperatureOnce = null;
-    // SAMPLING MODE (RCA 2026-11-23): "server" omits all sampling fields so
-    // the backend's own CLI/UI flags (e.g. llama-server --temp / --min-p /
-    // --top-p / --repeat-penalty) are never silently overridden by CanAgent.
-    // "manual" sends only the explicitly configured fields; undefined preserves
-    // the legacy default (temperature: 0.2 + any configured overrides).
+    // OpenAI o1/o3/o4/gpt-5 and Anthropic (when reasoning_effort is active) reject non-1.0 temperature.
+    const omitTemp =
+      !local &&
+      ((!!profile?.omitTemperatureForReasoning && isOaiReasonModel) ||
+        (isAnthropic && allowReasoningEffort));
     const serverSampling = this.cfg.samplingMode === "server";
     const sampling: Record<string, unknown> = {};
-    if (tempOnce !== null) {
-      sampling.temperature = tempOnce;
-    } else if (!serverSampling) {
-      if (typeof this.cfg.temperature === "number") {
-        sampling.temperature = this.cfg.temperature;
-      } else if (this.cfg.samplingMode !== "manual") {
-        sampling.temperature = 0.2;
+    if (!omitTemp) {
+      if (tempOnce !== null) {
+        sampling.temperature = tempOnce;
+      } else if (!serverSampling) {
+        if (typeof this.cfg.temperature === "number") {
+          sampling.temperature = this.cfg.temperature;
+        } else if (this.cfg.samplingMode !== "manual") {
+          sampling.temperature = 0.2;
+        }
       }
     }
 
     if (!serverSampling) {
-      if (typeof this.cfg.topP === "number") sampling.top_p = this.cfg.topP;
-      if (!isGoogle) {
+      if (typeof this.cfg.topP === "number" && !omitTemp) sampling.top_p = this.cfg.topP;
+      if (!isGoogle && !profile?.omitPenalties) {
         if (typeof this.cfg.frequencyPenalty === "number") sampling.frequency_penalty = this.cfg.frequencyPenalty;
         if (typeof this.cfg.presencePenalty === "number") sampling.presence_penalty = this.cfg.presencePenalty;
       }
-      if (!isGoogle && !isOpenAI) {
+      if (!isGoogle && !isOpenAI && !profile?.omitCustomSamplers) {
         if (typeof this.cfg.topK === "number") sampling.top_k = this.cfg.topK;
-        // DEEP AUDIT P2-3: neutral values (min_p:0, rep_pen:1) are INTENT — the
-        // user is disabling the server-UI samplers. The old >0 / >1.0 guards
-        // dropped them and Kobold quietly re-applied its own.
         if (typeof this.cfg.minP === "number") sampling.min_p = this.cfg.minP;
-        // rep_pen is a Kobold/llama.cpp-ism — NO cloud API accepts it (live RCA:
-        // NVIDIA NIM → 400 "Unsupported parameter(s): `rep_pen`"), so it rides
-        // ONLY on local endpoints; clouds get the remaining samplers and the
-        // reactive 400 self-heal below strips anything else they reject.
-        if (typeof this.cfg.repeatPenalty === "number" && this.isLocalEndpoint()) sampling.rep_pen = this.cfg.repeatPenalty;
+        if (typeof this.cfg.repeatPenalty === "number" && local) sampling.rep_pen = this.cfg.repeatPenalty;
       }
     }
-    // REASONING CONTROLLER (model-agnostic, 4 levels off/low/medium/high):
-    //  1. STANDARD FIELD: reasoning_effort rides every request (OpenAI,
-    //     vLLM, llama.cpp --jinja accept it). "off" has no true API form on
-    //     most backends → maps to "low" (minimum); harmony ALWAYS keeps ≥
-    //     low (its tool-calls LIVE in the analysis channel). A backend that
-    //     rejects the field flips reasoningEffortBlocked (self-heal below).
-    //  2. vLLM OFF-SWITCH: chat_template_kwargs.enable_thinking=false.
-    //  3. PROMPT SOFT-SWITCH (qwen → /no_think) is prompt-side (agent.run).
-    // SAMPLER SELF-HEAL: keys a cloud endpoint rejected once (NVIDIA NIM
-    // rejects Kobold's `rep_pen` with 400 "Unsupported parameter(s)") are
-    // dropped here permanently — but ONLY for endpoints of the same kind
-    // (cloud heal ≠ local heal; a locally-rejected key must still reach the
-    // cloud side and vice versa).
+    // SAMPLER SELF-HEAL: keys rejected once on endpoints of the same kind are dropped.
     {
-      const kind = this.isLocalEndpoint() ? "local" : "cloud";
+      const kind = local ? "local" : "cloud";
       for (const [k, origin] of OpenAIProvider.blockedSamplers) {
         if (origin === kind) delete sampling[k];
       }
     }
-    const harmony = /\b(gpt-oss|harmony)\b/i.test(this.cfg.model);
-    const reasoningLevel = this.cfg.reasoning?.level ?? this.cfg.reasoningEffort ?? "medium";
-    const effort = reasoningLevel === "off" ? "low" : reasoningLevel;
-    // ONE-SHOT THINKING SUPPRESS (session RCA 06/11: 13 of 133 rounds were the
-    // reasoning channel eating the whole max_tokens pool on the TEXT protocol
-    // — harmony had an auto-retry, Qwen did not). The agent arms this flag for
-    // ONE request after an empty `length`-cut round; body() then drops
-    // reasoning_effort and sends the qwen off-switch so the retry produces an
-    // actual tool call instead of re-paying the same analysis burn.
-    const suppressOnce = this.suppressThinkingOnce;
-    this.suppressThinkingOnce = false;
+
+    // Resolve output token cap & field name (`max_tokens` vs `max_completion_tokens`).
+    const rawCap = tools
+      ? (this.cfg.maxTokens ?? this.cfg.nativeMaxTokens ?? 8192)
+      : (this.cfg.maxTokens ?? (profile?.requireMaxTokensAlways ? 4096 : null));
+    const learnedClamp = OpenAIProvider.maxTokenClampByEndpointModel.get(this.endpointModelKey());
+    const effectiveCap =
+      rawCap !== null && learnedClamp !== undefined ? Math.min(rawCap, learnedClamp) : rawCap;
+    const useMaxCompTokens =
+      (!local && !!profile?.useMaxCompletionTokensForReasoning && isOaiReasonModel) ||
+      OpenAIProvider.maxCompletionTokensModels.has(this.endpointModelKey());
+    const tokenCapField: Record<string, unknown> =
+      effectiveCap !== null
+        ? (useMaxCompTokens ? { max_completion_tokens: effectiveCap } : { max_tokens: effectiveCap })
+        : {};
+
     const payload: Record<string, unknown> = {
       model: this.cfg.model,
       messages: wire,
       stream,
       ...sampling,
-      ...(!suppressOnce && !this.isReasoningEffortBlocked() && (harmony || reasoningLevel !== "off")
-        ? { reasoning_effort: effort }
-        : {}),
+      ...(allowReasoningEffort ? { reasoning_effort: effort } : {}),
       // OFF-SWITCH: hybrid-thinking Jinja templates (Qwen3, GLM-4.5/4.7/5,
       // DeepSeek R1/V3.1+, Kimi K2, MiniMax, Nemotron…) honor
       // chat_template_kwargs on llama.cpp --jinja, vLLM, SGLang & compatible
-      // proxies; strict clouds (OpenAI/Google/Anthropic) are skipped and any
+      // proxies; strict clouds (OpenAI/Google/Anthropic/Zhipu) are skipped and any
       // server that rejects it once auto-heals per endpoint in fetchWithRetry.
       ...((reasoningLevel === "off" || suppressOnce) &&
         TEMPLATE_THINKING_MODEL_RE.test(this.cfg.model) &&
-        !isOpenAI && !isGoogle && !isAnthropic && !isZhipuCloud &&
+        !isOpenAI && !isGoogle && !isAnthropic && !isZhipuCloud && !profile?.omitCustomSamplers &&
         !this.isTemplateKwargsBlocked()
         ? { chat_template_kwargs: { enable_thinking: false } }
         : {}),
@@ -433,21 +483,11 @@ export class OpenAIProvider {
       ...((reasoningLevel === "off" || suppressOnce) && isZhipuCloud
         ? { thinking: { type: "disabled" } }
         : {}),
-      // ROADMAP 0.3 + DEEP AUDIT P1-2: usage in streams — llama.cpp/Kobold
-      // emit a final usage chunk when asked. Used to ride ONLY on native
-      // tool rounds, which left the TEXT-protocol flagship (Qwen) with a
-      // forever-frozen tokCorrection. Backends that reject the field flip
-      // the blocked flag (both stream paths reconnect once without it).
       ...(stream && !this.isStreamUsageBlocked()
         ? { stream_options: { include_usage: true } }
         : {}),
       ...(tools ? { tools, tool_choice: "auto" } : {}),
-      ...(tools
-        // Native per-round ceiling: honor an explicit user maxTokens setting,
-        // and when unset (null / unlimited) cap at nativeMaxTokens ?? 8192 so
-        // local backends never hit "max_length near max_context_length".
-        ? { max_tokens: this.cfg.maxTokens ?? this.cfg.nativeMaxTokens ?? 8192 }
-        : this.cfg.maxTokens ? { max_tokens: this.cfg.maxTokens } : {}),
+      ...tokenCapField,
     };
     return JSON.stringify(payload);
   }
@@ -569,9 +609,16 @@ export class OpenAIProvider {
   private static reasoningEffortBlockedEndpoints = new Set<string>();
   /** Self-heal flag for backends that reject `chat_template_kwargs` with 400. */
   private static templateKwargsBlockedEndpoints = new Set<string>();
+  /** Self-heal set for endpoint+model pairs that require `max_completion_tokens`. */
+  private static maxCompletionTokensModels = new Set<string>();
+  /** Self-heal cap learned when a provider returns `max_tokens must be <= N`. */
+  private static maxTokenClampByEndpointModel = new Map<string, number>();
 
   private endpointKey(): string {
     return (this.cfg.baseURL || "").replace(/\/+$/, "").toLowerCase();
+  }
+  private endpointModelKey(): string {
+    return `${this.endpointKey()}::${(this.cfg.model || "").trim().toLowerCase()}`;
   }
   private isStreamUsageBlocked(): boolean {
     return OpenAIProvider.streamUsageBlocked || OpenAIProvider.streamUsageBlockedEndpoints.has(this.endpointKey());
@@ -608,10 +655,21 @@ export class OpenAIProvider {
     return Math.round(exp * (0.5 + Math.random() * 0.5));
   }
 
-  private noteUsage(u: { prompt_tokens?: number; completion_tokens?: number } | undefined): void {
+  private noteUsage(
+    u:
+      | {
+          prompt_tokens?: number;
+          completion_tokens?: number;
+          prompt_tokens_details?: { cached_tokens?: number };
+          prompt_cache_hit_tokens?: number;
+        }
+      | undefined,
+  ): void {
     if (!u) return;
     USAGE.tokensIn += Number(u.prompt_tokens) || 0;
     USAGE.tokensOut += Number(u.completion_tokens) || 0;
+    const cached = Number(u.prompt_tokens_details?.cached_tokens ?? u.prompt_cache_hit_tokens ?? 0) || 0;
+    if (cached > 0) USAGE.cachedTokensIn = (USAGE.cachedTokensIn || 0) + cached;
   }
 
   /** Abort-aware sleep: a user Stop during a retry backoff must cut the
@@ -642,6 +700,7 @@ export class OpenAIProvider {
   ): Promise<Response> {
     const maxAttempts = Math.max(1, (this.cfg.retryAttempts ?? 2) + 1);
     let lastErr: unknown = null;
+    let selfHeals = 0;
     for (let attempt = 0; attempt < maxAttempts; attempt++) {
       if (signal?.aborted) throw new ProviderError("aborted before request (user stop)", 0);
       // Opt-in server-side spend/token ceiling: enforced BEFORE issuing the next HTTP call
@@ -658,25 +717,73 @@ export class OpenAIProvider {
           body: bodyStr,
           signal: controller.signal,
         });
-        // 400 SELF-HEAL (one clone read covers both heal paths — DEEP RCA
-        // (session1 13:55 fatal): a plain resp.text() CONSUMED the body
-        // stream, so check() later saw an EMPTY body and the agent's
-        // context self-heal never fired. resp.clone() peeks at a COPY and
-        // leaves the original stream untouched for check().)
-        if (resp.status === 400) {
+        // UNIVERSAL 400 SELF-HEAL (bounded to 3 mutations per call; resp.clone()
+        // preserves original body for check() if no heal applies):
+        if (resp.status === 400 && selfHeals < 3) {
           const txt = await this.withBodyDeadline(resp.clone().text(), 5_000, "400 error body").catch(() => "");
-          // (a) reasoning_effort rejection → strip once per endpoint, retry immediately
+          // (a) max_tokens -> max_completion_tokens conversion (OpenAI o1/o3/o4/gpt-5 & proxies)
+          if (
+            /"max_tokens"/.test(bodyStr) &&
+            /max_completion_tokens/i.test(txt) &&
+            /max_tokens/i.test(txt)
+          ) {
+            try {
+              const obj = JSON.parse(bodyStr) as Record<string, unknown>;
+              if (typeof obj.max_tokens === "number") {
+                obj.max_completion_tokens = obj.max_tokens;
+                delete obj.max_tokens;
+                OpenAIProvider.maxCompletionTokensModels.add(this.endpointModelKey());
+                bodyStr = JSON.stringify(obj);
+                selfHeals++;
+                attempt--;
+                clearTimeout(timer);
+                continue;
+              }
+            } catch { /* non-JSON body */ }
+          }
+          // (a1) max_tokens exceeds model ceiling ("must be <= 4096" / "maximum allowed is 4096")
+          const clampMatch =
+            /(?:max_tokens|max_completion_tokens)[^.\n]{0,80}?(?:<=|less than or equal to|at most|maximum(?: allowed)?(?: is)?|exceeds(?: the)?(?: max(?:imum)?)?(?: of)?)\s*(\d{3,6})/i.exec(
+              txt,
+            );
+          if (clampMatch) {
+            const cap = Number(clampMatch[1]);
+            if (Number.isFinite(cap) && cap >= 256) {
+              try {
+                const obj = JSON.parse(bodyStr) as Record<string, unknown>;
+                let clamped = false;
+                if (typeof obj.max_tokens === "number" && obj.max_tokens > cap) {
+                  obj.max_tokens = cap;
+                  clamped = true;
+                }
+                if (typeof obj.max_completion_tokens === "number" && obj.max_completion_tokens > cap) {
+                  obj.max_completion_tokens = cap;
+                  clamped = true;
+                }
+                if (clamped) {
+                  OpenAIProvider.maxTokenClampByEndpointModel.set(this.endpointModelKey(), cap);
+                  bodyStr = JSON.stringify(obj);
+                  selfHeals++;
+                  attempt--;
+                  clearTimeout(timer);
+                  continue;
+                }
+              } catch { /* non-JSON body */ }
+            }
+          }
+          // (a2) reasoning_effort rejection → strip once per endpoint, retry immediately
           if (
             !this.isReasoningEffortBlocked() &&
             /"reasoning_effort"/.test(bodyStr) && /reasoning_effort/i.test(txt)
           ) {
             this.markReasoningEffortBlocked();
             bodyStr = bodyStr.replace(/"reasoning_effort"\s*:\s*"(?:off|low|medium|high)"\s*,?/, "").replace(/,\s*([}\]])/, "$1");
+            selfHeals++;
             attempt--;
             clearTimeout(timer);
             continue;
           }
-          // (a2) chat_template_kwargs rejection → strip once per endpoint, retry immediately
+          // (a3) chat_template_kwargs rejection → strip once per endpoint, retry immediately
           if (
             !this.isTemplateKwargsBlocked() &&
             /"chat_template_kwargs"/.test(bodyStr) && /chat_template_kwargs/i.test(txt)
@@ -687,29 +794,54 @@ export class OpenAIProvider {
               delete obj.chat_template_kwargs;
               bodyStr = JSON.stringify(obj);
             } catch { /* fallback below */ }
+            selfHeals++;
             attempt--;
             clearTimeout(timer);
             continue;
           }
-          // (b) unsupported sampler rejection (NVIDIA: "Unsupported
-          // parameter(s): `rep_pen`") → parse the backticked names, delete
-          // them from the body, remember per-endpoint-kind, retry immediately
-          if (/Unsupported parameter/i.test(txt)) {
-            const names = Array.from(txt.matchAll(/`([a-zA-Z_]+)`/g), (m) => m[1]);
+          // (b) Universal unsupported/unknown parameter stripping across OpenAI ('param'),
+          //     NVIDIA (`param`), Groq/Together/Mistral ("param"), and Pydantic loc arrays.
+          const isParamRejection =
+            /Unsupported (?:parameter|value)|Unknown parameter|Unrecognized request argument|Extra inputs are not permitted|is not supported with this model|not allowed|invalid parameter/i.test(
+              txt,
+            );
+          if (isParamRejection) {
+            const STRIPPABLE_PARAMS = new Set([
+              "temperature",
+              "top_p",
+              "top_k",
+              "min_p",
+              "rep_pen",
+              "repeat_penalty",
+              "frequency_penalty",
+              "presence_penalty",
+              "reasoning_effort",
+              "chat_template_kwargs",
+              "stream_options",
+              "thinking",
+            ]);
+            const candidates = new Set<string>();
+            for (const m of txt.matchAll(/[`'"]?([a-zA-Z_][a-zA-Z0-9_]*)[`'"]?/g)) {
+              if (STRIPPABLE_PARAMS.has(m[1])) candidates.add(m[1]);
+            }
             const kind = this.isLocalEndpoint() ? "local" : "cloud";
             let stripped = false;
             try {
               const obj = JSON.parse(bodyStr) as Record<string, unknown>;
-              for (const n of names) {
+              for (const n of candidates) {
                 if (Object.prototype.hasOwnProperty.call(obj, n)) {
                   delete obj[n];
-                  OpenAIProvider.blockedSamplers.set(n, kind);
+                  if (n === "reasoning_effort") this.markReasoningEffortBlocked();
+                  else if (n === "chat_template_kwargs") this.markTemplateKwargsBlocked();
+                  else if (n === "stream_options") this.markStreamUsageBlocked();
+                  else if (n !== "temperature") OpenAIProvider.blockedSamplers.set(n, kind);
                   stripped = true;
                 }
               }
               if (stripped) bodyStr = JSON.stringify(obj);
             } catch { /* body not JSON — nothing to strip */ }
             if (stripped) {
+              selfHeals++;
               attempt--;
               clearTimeout(timer);
               continue;
@@ -813,7 +945,11 @@ export class OpenAIProvider {
           content?: string;
           reasoning_content?: string;
           reasoning?: string;
-          tool_calls?: Array<{ id?: string; function?: { name?: string; arguments?: string } }>;
+          tool_calls?: Array<{
+            id?: string;
+            function?: { name?: string; arguments?: string };
+            extra_content?: Record<string, unknown>;
+          }>;
         };
         finish_reason?: string | null;
       }>;
@@ -835,7 +971,12 @@ export class OpenAIProvider {
           args = { __truncated: true };
         }
       }
-      return { id: t.id || `call_${i}`, name: t.function?.name || "", args };
+      return {
+        id: t.id || `call_${i}`,
+        name: t.function?.name || "",
+        args,
+        ...(t.extra_content && typeof t.extra_content === "object" ? { extraContent: t.extra_content } : {}),
+      };
     }).filter((t) => t.name);
     const rawContent = choice?.message?.content ?? "";
     const gemma = isGemmaModel(this.cfg.model);
@@ -1033,8 +1174,8 @@ export class OpenAIProvider {
             }
           }
         };
-        // tool_call fragments: index → accumulated {id, name, argsString}
-        const acc = new Map<number, { id: string; name: string; argsStr: string }>();
+        // tool_call fragments: index → accumulated {id, name, argsString, extraContent}
+        const acc = new Map<number, { id: string; name: string; argsStr: string; extraContent?: Record<string, unknown> }>();
         let lastToolSlotIdx = -1;
 
         while (!loopAborted) {
@@ -1055,7 +1196,12 @@ export class OpenAIProvider {
                     content?: string;
                     reasoning?: string;
                     reasoning_content?: string;
-                    tool_calls?: Array<{ index?: number; id?: string; function?: { name?: string; arguments?: string } }>;
+                    tool_calls?: Array<{
+                      index?: number;
+                      id?: string;
+                      function?: { name?: string; arguments?: string };
+                      extra_content?: Record<string, unknown>;
+                    }>;
                   };
                   finish_reason?: string | null;
                 }>;
@@ -1088,6 +1234,9 @@ export class OpenAIProvider {
                 if (tc.id) slot.id = tc.id;
                 if (tc.function?.name) slot.name += tc.function.name;
                 if (tc.function?.arguments) slot.argsStr += tc.function.arguments;
+                if (tc.extra_content && typeof tc.extra_content === "object") {
+                  slot.extraContent = tc.extra_content;
+                }
                 acc.set(idx, slot);
                 lastToolSlotIdx = idx;
               }
@@ -1119,7 +1268,12 @@ export class OpenAIProvider {
                 args = { __truncated: true };
               }
             }
-            return { id: s.id || `call_${i}`, name: s.name, args };
+            return {
+              id: s.id || `call_${i}`,
+              name: s.name,
+              args,
+              ...(s.extraContent ? { extraContent: s.extraContent } : {}),
+            };
           });
         const gParsed = gemma ? decodeGemmaText(content) : null;
         if (gemma && !toolCalls.length && gParsed?.toolCalls.length) {
@@ -1443,16 +1597,32 @@ export class OpenAIProvider {
 
   /** Ping the server and list available models (for /models and --check). */
   async listModels(): Promise<string[]> {
+    const profile = resolveProviderProfile(this.cfg.baseURL);
+    const url = profile?.modelsUrl ? profile.modelsUrl(this.cleanBaseURL()) : `${this.cleanBaseURL()}/models`;
+    const reqHeaders = profile?.modelsHeaders
+      ? { "Content-Type": "application/json", ...profile.modelsHeaders(this.cfg.apiKey) }
+      : this.headers();
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 15_000);
     try {
-      const resp = await fetch(`${this.cfg.baseURL}/models`, {
-        headers: this.headers(),
+      const resp = await fetch(url, {
+        headers: reqHeaders,
         signal: controller.signal,
       });
       if (!resp.ok) throw new ProviderError(`HTTP ${resp.status}`, resp.status);
-      const json = (await resp.json()) as { data?: Array<{ id: string }> };
-      return (json.data ?? []).map((m) => m.id);
+      const raw = (await resp.json()) as unknown;
+      const items: Array<{ id?: string; name?: string }> = Array.isArray(raw)
+        ? (raw as Array<{ id?: string; name?: string }>)
+        : Array.isArray((raw as { data?: unknown })?.data)
+          ? ((raw as { data: Array<{ id?: string; name?: string }> }).data)
+          : Array.isArray((raw as { models?: unknown })?.models)
+            ? ((raw as { models: Array<{ id?: string; name?: string }> }).models)
+            : [];
+      const prefix = profile?.stripModelPrefix || "";
+      return items
+        .map((m) => String(m.id || m.name || "").trim())
+        .filter(Boolean)
+        .map((id) => (prefix && id.startsWith(prefix) ? id.slice(prefix.length) : id));
     } finally {
       clearTimeout(timer);
     }

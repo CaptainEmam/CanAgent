@@ -1888,7 +1888,7 @@ export class Agent {
   private toolSchemas(): object[] {
     const argSchema = (k: string, desc: string): Record<string, unknown> => {
       if (/\barray of arrays\b/i.test(desc)) {
-        return { type: "array", items: { type: "array", items: {} }, description: desc };
+        return { type: "array", items: { type: "array", items: { type: "string" } }, description: desc };
       }
       if (/\barray of\s*\{/i.test(desc)) {
         return { type: "array", items: { type: "object" }, description: desc };

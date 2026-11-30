@@ -87,7 +87,14 @@ export function estimateSessionUsd(
 ): number {
   const [inRate, outRate] = resolveRatesPerMillion(model, baseURL, budget);
   if (inRate === 0 && outRate === 0) return 0;
-  const usd = (usage.tokensIn / 1_000_000) * inRate + (usage.tokensOut / 1_000_000) * outRate;
+  const cachedIn = Math.min(Math.max(0, usage.cachedTokensIn || 0), Math.max(0, usage.tokensIn || 0));
+  const uncachedIn = Math.max(0, (usage.tokensIn || 0) - cachedIn);
+  // Cached prompt reads typically cost 10%–25% of base input price (0.1× on Anthropic/Gemini, ~0.25× average)
+  const cacheMultiplier = /anthropic|googleapis|deepseek/i.test(baseURL) ? 0.1 : 0.25;
+  const usd =
+    (uncachedIn / 1_000_000) * inRate +
+    (cachedIn / 1_000_000) * inRate * cacheMultiplier +
+    ((usage.tokensOut || 0) / 1_000_000) * outRate;
   return Math.round(usd * 1_000_000) / 1_000_000;
 }
 
