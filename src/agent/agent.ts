@@ -35,6 +35,7 @@ import type { WorkflowPermissionGate } from "../types";
 import { createRescuer, rescueEnabled, type RescuePayload, type Rescuer } from "./rescue";
 import { buildRoundBase, compressToolMsg, sanitizeToolPairs, estimateRoundTokens, renderSessionFiles } from "./round-context";
 import { TurnVerificationState } from "./verification-state";
+import { UiVerificationGate, detectAppSurface, isTestOrHelperFile, type DetectedUiApp } from "./ui-verify-gate";
 import { RoundGuards } from "./round-guards";
 import { RoundScanner, batchHeldNote, type DeferredResult } from "./round-executor";
 import { reconcileRoundOutcome, reconcileVerificationSuccess, type VerificationState } from "./verification-ledger";
@@ -950,6 +951,8 @@ export class Agent {
    *  duplicate-success state machine (single source of truth — agent/verification-state.ts).
    *  Backward-compatible getters below preserve every existing internal/test contract. */
   private verification = new TurnVerificationState();
+  /** Two-Tier Automated UI/GUI/Web E2E Verification Gate (Session 2 RCA 2026-11-30). */
+  private readonly uiGate = new UiVerificationGate();
   private get verifiedFiles(): Set<string> { return this.verification.verifiedFiles; }
   private get failedTestFilesTurn(): Set<string> { return this.verification.failedTestFilesTurn; }
   private get reviewerIssueOpen(): boolean { return this.verification.reviewerIssueOpen; }
@@ -1911,9 +1914,16 @@ export class Agent {
 
   spawnReviewer(focus: string, status?: (msg: string) => void, signal?: AbortSignal) {
     const changedFiles = [...this.filesWrittenTurn].map((p) => this.relPlanKey(p)).filter(Boolean);
+    const uiInfo = detectAppSurface(this.filesWrittenTurn, getCwd());
+    const hasComputer = this.tools.has("computer_window");
+    const hasBrowser = this.tools.has("browser_navigate");
+    const uiStatusNote =
+      uiInfo.surface !== "none"
+        ? `\n\n[Live UI E2E Status: app_surface=${uiInfo.surface} (${uiInfo.entryFile}), live_ui_verified=${this.uiGate.isSatisfied(uiInfo.surface, hasComputer, hasBrowser) ? "YES" : "NO — flag ISSUES FOUND if live UI launch/rendering was not verified"}]`
+        : "";
     return createReviewerSubagent({
       cfg: this.cfg,
-      focus,
+      focus: focus + uiStatusNote,
       cwd: getCwd(),
       changedFiles,
       recentDiffs: this.turnDiffs,
@@ -2294,6 +2304,8 @@ export class Agent {
     const echoBreaker = new EchoBreaker();
     let verificationNudges = 0;
     let unverifiedConcludeNudges = 0;
+    let uiVerifyNudges = 0;
+    let detectedUi: DetectedUiApp = { surface: "none", entryFile: "" };
     let reviewCalledThisTurn = false;
     let reviewNudgedThisTurn = false;
     let verifiedExecutionSuccess = false;
@@ -2306,6 +2318,7 @@ export class Agent {
     // EDIT-CHURN circuit breaker state — Phase 1c: owned by this.roundGuards
     this.spawnedPorts.clear();
     this.verification.resetTurn();
+    this.uiGate.resetTurn();
     this.cmdLoop.reset();
     this.hangGuard.reset();
     this.pendingBashTimeoutCap = null;
@@ -3168,6 +3181,30 @@ export class Agent {
       // every file as "verified", blocking the actual fix behind "file
       // locked" while tests stayed broken.
       for (const t of touched) this.filesWrittenTurn.add(normPath(t));
+      // Two-Tier UI/GUI/Web E2E Gate (Session 2 RCA 2026-11-30):
+      // Any landed mutation to non-test app code invalidates prior live UI proof,
+      // and every round's real tool calls/outputs advance the Tier-2 checklist.
+      const landedNonTestMutation = roundCalls.some((c, i) => {
+        if ((c.name !== "write" && c.name !== "edit") || typeof c.args.path !== "string") return false;
+        const out = roundOutputs[i] ?? "";
+        if (/(?:^|\n)ERROR:|PLAN REQUIRED|FILE LOCKED|EDIT FROZEN|REFLECTION REQUIRED/.test(out)) return false;
+        const rel = this.relPlanKey(c.args.path);
+        return Boolean(rel) && !isTestOrHelperFile(rel) && !/agents\.md$/i.test(rel);
+      });
+      if (landedNonTestMutation) this.uiGate.noteCodeMutation();
+      detectedUi = detectAppSurface(this.filesWrittenTurn, getCwd());
+      const hasComputerTool = this.tools.has("computer_window");
+      const hasBrowserTool = this.tools.has("browser_navigate");
+      const wasUiSatisfied = this.uiGate.isSatisfied(detectedUi.surface, hasComputerTool, hasBrowserTool);
+      this.uiGate.observeRound(roundCalls, roundOutputs, {
+        surface: detectedUi.surface,
+        entryFile: detectedUi.entryFile,
+        hasComputerPlugin: hasComputerTool,
+        hasBrowserPlugin: hasBrowserTool,
+        cwd: getCwd(),
+      });
+      const uiSatisfiedNow = this.uiGate.isSatisfied(detectedUi.surface, hasComputerTool, hasBrowserTool);
+      const uiE2EPending = detectedUi.surface !== "none" && !uiSatisfiedNow;
       // Phase 2: the round-level failure dialect lives in evidence.ts
       // A redundancy-blocked repeat of an ALREADY-SUCCEEDED command is NOT a
       // failing test — never clear `verifiedFiles` or mark `Verification failed`.
@@ -3262,7 +3299,18 @@ export class Agent {
         }
         if (verifyRan && !failedVerify) {
           verifiedGreenThisRound = true;
-          for (const f of this.filesWrittenTurn) this.verifiedFiles.add(f);
+          const uiEntryKey = detectedUi.entryFile ? detectedUi.entryFile.toLowerCase() : "";
+          for (const f of this.filesWrittenTurn) {
+            // Two-Tier UI Gate (Session 2 RCA 2026-11-30): do NOT lock the UI
+            // entry file on Tier-1 unit tests alone while live UI E2E is still
+            // pending — if launching the real GUI/Web app uncovers a crash,
+            // editing must remain open without hitting FILE LOCKED.
+            const rel = this.relPlanKey(f);
+            if (uiE2EPending && uiEntryKey && (rel === uiEntryKey || rel.endsWith("/" + uiEntryKey))) {
+              continue;
+            }
+            this.verifiedFiles.add(f);
+          }
           // reality-anchor: a PASSING verification re-bases the disk state
           this.lastGreenVerificationStep = this.roundCounter;
           this.editsAfterLastGreen = 0;
@@ -3274,8 +3322,7 @@ export class Agent {
           // R5: a green verification proves the current state — lift freezes
           guards.liftFreezes();
           // R4 + P1 per-file honesty: mark verified files done WITHOUT falsely
-          // promoting unrun/failed test scripts (e.g. red dom_test.ps1 stays
-          // test-RED when python dom_test.py passes).
+          // promoting unrun/failed test scripts OR unlaunched UI entry files.
           const hasFailedKey = (rel: string): boolean => {
             if (this.failedTestFilesTurn.has(rel)) return true;
             const base = rel.split("/").pop() || "";
@@ -3291,6 +3338,9 @@ export class Agent {
           for (const f of this.filesWrittenTurn) {
             const rel = this.relPlanKey(f);
             if (!rel) continue;
+            if (uiE2EPending && uiEntryKey && (rel === uiEntryKey || rel.endsWith("/" + uiEntryKey))) {
+              continue;
+            }
             if (this.isScriptFileKey(rel)) {
               if (wasExecutedAndPassed(rel) && !hasFailedKey(rel)) filesToMarkDone.push(f);
             } else if (this.isTestFileKey(rel)) {
@@ -3303,6 +3353,16 @@ export class Agent {
             this.reviewerIssueOpen = false;
           }
           if (filesToMarkDone.length > 0) this.markTaskFilesDone(filesToMarkDone);
+          if (uiE2EPending && this.taskState && this.failedTestFilesTurn.size === 0) {
+            const uiStep =
+              detectedUi.surface === "desktop-gui"
+                ? `Run live GUI automation test on ${detectedUi.entryFile}`
+                : `Run live Web UI automation test on ${detectedUi.entryFile}`;
+            if (this.taskState.nextStep !== uiStep) {
+              this.taskState.nextStep = uiStep;
+              this.ui.taskPlanUpdated?.({ ...this.taskState });
+            }
+          }
           // R7: red→green mid-turn = productive loop — extend the budget once
           // per red→green transition, ONLY for file-level/full-suite verifications
           // (not single-node `pytest file.py::Cls::test_one` or `-k` spot checks),
@@ -3323,6 +3383,27 @@ export class Agent {
         } else if (touched.length > 0) {
           this.editsAfterLastGreen += touched.length;
         }
+      }
+      // Tier-2 Live UI E2E transition: once live Desktop GUI / Web UI automation
+      // completes cleanly with zero runtime/DOM errors, promote UI files to verified.
+      if (!roundHasFailure && !wasUiSatisfied && uiSatisfiedNow && detectedUi.surface !== "none") {
+        verifiedGreenThisRound = true;
+        verifiedExecutionSuccess = true;
+        pendingVerification = false;
+        hadPriorFailure = false;
+        lastRoundHadError = false;
+        uiVerifyNudges = 0;
+        this.lastGreenVerificationStep = this.roundCounter;
+        this.editsAfterLastGreen = 0;
+        this.reflectionPending = false;
+        this.suppressThinkingRounds = 0;
+        this.suppressThinkingSticky = false;
+        guards.liftFreezes();
+        if (this.failedTestFilesTurn.size === 0 && !this.reviewerIssueOpen) {
+          for (const f of this.filesWrittenTurn) this.verifiedFiles.add(f);
+          this.markTaskFilesDone(this.filesWrittenTurn);
+        }
+        this.ui.toolStatus(`verify: live ${detectedUi.surface} E2E passed`);
       }
       // ADAPTIVE THINKING feed (phase 2 — behind cfg.adaptiveThinking, default
       // OFF): the round facts go to the predicate; when it says suppress AND
@@ -4021,6 +4102,36 @@ export class Agent {
             `⚠ tried to conclude without mandatory verification — verification enforced (${unverifiedConcludeNudges}/2)`,
           );
           continue;
+        }
+      }
+
+      // Two-Tier Live UI/GUI/Web E2E Verification Barrier (Session 2 RCA 2026-11-30):
+      // Unit tests passing (Tier 1) NEVER prove a Desktop GUI or Web UI app
+      // launches, renders cleanly, or responds to interaction. Enforce automated
+      // live UI verification before Reviewer / final summary (bounded at 2 nudges).
+      if (this.supervisorGuards && this.mode !== "plan" && turnToolCalls > 0 && detectedUi.surface !== "none") {
+        const hasComputerTool = this.tools.has("computer_window");
+        const hasBrowserTool = this.tools.has("browser_navigate");
+        if (!this.uiGate.isSatisfied(detectedUi.surface, hasComputerTool, hasBrowserTool)) {
+          if (uiVerifyNudges < 2) {
+            uiVerifyNudges++;
+            this.history.push({
+              role: "user",
+              content:
+                this.uiGate.buildMissingStepsNotice(
+                  detectedUi.surface,
+                  detectedUi.entryFile,
+                  hasComputerTool,
+                  hasBrowserTool,
+                ) + langTail(this.history),
+            });
+            this.ui.warn(
+              `⚠ live ${detectedUi.surface} E2E verification incomplete (${detectedUi.entryFile}) — automation enforced (${uiVerifyNudges}/2)`,
+            );
+            continue;
+          }
+          // Nudges exhausted without live UI proof → honest unverified outcome
+          this.turnOutcome = "unverified";
         }
       }
 

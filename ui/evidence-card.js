@@ -164,7 +164,7 @@
         const out = typeof meta.outputPreview === "string" ? meta.outputPreview : "";
         const hasCrash =
           /^(?:ERROR:|FAIL)/i.test(out) ||
-          /exited early|Traceback \(most recent call last\):|\b(?:TclError|SyntaxError|ModuleNotFoundError|ImportError|AttributeError)\b/i.test(out);
+          /exited early|Traceback \(most recent call last\):|\b(?:TclError|ValueError|TypeError|SyntaxError|ModuleNotFoundError|ImportError|AttributeError|NameError|KeyError|RuntimeError)\b/i.test(out);
         if (act === "launch") {
           if (hasCrash) {
             this.verifications.push({
