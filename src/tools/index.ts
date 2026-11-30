@@ -9,7 +9,7 @@ import { isAstSupportedPath } from "./ast-indexer";
 import fs from "node:fs";
 import fsp from "node:fs/promises";
 import path from "node:path";
-import { exec, execFile } from "node:child_process";
+import { exec, execFile, execFileSync } from "node:child_process";
 
 /* ───────────────────────── shared helpers ───────────────────────── */
 
@@ -1619,6 +1619,117 @@ export function buildBashEnv(
   return env;
 }
 
+/** Unescape leaked HTML/XML entities in shell commands OUTSIDE quoted literals
+ *  (Session 88 RCA 2026-11-30: Qwen emitted `cd ... &amp;&amp; pytest ... 2&gt;&amp;1`
+ *  inside native JSON tool_calls, causing cmd.exe `'amp' is not recognized`).
+ *  Quoted strings (`"..."` / `'...'`) are preserved verbatim so code snippets
+ *  like `python -c "print('&amp;')"` are never mangled. */
+export function unescapeShellEntities(command: string): string {
+  if (!command || !/&(?:amp|gt|lt);/i.test(command)) return command;
+  // Split into alternating [outside, quoted, outside, ...] segments
+  const parts = command.split(/("(?:[^"\\]|\\.)*"|'[^'\n]*')/);
+  let changed = false;
+  for (let i = 0; i < parts.length; i += 2) {
+    const seg = parts[i];
+    if (!seg || !/&(?:amp|gt|lt);/i.test(seg)) continue;
+    const next = seg
+      .replace(/&amp;/gi, "&")
+      .replace(/&gt;/gi, ">")
+      .replace(/&lt;/gi, "<");
+    if (next !== seg) {
+      parts[i] = next;
+      changed = true;
+    }
+  }
+  return changed ? parts.join("") : command;
+}
+
+const OPENCV_VARIANTS = [
+  "opencv-python",
+  "opencv-python-headless",
+  "opencv-contrib-python",
+  "opencv-contrib-python-headless",
+] as const;
+
+/** Detect a `pip install` targeting a mutually-exclusive OpenCV wheel when
+ *  another `opencv-*` variant is already installed in the target Python env
+ *  (Session 88 RCA 2026-11-30: installing `opencv-contrib-python-headless`
+ *  alongside `opencv-python` corrupts the shared `cv2` namespace and burned
+ *  120s downloading 59MB). Pure core — pass `isInstalled` for deterministic
+ *  unit tests. */
+export function detectConflictingPipInstall(
+  command: string,
+  isInstalled: (pkg: string) => boolean,
+): string | null {
+  if (!command || !/\bpip(?:\d+(?:\.\d+)?)?\s+install\b/i.test(command)) return null;
+  // Extract requested OpenCV variant(s) in `pip install` segments
+  const segs = command.split(/&&|\|\||;/);
+  const uninstalled = new Set<string>();
+  for (const seg of segs) {
+    if (/\bpip(?:\d+(?:\.\d+)?)?\s+uninstall\b/i.test(seg)) {
+      for (const v of OPENCV_VARIANTS) {
+        if (new RegExp(`\\b${v}\\b`, "i").test(seg)) uninstalled.add(v);
+      }
+    }
+  }
+  for (const seg of segs) {
+    if (!/\bpip(?:\d+(?:\.\d+)?)?\s+install\b/i.test(seg)) continue;
+    const requested = OPENCV_VARIANTS.filter((v) =>
+      new RegExp(`(?:^|[\\s"'=,])${v}(?:$|[\\s"'=<>!~\\[,])`, "i").test(seg),
+    );
+    if (requested.length === 0) continue;
+    if (requested.length > 1) {
+      return (
+        `ERROR: REJECTED: conflicting OpenCV packages in one command (${requested.join(", ")}) — ` +
+        "mutually exclusive OpenCV wheels corrupt the shared 'cv2' namespace, so it was NOT executed. Install only ONE OpenCV package."
+      );
+    }
+    const target = requested[0];
+    const existing = OPENCV_VARIANTS.find(
+      (v) => v !== target && !uninstalled.has(v) && isInstalled(v),
+    );
+    if (existing) {
+      return (
+        `ERROR: REJECTED: conflicting OpenCV package — '${existing}' is already installed in this Python environment. ` +
+        `Installing '${target}' alongside it corrupts the shared 'cv2' namespace, so it was NOT executed. ` +
+        `Use the already-installed '${existing}' directly, or explicitly uninstall '${existing}' first.`
+      );
+    }
+  }
+  return null;
+}
+
+function probeInstalledPythonPackages(
+  pythonExe: string,
+  pyPrefixArgs: string[],
+  pkgs: readonly string[],
+  env: NodeJS.ProcessEnv,
+): Set<string> {
+  const found = new Set<string>();
+  try {
+    const code =
+      "import importlib.metadata as m, sys\n" +
+      "for p in sys.argv[1:]:\n" +
+      "  try:\n" +
+      "    m.version(p)\n" +
+      "    print(p)\n" +
+      "  except Exception:\n" +
+      "    pass\n";
+    const res = execFileSync(pythonExe, [...pyPrefixArgs, "-c", code, ...pkgs], {
+      env,
+      timeout: 2500,
+      windowsHide: true,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+    });
+    for (const line of String(res || "").split(/\r?\n/)) {
+      const p = line.trim().toLowerCase();
+      if (p) found.add(p);
+    }
+  } catch { /* best-effort probe; never block legitimate installs if python is missing */ }
+  return found;
+}
+
 const bashTool: Tool = {
   spec: {
     name: "bash",
@@ -1629,7 +1740,7 @@ const bashTool: Tool = {
     needsPermission: "bash",
   },
   run: async (args, ctx) => {
-    const command = str(args, "command");
+    const command = unescapeShellEntities(str(args, "command"));
     const rawTimeout = Number(args.timeout);
     // Models frequently pass timeout in seconds (e.g. 10, 30, 60) or a tiny ms
     // value like 1000 (1s) that kills python/pytest/pip before startup finishes
@@ -1693,8 +1804,18 @@ const bashTool: Tool = {
     // A3/A5 — env built by the tested pure helper: PYTHONPATH + UTF-8 mode
     // + resolved project venv (PATH prepend + VIRTUAL_ENV, no rewriting)
     const py = await detectPython(ctx.cwd);
+    const runEnv = buildBashEnv(ctx.cwd, process.env, py);
+
+    // Pre-execution OpenCV variant conflict guard (Session 88 RCA 2026-11-30):
+    // fast local metadata check prevents corrupting shared `cv2` namespace or
+    // burning a 120s timeout downloading a redundant 59MB wheel.
+    if (/\bpip(?:\d+(?:\.\d+)?)?\s+install\b/i.test(command) && /\bopencv-/i.test(command)) {
+      const installed = probeInstalledPythonPackages(py?.exe || "python", py?.args || [], OPENCV_VARIANTS, runEnv);
+      const conflictErr = detectConflictingPipInstall(command, (pkg) => installed.has(pkg.toLowerCase()));
+      if (conflictErr) throw new ToolError(conflictErr);
+    }
+
     return new Promise<ToolResult>((resolve) => {
-      const runEnv = buildBashEnv(ctx.cwd, process.env, py);
       // Give exec a +5s backstop beyond `timeout` so our own `timeoutTimer`
       // always fires `killTree(false)` FIRST while cmd.exe is still alive —
       // otherwise Node's built-in exec timeout kills cmd.exe first, leaving
