@@ -324,6 +324,7 @@ export function createReviewerSubagent(opts: ReviewerOpts): { run(): Promise<Sub
       ];
       let rounds = 0;
       let lastContent = "";
+      let emptyRetries = 0;
       for (; rounds < maxRounds; rounds++) {
         if (opts.signal?.aborted) {
           return { summary: (lastContent || "review aborted").slice(0, SUMMARY_CAP) + "\n[reviewer aborted]", rounds, aborted: true };
@@ -340,7 +341,29 @@ export function createReviewerSubagent(opts: ReviewerOpts): { run(): Promise<Sub
         }
         lastContent = content;
         if (!calls.length) {
-          return { summary: (content || "PASS — no issues reported").slice(0, SUMMARY_CAP), rounds: rounds + 1, aborted: false };
+          if (!content.trim()) {
+            // FAIL-CLOSED REVIEWER (RCA 2026-11-30): never fabricate "PASS" when
+            // thinking consumed the token budget and returned an empty response.
+            // Retry once with thinking suppressed; if still empty, report honest
+            // REVIEW INCOMPLETE instead of a false PASS.
+            if (emptyRetries < 1 && !opts.signal?.aborted) {
+              emptyRetries++;
+              api.provider.suppressThinkingForNextRequest?.();
+              messages.push({
+                role: "user",
+                content:
+                  "Your previous response was empty (thinking consumed the token budget). " +
+                  "Inspect the changed files or deliver your crisp verdict NOW: PASS (no issues) or ISSUES FOUND with exact file:line findings.",
+              });
+              continue;
+            }
+            return {
+              summary: "REVIEW INCOMPLETE: Reviewer returned empty output (no verdict produced — do NOT treat as PASS).",
+              rounds: rounds + 1,
+              aborted: false,
+            };
+          }
+          return { summary: content.slice(0, SUMMARY_CAP), rounds: rounds + 1, aborted: false };
         }
         if (native) {
           messages.push({ role: "assistant", content, toolCalls: calls.map((c) => ({ id: c.id ?? `r${rounds}-${c.name}`, name: c.name, args: c.args })) });

@@ -774,7 +774,10 @@ const MANDATORY_VERIFY_RE =
 const EXEC_VERIFY_ACTION_RE =
   /\b(?:run|execute|launch|start|test|verify|check|inspect|debug|open|click|make\s+(?:a\s+)?(?:dom\s+)?test)\b|(?:شغّل|شغل|نفّذ|نفذ|اختبر|تأكد|تاكد|جرّب|جرب)/i;
 const QUESTION_START_RE =
-  /^\s*(?:what|how|why|when|where|who|which|explain|describe|tell\s+me|can\s+you\s+explain|could\s+you\s+explain|is\s+it|are\s+there|do\s+you|does\s+|اشرح|وضّح|وضح|ليه|لماذا|كيف|إزاي|ازاي|ما\s+هو|ما\s+هي|هل)\b/i;
+  /^\s*(?:(?:what|how|why|when|where|who|which|explain|describe|tell\s+me|can\s+you\s+explain|could\s+you\s+explain|is\s+it|are\s+there|do\s+you|does)\b|(?:اشرح|وضّح|وضح|ليه|لماذا|كيف|إزاي|ازاي|ما\s+هو|ما\s+هي|هل)(?=\s|$|[؟?!.,]))/i;
+/** Pure social greetings / short acknowledgments (1-4 tokens) that never require tool calls. */
+const TINY_ACK_RE =
+  /^\s*(?:hi|hello|hey|ok|okay|k|yes|no|yep|nope|thanks|thank\s+you|thx|a\s+lot|so\s+much|very\s+much|great|cool|good|nice|awesome|perfect|done|got\s+it|sounds\s+good|مرحبا|مرحباً|اهلا|أهلا|أهلاً|السلام\s+عليكم|صباح\s+الخير|مساء\s+الخير|شكرا|شكراً|جزيلا|جزيلاً|تسلم|تمام|حسنا|حسناً|ممتاز|اوك|أوك|ماشي|جميل|حلو|الله\s+ينور)(?:[\s,!.]*(?:hi|hello|hey|ok|okay|k|yes|no|yep|nope|thanks|thank\s+you|thx|a\s+lot|so\s+much|very\s+much|great|cool|good|nice|awesome|perfect|done|got\s+it|sounds\s+good|مرحبا|مرحباً|اهلا|أهلا|أهلاً|شكرا|شكراً|جزيلا|جزيلاً|تسلم|تمام|حسنا|حسناً|ممتاز|اوك|أوك|ماشي|جميل|حلو|الله\s+ينور)){0,3}[!.,\s]*$/i;
 
 /** POSIX python heredoc (`python - <<'PY' … PY`) → the python BODY to execute
  *  via the internal pyrun tool; null when the command is not a python heredoc.
@@ -944,6 +947,13 @@ export class Agent {
    *  phantom work (live: 20+ cosmetic rewrites of a finished 10-line file,
    *  then hopping to duplicate files — the task was done after 2 rounds). */
   private verifiedFiles = new Set<string>();
+  /** True once the model observes live rendered UI/DOM/logs AFTER files were
+   *  verified green this turn (allows one bounded post-observation refinement). */
+  private liveObservedAfterGreen = false;
+  /** Strictly bounded (1/turn) re-open budget for `verifiedFiles` when live
+   *  observation or explicit `plan` signals a genuine improvement pass — keeps
+   *  phantom-polish protection intact while never trapping real UI/design fixes. */
+  private verifiedUnlockBudget = 1;
   /** Per-turn test/script files whose latest execution FAILED (RCA 2026-11-30):
    *  prevents a passing run of a DIFFERENT test (e.g. dom_test.py) from
    *  falsely marking a failed script (e.g. dom_test.ps1) as verified. */
@@ -2280,6 +2290,8 @@ export class Agent {
     this.editsAfterLastGreen = 0;
     this.forceWriteOnlyForFile = "";
     this.verifiedFiles.clear();
+    this.liveObservedAfterGreen = false;
+    this.verifiedUnlockBudget = 1;
     this.failedTestFilesTurn.clear();
     this.reviewerIssueOpen = false;
     // Sync stale "All planned files verified" banner when a new follow-up request starts
@@ -3635,17 +3647,22 @@ export class Agent {
           // question ("ايه المشكله؟") and got silence twice — the generic
           // "next tool call" nudge steamrolls an answer the user is OWED.
           const lastUser = lastRealUserText(this.history);
+          const activeReqClip = lastUser ? lastUser.replace(/\s+/g, " ").trim().slice(0, 220) : "";
+          const activeReqLine = activeReqClip ? ` Active user request: "${activeReqClip}".` : "";
           const askedQuestion = /[?\u061F]\s*$/.test(lastUser);
           this.history.push({
             role: "user",
             content: askedQuestion
-              ? "[system harness notice: automated guard, NOT user text] [answer required] The user asked you a DIRECT QUESTION and your previous response was EMPTY. " +
-                "Reply NOW in plain text (no tool calls) — answer the question clearly and briefly: " +
+              ? "[system harness notice: automated guard, NOT user text] [answer required] The user asked you a DIRECT QUESTION and your previous response was EMPTY." +
+                activeReqLine +
+                " Reply NOW in plain text (no tool calls) — answer the question clearly and briefly: " +
                 "what is the current status, what worked, what failed, what you will do next. The user is waiting for THIS answer."
-              : "[system harness notice: automated guard, NOT user text] [continuation nudge] Your previous response produced NOTHING usable (no tool calls, no final text). " +
+              : "[system harness notice: automated guard, NOT user text] [continuation nudge] Your previous response produced NOTHING usable (no tool calls, no final text)." +
+                activeReqLine +
+                " Focus ONLY on this latest request — do NOT assume a prior completed turn satisfies it. " +
                 "If the next step involves a LARGE file, DO NOT write it in one giant call: write the first ~40 lines, then extend the file with small edit calls appending ~40 lines each (oldString = the EXACT current last line of the file). " +
                 (turnToolCalls === 0
-                  ? "NO tool call has produced an actual result in this task yet. Writing prose is FORBIDDEN right now — respond with a REAL tool call (write/edit/bash) that performs the next concrete step of the task. Do not repeat the analysis."
+                  ? "NO tool call has produced an actual result for this request yet. Writing prose is FORBIDDEN right now — respond with a REAL tool call (read/write/edit/bash/computer_*) that performs the next concrete step. Do not repeat the analysis."
                   : "Continue the NEXT concrete step of the task with a REAL tool call in this response. Do not repeat the analysis.") + langTail(this.history),
           });
           this.ui.warn(
@@ -3970,24 +3987,39 @@ export class Agent {
         const userPrompt = lastRealUserText(this.history).toLowerCase();
         if (MANDATORY_VERIFY_RE.test(userPrompt)) this.turnOutcome = "unverified";
       }
-      // NARRATION GUARD (live 07/11 hard-bench ×2 + RCA 2026-11-30): a text-only
-      // reply on an active workspace task with ZERO tool calls the whole turn is
-      // usually an "announced but not executed" action or an unverified claim
-      // ("The app runs correctly…"). Covers both long tasks (>100 chars) and
-      // concise imperative commands ("run the app and make DOM test…", >=12 chars)
-      // while staying strictly hands-off on pure chat and questions.
+      // NARRATION GUARD (live 07/11 hard-bench ×2 + RCA 2026-11-30):
+      // Model-agnostic Default-Action law in Build mode:
+      //  1) Long workspace tasks (>100 chars), OR
+      //  2) Explicit run/test/verify commands (`shortExecDemand`), OR
+      //  3) ANY non-question, non-greeting follow-up inside an active planned
+      //     Build session (`taskState !== null`), regardless of language,
+      //     phrasing, or typos (e.g. "the GUI not organized please develope it").
+      // If the model answers with ZERO tool calls, nudge it to ACT (catching
+      // longer "already complete" summaries up to 1200 chars too); if it still
+      // finishes with 0 tools, mark `turnOutcome = "unverified"` so GoalAnchor
+      // never falsely promotes an unexecuted request into COMPLETED TASKS.
       const lastUserText = lastRealUserText(this.history).trim();
       const isQuestionPrompt = /[?\u061F]\s*$/.test(lastUserText) || QUESTION_START_RE.test(lastUserText);
+      const isTinyAck = TINY_ACK_RE.test(lastUserText);
       const isChatOnlyPrompt = CHAT_ONLY_RE.test(lastUserText) && !EXEC_VERIFY_ACTION_RE.test(lastUserText);
       const shortExecDemand =
         !isQuestionPrompt &&
+        !isTinyAck &&
         !isChatOnlyPrompt &&
         lastUserText.length >= 12 &&
         EXEC_VERIFY_ACTION_RE.test(lastUserText);
+      const activeSessionFollowUp =
+        !isQuestionPrompt &&
+        !isTinyAck &&
+        !isChatOnlyPrompt &&
+        this.taskState !== null &&
+        lastUserText.length >= 12;
+      const zeroToolWorkDemand = shortExecDemand || activeSessionFollowUp;
       const demandsAction =
         !isQuestionPrompt &&
+        !isTinyAck &&
         !isChatOnlyPrompt &&
-        (this.turnUserText.length > 100 || shortExecDemand);
+        (this.turnUserText.length > 100 || zeroToolWorkDemand);
       if (
         this.supervisorGuards &&
         this.mode !== "plan" &&
@@ -3997,31 +4029,32 @@ export class Agent {
       ) {
         const lastA = [...this.history].reverse().find((m) => m.role === "assistant" && (m.content || "").trim());
         const narration = (lastA?.content || "").replace(/\s+/g, " ").trim();
-        if (narration.length > 0 && narration.length < 400) {
+        const maxNarrationLen = zeroToolWorkDemand ? 1200 : 400;
+        if (narration.length > 0 && narration.length < maxNarrationLen) {
           // ECHO BREAKER: the narration nudge already went out for this exact
           // text once — repeating the notice cannot produce the tool call.
           if (echoBreaker.isEcho(text).echo) {
             this.ui.warn("⚠ identical narration re-sent after nudge — echo loop stopped.");
-            if (lastRoundHadError || hadPriorFailure || shortExecDemand) this.turnOutcome = "unverified";
+            if (lastRoundHadError || hadPriorFailure || zeroToolWorkDemand) this.turnOutcome = "unverified";
             return;
           }
           echoBreaker.note(text);
           narrationNudges++;
           this.history.push({
             role: "user",
-            content: "[system harness notice: automated guard, NOT user text] [narration without action] Your reply ANNOUNCED or CLAIMED the result without executing anything — no tool call was made this turn. " +
-              "Announcements and claims are not work. Respond NOW with a REAL tool call that performs the requested step " +
-              "(run the command / inspect the app / write the file). Do not narrate again — ACT." + langTail(this.history),
+            content:
+              `[system harness notice: automated guard, NOT user text] [narration without action] Your reply ANNOUNCED or CLAIMED completion for "${lastUserText.slice(0, 160)}" without executing a single tool call this turn. ` +
+              "Do NOT assume a prior turn already satisfied this new user request. Respond NOW with a REAL tool call that inspects, edits, or tests the project. Do not narrate again — ACT." +
+              langTail(this.history),
           });
           this.ui.warn(`⚠ narration without action — execution nudge sent (${narrationNudges}/2)`);
           continue;
         }
       }
-      // Honest zero-tool outcome (RCA 2026-11-30): if an explicit run/test/verify
-      // request still ends with ZERO tool calls (nudges exhausted or long text-only
-      // claim), NEVER brand it "completed" — otherwise GoalAnchor promotes an
-      // unexecuted request into COMPLETED TASKS.
-      if (this.supervisorGuards && this.mode !== "plan" && turnToolCalls === 0 && shortExecDemand) {
+      // Honest zero-tool outcome (RCA 2026-11-30): if an action/follow-up work
+      // request still ends with ZERO tool calls, NEVER brand it "completed" —
+      // otherwise GoalAnchor promotes an unexecuted request into COMPLETED TASKS.
+      if (this.supervisorGuards && this.mode !== "plan" && turnToolCalls === 0 && zeroToolWorkDemand) {
         this.turnOutcome = "unverified";
       }
       // EVIDENCE-GATED COMPLETION (bench 0, run A-2, 2026-11-13): a DEGENERATE
@@ -4303,6 +4336,7 @@ export class Agent {
         call.name === "bash" &&
         isPlanModeMutatingBash(String(call.args.command ?? ""));
       if (this.mode === "plan" && (PLAN_MODE_BLOCKED_TOOLS.has(call.name) || planBlockedBash)) {
+        this.lastToolRound = this.roundCounter;
         putResult(
           `PLAN MODE (read-only): "${call.name}"${planBlockedBash ? " mutating command" : ""} is blocked. Switch to build mode to apply changes. ` +
             "Until then: describe the change you would make, update the plan tool state, and present the implementation steps.",
@@ -4311,6 +4345,8 @@ export class Agent {
         return;
       }
       if (call.args.__truncated === true) {
+        // Attempted tool call cut off by maxTokens ≠ thinking-only paralysis (W2)
+        this.lastToolRound = this.roundCounter;
         const rawChars = typeof call.args.__rawChars === "number" ? call.args.__rawChars : 0;
         const sizeNote = rawChars > 0 ? ` (~${Math.round(rawChars / 100) / 10}k chars)` : "";
         const capNote = this.cfg.maxTokens ? ` (maxTokens=${this.cfg.maxTokens})` : "";
@@ -4578,6 +4614,7 @@ export class Agent {
         this.cmdLoop.count >= 2 &&
         String(call.args.command || "").trim() === this.cmdLoop.lastCommand
       ) {
+        this.lastToolRound = this.roundCounter;
         putResult(
           "[command loop detected] Running the exact same failed command is forbidden without a code change. " +
             "Fix the REAL error first (read the file it names, edit with exact text), then re-run.",
@@ -4599,6 +4636,7 @@ export class Agent {
         typeof call.args.path === "string" &&
         this.frozenFiles.has(normPath(call.args.path))
       ) {
+        this.lastToolRound = this.roundCounter;
         putResult(
           `EDIT FROZEN: ${call.args.path} failed 12+ edit rounds across two strategy redirects with NO passing verification. ` +
             "Do NOT patch it again. Instead: (1) run ONE diagnostic that prints the FULL error (pytest -x --tb=long, or a direct import), " +
@@ -4609,36 +4647,62 @@ export class Agent {
         return;
       }
 
+      // Track live UI/DOM/log inspection AFTER files were verified green — lets
+      // the model perform one bounded post-observation refinement cycle without
+      // hitting a false FILE LOCKED wall (RCA 2026-11-30).
+      if (
+        this.verifiedFiles.size > 0 &&
+        (call.name === "computer_tree" ||
+          call.name === "computer_screenshot" ||
+          call.name === "browser_snapshot" ||
+          call.name === "browser_screenshot" ||
+          (call.name === "computer_window" && call.args.action === "log"))
+      ) {
+        this.liveObservedAfterGreen = true;
+      }
+
       // PHANTOM-POLISH lock: this file was written AND verified (bash exit 0)
       // earlier THIS TURN and there is no active failure — re-writing it is
       // phantom work (live: 20+ cosmetic rewrites of a finished file). Error-
       // driven modification is exempt via lastRoundFailed.
+      // POST-OBSERVATION REFINEMENT (RCA 2026-11-30): if the model inspected
+      // live UI/DOM output after green tests and wants to refine the file, grant
+      // AT MOST ONE bounded unlock per turn (preserving V18–V21 phantom protection).
       if (
         (call.name === "write" || call.name === "edit") &&
         typeof call.args.path === "string" &&
         this.verifiedFiles.has(normPath(call.args.path)) &&
         !this.lastRoundFailed
       ) {
-        this.phantomPolishBlocks++;
-        if (this.phantomPolishBlocks >= 3) {
+        if (this.liveObservedAfterGreen && this.verifiedUnlockBudget > 0) {
+          this.verifiedUnlockBudget--;
+          this.liveObservedAfterGreen = false;
+          this.verifiedFiles.delete(normPath(call.args.path));
+          this.phantomPolishBlocks = 0;
+        } else {
+          // Guard-blocked write attempt ≠ thinking-only paralysis (W2)
+          this.lastToolRound = this.roundCounter;
+          this.phantomPolishBlocks++;
+          if (this.phantomPolishBlocks >= 3) {
+            putResult(
+              "TASK COMPLETE (supervisor): the requested files were written and VERIFIED successfully. The turn is over — do not issue more tool calls.",
+            );
+            this.phantomStop = true;
+            this.ui.toolError(call.name, "task complete: turn ended by supervisor");
+            return;
+          }
           putResult(
-            "TASK COMPLETE (supervisor): the requested files were written and VERIFIED successfully. The turn is over — do not issue more tool calls.",
+            `FILE LOCKED: ${call.args.path} was already written and VERIFIED successfully this turn (a verification command passed). ` +
+            "There is NO active error to fix — rewriting it again is phantom work. The task is COMPLETE: " +
+            "reply with your final summary NOW. Modifying it again is allowed ONLY after a NEW failing " +
+            "command shows a real error you are fixing.",
           );
-          this.phantomStop = true;
-          this.ui.toolError(call.name, "task complete: turn ended by supervisor");
+          this.ui.toolError(call.name, "file locked: written + verified, task complete");
+          this.ui.warn(
+            "⚠ " + call.args.path + " already written and VERIFIED successfully this turn — rewrite blocked (phantom work), completion redirect sent",
+          );
           return;
         }
-        putResult(
-          `FILE LOCKED: ${call.args.path} was already written and VERIFIED successfully this turn (a verification command passed). ` +
-          "There is NO active error to fix — rewriting it again is phantom work. The task is COMPLETE: " +
-          "reply with your final summary NOW. Modifying it again is allowed ONLY after a NEW failing " +
-          "command shows a real error you are fixing.",
-        );
-        this.ui.toolError(call.name, "file locked: written + verified, task complete");
-        this.ui.warn(
-          "⚠ " + call.args.path + " already written and VERIFIED successfully this turn — rewrite blocked (phantom work), completion redirect sent",
-        );
-        return;
       }
 
       if (

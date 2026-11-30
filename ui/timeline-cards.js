@@ -322,12 +322,24 @@
       return (this.finishedAt || Date.now()) - this.startedAt;
     }
 
+    /** Hide synthetic `0.0s` durations on synchronously replayed historical
+     *  sessions (restored from disk without per-phase timestamps). */
+    elapsedText() {
+      if (!this.live && this.elapsedMs < 100) return "";
+      return formatSec(this.elapsedMs);
+    }
+
+    elapsedSpanHtml(prefix = "") {
+      const txt = this.elapsedText();
+      return txt ? `${prefix}<span class="ct-elapsed mono tabular" dir="ltr">${txt}</span>` : "";
+    }
+
     startClock() {
       if (this._timer || !this.live) return;
       this._timer = setInterval(() => {
         if (!this.el.isConnected) { this.stopClock(); return; }
         const tEl = this.el.querySelector(".ct-elapsed");
-        if (tEl) tEl.textContent = formatSec(this.elapsedMs);
+        if (tEl) tEl.textContent = this.elapsedText();
         updateMissionStrip(this);
       }, 500);
     }
@@ -993,7 +1005,7 @@
         `<span class="ct-m-text">${escHtml(headline)}</span>` +
         `<span class="ct-m-meta">` +
           `<span class="ct-m-cnt mono tabular" dir="ltr">${count}</span>` +
-          `<span class="ct-elapsed mono tabular" dir="ltr">${formatSec(this.elapsedMs)}</span>` +
+          this.elapsedSpanHtml() +
           `<span class="ct-m-act">${escHtml(this.expanded ? t("إخفاء", "Hide") : t("عرض", "Show"))}</span>` +
           SVG_ICONS.chev +
         `</span>`;
@@ -1034,7 +1046,7 @@
             `</span>` +
             `<span class="ct-df-right">` +
               `<span class="ct-df-count mono tabular" dir="ltr">${count} ${count === 1 ? "card" : "cards"}</span>` +
-              `<span class="ct-elapsed mono tabular" dir="ltr">${formatSec(this.elapsedMs)}</span>` +
+              this.elapsedSpanHtml() +
               SVG_ICONS.chev +
             `</span>` +
           `</button>`;
@@ -1047,7 +1059,7 @@
         const bar = document.createElement("div");
         bar.className = "ct-stack-head";
         bar.innerHTML =
-          `<span class="ct-sh-label">${escHtml(t(`${count} بطاقات مستقلة`, `${count} separate cards`))} · <span class="ct-elapsed mono tabular" dir="ltr">${formatSec(this.elapsedMs)}</span></span>` +
+          `<span class="ct-sh-label">${escHtml(t(`${count} بطاقات مستقلة`, `${count} separate cards`))}${this.elapsedSpanHtml(" · ")}</span>` +
           `<button type="button" class="ct-fold-btn">${escHtml(t("تكديس البطاقات", "Stack cards"))} ▴</button>`;
         bar.querySelector(".ct-fold-btn").addEventListener("click", () => {
           this.expanded = false;
@@ -1077,7 +1089,7 @@
           `<span class="ct-m-text">${escHtml(headline)}</span>` +
           `<span class="ct-m-meta">` +
             `<span class="ct-m-cnt mono tabular" dir="ltr">${count}</span>` +
-            `<span class="ct-elapsed mono tabular" dir="ltr">${formatSec(this.elapsedMs)}</span>` +
+            this.elapsedSpanHtml() +
             `<span class="ct-m-act">${escHtml(this.expanded ? t("إخفاء", "Hide") : t("عرض", "Show"))}</span>` +
             SVG_ICONS.chev +
           `</span>` +
@@ -1099,7 +1111,8 @@
         btn.type = "button";
         btn.className = `ct-bento-card${idx === this.bentoIdx ? " selected" : ""}${c.status === "running" ? " is-running" : ""}`;
         btn.title = c.title || "";
-        const badgeHtml = this._renderBadgeHtml(c, formatSec(c.durationMs || c.totalMs || 0), true);
+        const cardDurMs = c.durationMs || c.totalMs || 0;
+        const badgeHtml = this._renderBadgeHtml(c, (!this.live && cardDurMs < 100) ? "" : formatSec(cardDurMs), true);
         btn.innerHTML =
           (c.status === "running" ? `<div class="ct-sweep"></div>` : "") +
           `<div class="ct-bc-top">` +
@@ -1145,7 +1158,7 @@
         bar.innerHTML =
           `<span class="ct-m-ico">${icon}</span>` +
           `<span class="ct-sf-title">${escHtml(headline)}</span>` +
-          `<span class="ct-elapsed mono tabular" dir="ltr">${formatSec(this.elapsedMs)}</span>` +
+          this.elapsedSpanHtml() +
           SVG_ICONS.chev;
         bar.addEventListener("click", () => {
           this.expanded = true;
@@ -1158,7 +1171,7 @@
       const head = document.createElement("div");
       head.className = "ct-story-head";
       head.innerHTML =
-        `<span class="ct-sh-label">${escHtml(t(`${count} مراحل تنفيذ`, `${count} execution steps`))} · <span class="ct-elapsed mono tabular" dir="ltr">${formatSec(this.elapsedMs)}</span></span>` +
+        `<span class="ct-sh-label">${escHtml(t(`${count} مراحل تنفيذ`, `${count} execution steps`))}${this.elapsedSpanHtml(" · ")}</span>` +
         `<button type="button" class="ct-fold-btn">${escHtml(t("طي كل البطاقات", "Collapse all"))} ▴</button>`;
       head.querySelector(".ct-fold-btn").addEventListener("click", () => {
         this.expanded = false;
