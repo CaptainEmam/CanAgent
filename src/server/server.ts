@@ -21,7 +21,8 @@ import { loadPlugins } from "../plugins/loader";
 import { discoverSkills } from "../plugins/skills";
 import { nativePluginMetas } from "../plugins";
 import { attachPanelStream, ensureBrowserRunning, browserPanelInput, browserPanelNavigate } from "../plugins/browser/tools";
-import { OpenAIProvider, getUsage, resetUsage, type NativeToolCall } from "../providers/openai";
+import { getUsage, resetUsage, type NativeToolCall } from "../providers/openai";
+import { createProvider } from "../providers/factory";
 import { ensureSnapshotRepo, listSnapshots, undoLastSnapshot } from "../snapshot";
 /* sessionRowsToMsgs moved to sessionStore.ts (timeline-restore fix — pure
  * module, unit-testable without booting the server). */
@@ -58,7 +59,7 @@ if (!cwdArg && cfg.workspace) {
 }
 const ui = new ServerUi((ev) => liveEmit?.(ev));
 const agent = new Agent(cfg, ui);
-const provider = () => new OpenAIProvider(cfg);
+const provider = () => createProvider(cfg);
 
 // DYNAMIC WORKFLOWS (ROADMAP: dynamic-workflows engine) — wire the runtime to
 // this server's tool registry, config, workspace and live SSE bus. The engine

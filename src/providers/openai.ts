@@ -21,6 +21,9 @@ export interface ChatMessage {
   /** assistant role: captured reasoning/thinking text (re-sent as `reasoning_content`
    *  for providers like DeepSeek Reasoner / Moonshot Kimi that require it on tool rounds). */
   thinking?: string;
+  /** assistant role: cryptographic signature accompanying an Anthropic Extended
+   *  Thinking block (required by Anthropic when replaying thinking across tool rounds). */
+  thinkingSignature?: string;
   /** VISION (user role): data-URL images attached to this message. The wire
    *  builder sends images ONLY on the LAST message carrying them — older
    *  rounds degrade to their text so history resends never re-upload MBs. */
@@ -65,6 +68,9 @@ export interface ChatChoice {
    *  tool-call syntax land HERE while `content` stays empty — the agent scans
    *  it for tool calls but never displays or stores it. */
   reasoning?: string;
+  /** Cryptographic signature for Anthropic Extended Thinking blocks (replayed verbatim
+   *  on multi-turn tool calls so Anthropic validates interleaved thinking). */
+  thinkingSignature?: string;
   /** Native tool calls, when the model issued any. */
   toolCalls?: NativeToolCall[];
   /** chatTools only: UNFILTERED message content (with any harmony leak) —
@@ -945,6 +951,9 @@ export class OpenAIProvider implements LLMProvider {
           content?: string;
           reasoning_content?: string;
           reasoning?: string;
+  /** Cryptographic signature for Anthropic Extended Thinking blocks (replayed verbatim
+   *  on multi-turn tool calls so Anthropic validates interleaved thinking). */
+  thinkingSignature?: string;
           tool_calls?: Array<{
             id?: string;
             function?: { name?: string; arguments?: string };
@@ -1195,6 +1204,9 @@ export class OpenAIProvider implements LLMProvider {
                   delta?: {
                     content?: string;
                     reasoning?: string;
+  /** Cryptographic signature for Anthropic Extended Thinking blocks (replayed verbatim
+   *  on multi-turn tool calls so Anthropic validates interleaved thinking). */
+  thinkingSignature?: string;
                     reasoning_content?: string;
                     tool_calls?: Array<{
                       index?: number;

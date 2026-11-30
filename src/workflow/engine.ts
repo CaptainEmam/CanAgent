@@ -34,7 +34,7 @@ import { spawn } from "node:child_process";
 import crypto from "node:crypto";
 import { compileWorkflow, readScriptFile, type CompiledWorkflow, type WorkflowDiagnostic } from "./compile";
 import { FACADE_DTS, SNIPPET_EXTRA_DTS, SNIPPET_FORBIDDEN } from "./facade";
-import { OpenAIProvider } from "../providers/openai";
+import { createProvider, type LLMProvider } from "../providers/factory";
 import { classifyBashCommand } from "../tools/bashguard";
 import { childEnv } from "../plugins/mcp";
 import { endpointPort } from "../config";
@@ -120,7 +120,7 @@ export interface EngineOpts {
   /** live SSE emitter (may be null between turns — the run record persists) */
   emit: (ev: unknown) => void;
   /** provider factory, swappable for tests */
-  makeProvider?: (cfg: Config) => OpenAIProvider;
+  makeProvider?: (cfg: Config) => LLMProvider;
   /** storage root override (tests) */
   stateDir?: string;
   /** F1: permission gate for subagent tool calls — the host resolves
@@ -314,7 +314,7 @@ class WorkflowEngine {
   }
   getCwd: () => string = () => process.cwd();
   emit: (ev: unknown) => void = () => {};
-  makeProvider: (cfg: Config) => OpenAIProvider = (cfg) => new OpenAIProvider(cfg);
+  makeProvider: (cfg: Config) => LLMProvider = (cfg) => createProvider(cfg);
   /** F1: subagent permission gate — null until a host wires one; while null,
    *  every needsPermission tool call from a subagent is DENIED. */
   permissionGate: WorkflowPermissionGate | null = null;

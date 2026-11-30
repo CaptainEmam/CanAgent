@@ -9,7 +9,8 @@
  * a real model (same pattern as loop.test.cjs). */
 "use strict";
 
-import { OpenAIProvider, type ChatMessage } from "../providers/openai";
+import { type ChatMessage } from "../providers/openai";
+import { createProvider, type LLMProvider } from "../providers/factory";
 import { TOOLS } from "../tools";
 import { extractToolCalls, extractQwenDrift } from "./toolparse";
 import { resolveExplorer } from "./roles";
@@ -113,7 +114,7 @@ const SYSTEM_PROMPT =
   `line references, concrete findings. No preamble, no restating the question. If the answer is not ` +
   `findable, say exactly what you checked and what is missing.`;
 
-export function createSubagent(opts: SubagentOpts): { run(): Promise<SubagentResult>; provider: OpenAIProvider } {
+export function createSubagent(opts: SubagentOpts): { run(): Promise<SubagentResult>; provider: LLMProvider } {
   const maxRounds = opts.maxRounds ?? MAX_ROUNDS;
   // Phase 3: the explorer role rides its own endpoint when roles.explorer is
   // configured — otherwise the main config, byte-identical to the old path.
@@ -149,7 +150,7 @@ export function createSubagent(opts: SubagentOpts): { run(): Promise<SubagentRes
     // each round, so `sub.provider = mock` takes effect immediately.
     // Phase 3: built on the explorer-resolved config (main config when the
     // role is absent — identical object semantics to the old constructor call).
-    provider: new OpenAIProvider(subCfg) as OpenAIProvider,
+    provider: createProvider(subCfg) as LLMProvider,
     async run(): Promise<SubagentResult> {
       let rounds = 0;
       let lastContent = "";
@@ -261,7 +262,7 @@ export interface ReviewerOpts {
   maxRounds?: number;
 }
 
-export function createReviewerSubagent(opts: ReviewerOpts): { run(): Promise<SubagentResult>; provider: OpenAIProvider } {
+export function createReviewerSubagent(opts: ReviewerOpts): { run(): Promise<SubagentResult>; provider: LLMProvider } {
   const maxRounds = opts.maxRounds ?? 8;
   const revTools = TOOLS.filter((t) => (REVIEW_TOOLS_LIST as readonly string[]).includes(t.spec.name));
   const revNames = revTools.map((t) => t.spec.name).join(", ");
@@ -301,7 +302,7 @@ export function createReviewerSubagent(opts: ReviewerOpts): { run(): Promise<Sub
   };
 
   const api = {
-    provider: new OpenAIProvider(opts.cfg) as OpenAIProvider,
+    provider: createProvider(opts.cfg) as LLMProvider,
     async run(): Promise<SubagentResult> {
       const diffSnap = await captureGitDiffSnapshot(opts.cwd);
       const changed = (opts.changedFiles ?? []).map((f) => f.trim()).filter(Boolean);
@@ -457,7 +458,7 @@ export interface ParallelWorkersOpts {
   onStatus?: (msg: string) => void;
   approve?: (toolName: string, args: Record<string, unknown>) => Promise<boolean>;
   maxRoundsPerWorker?: number;
-  providerFactory?: (cfg: Config) => OpenAIProvider;
+  providerFactory?: (cfg: Config) => LLMProvider;
 }
 
 export function makeWorktreeName(cleanName: string, idx: number): string {
@@ -516,7 +517,7 @@ export async function runParallelWorkers(opts: ParallelWorkersOpts): Promise<{ s
     const { spec, idx, cleanName, wtName, workDir, branch, usedWorktree } = p;
 
     opts.onStatus?.(`worker ${cleanName}: started${branch ? ` (${branch})` : ""}`);
-    const provider = opts.providerFactory ? opts.providerFactory(opts.cfg) : new OpenAIProvider(opts.cfg);
+    const provider = opts.providerFactory ? opts.providerFactory(opts.cfg) : createProvider(opts.cfg);
     const sys =
       `You are an autonomous coding worker ("${cleanName}") inside CanAgent. ` +
       `Complete ONLY your assigned slice inside your working directory (${workDir}) using: ${workerToolNames}. ` +

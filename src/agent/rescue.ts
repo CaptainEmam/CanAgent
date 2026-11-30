@@ -7,7 +7,7 @@
  * full conversation. Any failure → null → the honest give-up proceeds. */
 "use strict";
 
-import { OpenAIProvider } from "../providers/openai";
+import { createProvider, type LLMProvider } from "../providers/factory";
 import type { Config } from "../config";
 import { rescueGateOpen, resolveAdvisor } from "./roles";
 
@@ -63,9 +63,9 @@ export interface Rescuer {
  *  mode (network, bad key, timeout, empty reply) returns null. The provider
  *  sits on a swappable property (tests script it); live calls construct a
  *  fresh provider per rescue so config edits apply immediately. */
-export function createRescuer(cfg: Config): Rescuer & { provider?: OpenAIProvider | null } {
+export function createRescuer(cfg: Config): Rescuer & { provider?: LLMProvider | null } {
   const api = {
-    provider: null as OpenAIProvider | null,
+    provider: null as LLMProvider | null,
     async rescue(payload: RescuePayload, signal?: AbortSignal): Promise<string | null> {
       try {
         // Phase 3: roles.advisor wins field-by-field over the legacy fallback
@@ -80,7 +80,7 @@ export function createRescuer(cfg: Config): Rescuer & { provider?: OpenAIProvide
           requestTimeoutMs: 45_000,
           retryAttempts: 1,
         };
-        const provider = api.provider ?? new OpenAIProvider(cloudCfg);
+        const provider = api.provider ?? createProvider(cloudCfg);
         const choice = await provider.chat([{ role: "user", content: buildRescuePrompt(payload) }], signal);
         const advice = parseRescueAdvice(choice?.content ?? "");
         return advice || null;

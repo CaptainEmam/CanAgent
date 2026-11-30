@@ -10,6 +10,7 @@ import { nativeSystemPrompt } from "./native_prompt";
 import { gemmaSystemPrompt, GEMMA_THOUGHT_TAIL } from "./gemma_prompt";
 import { extractGemmaToolCalls, isGemmaModel } from "../gemma";
 import { OpenAIProvider, ProviderError, softOffToken, type ChatMessage, type NativeToolCall } from "../providers/openai";
+import { createProvider, type LLMProvider } from "../providers/factory";
 import type { Config } from "../config";
 import { ToolError, type Tool, type ToolContext } from "../types";
 import { getCwd } from "../runtime";
@@ -915,7 +916,7 @@ function stripTelNarration(s: string): string {
 
 export class Agent {
   private history: ChatMessage[] = [];
-  private provider: OpenAIProvider;
+  private provider: LLMProvider;
   private tools: Map<string, Tool>;
   /** PLUGIN SYSTEM (ROADMAP C5 + plugins pilot): MCP tools + skills, loaded
    *  lazily at the first run() so the constructor stays sync. */
@@ -1595,7 +1596,7 @@ export class Agent {
       try {
         const ctl = new AbortController();
         const timer = setTimeout(() => ctl.abort(), 150_000);
-        const choice = await new OpenAIProvider(this.cfg).chat(
+        const choice = await createProvider(this.cfg).chat(
           [{ role: "user", content: "Count from 1 to 400, one number per line, nothing else." }],
           ctl.signal,
         );
@@ -1615,7 +1616,7 @@ export class Agent {
   }
 
   constructor(private cfg: Config, private ui: AgentUi) {
-    this.provider = new OpenAIProvider(cfg);
+    this.provider = createProvider(cfg);
     this.tools = new Map(TOOLS.map((t) => [t.spec.name, t]));
     // internal dispatch target for recovered model attempts (never advertised)
     this.tools.set(pyrunTool.spec.name, pyrunTool);
@@ -1761,7 +1762,7 @@ export class Agent {
     const endpointOrModelChanged = this.cfg.baseURL !== cfg.baseURL || this.cfg.model !== cfg.model;
     const ctxChanged = this.cfg.contextTokens !== cfg.contextTokens || this.cfg.contextCharLimit !== cfg.contextCharLimit;
     this.cfg = cfg;
-    this.provider = new OpenAIProvider(cfg);
+    this.provider = createProvider(cfg);
     if (endpointOrModelChanged) {
       this.serverCtxTokens = null;
       this.ctxBudgetWarned = false;
@@ -2861,6 +2862,7 @@ export class Agent {
           // ROADMAP (timeline restore): persist the round's thinking (capped)
           // so a restored session can rebuild the think cards, not just Q&A.
           ...(roundThinking && roundThinking.trim() ? { thinking: roundThinking.slice(0, 4000) } : {}),
+          ...(choice.thinkingSignature ? { thinkingSignature: choice.thinkingSignature } : {}),
         });
       }
       // Collapse excessive text-protocol batching-law notices (>=3 held calls)
