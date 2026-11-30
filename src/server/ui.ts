@@ -55,6 +55,11 @@ export class ServerUi implements AgentUi {
 
   static approvalSummary(call: ParsedToolCall): string {
     if (call.name === "bash") return String(call.args.command ?? "");
+    if (call.name === "computer_window" && String(call.args.action ?? "").toLowerCase() === "launch") {
+      const cmd = String(call.args.command ?? "").trim();
+      const scope = typeof call.args._scope === "string" && call.args._scope.trim() ? `\n${call.args._scope.trim()}` : "";
+      return `Launch GUI app: ${cmd}${scope}`;
+    }
     // dynamic workflows: the SCRIPT is the decision the user confirms — the
     // formal confirmation window shows it, not a 200-char JSON glance
     if (call.name === "create_workflow" || call.name === "amend_workflow" || call.name === "fill_workflow_hole" || call.name === "eval_workflow_snippet") {

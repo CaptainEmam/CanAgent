@@ -1,6 +1,6 @@
 import { TOOLS, pyrunTool, errorHintFor, extractMultilinePythonBody } from "../tools";
 import { PluginHost } from "../plugins";
-import { teardownLaunchedGuiApps } from "../plugins/desktop/tools";
+import { teardownLaunchedGuiApps, canAutoApproveComputerAction } from "../plugins/desktop/tools";
 import { skillTrust, skillContentHash, skillAutoLoadDecision } from "../plugins/skills";
 import { configPath, saveConfigPartial, endpointPort } from "../config";
 import { appendLearnings } from "../learnings";
@@ -4962,7 +4962,23 @@ export class Agent {
             approveCall = { name: call.name, args: { ...call.args, _resuming: `${target.name} — ${target.source.slice(0, 400)}` } };
           }
         }
-        if (mode === "ask" && !(await awaitApproval(tool.spec.needsPermission, approveCall))) {
+        let scopedAutoApprove = false;
+        if (mode === "ask" && permKey === "computer") {
+          const scopeCheck = await canAutoApproveComputerAction(call);
+          if (scopeCheck.allowed) {
+            scopedAutoApprove = true;
+          } else if (call.name === "computer_window" && String(call.args.action ?? "").toLowerCase() === "launch") {
+            approveCall = {
+              name: call.name,
+              args: {
+                ...call.args,
+                _scope:
+                  "Grants bounded focus/click/type/key/scroll/close inside ONLY this launched window for this turn (external windows & shells still require approval)",
+              },
+            };
+          }
+        }
+        if (mode === "ask" && !scopedAutoApprove && !(await awaitApproval(tool.spec.needsPermission, approveCall))) {
           putResult("ERROR: the user DENIED this action. Offer an alternative or stop.");
           this.ui.toolError(call.name, "denied by user");
           return;

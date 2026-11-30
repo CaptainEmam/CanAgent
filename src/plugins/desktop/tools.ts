@@ -27,6 +27,7 @@ import {
   psTreeDetailed,
   psType,
   resolveChord,
+  type FocusedWindow,
   type UiRefEntry,
 } from "./ps";
 
@@ -34,12 +35,20 @@ export interface ComputerToolOpts {
   workspace: () => string;
 }
 
-interface LaunchedGuiApp {
+export interface WindowRect {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+export interface LaunchedGuiApp {
   pid: number;
   guiPid?: number;
   command: string;
   logPath: string;
   startedAt: number;
+  rect?: WindowRect;
   exited?: boolean;
   exitCode?: number | null;
 }
@@ -50,6 +59,191 @@ let uiRefs = new Map<number, UiRefEntry>();
 /** Agent-launched GUI apps tracked for log reading, safe close, and automatic
  *  end-of-turn / process-exit teardown (never touches unrelated user windows). */
 const launchedApps = new Map<number, LaunchedGuiApp>();
+
+/** Package 9 (App-Scoped GUI Sandbox): chords that can switch windows, open OS
+ *  menus/dialogs, or terminate arbitrary apps are NEVER auto-approved. */
+export function isSystemEscapeChord(chord: string): boolean {
+  const parts = String(chord || "")
+    .toLowerCase()
+    .split("+")
+    .map((p) => p.trim())
+    .filter(Boolean);
+  if (!parts.length) return true;
+  const key = parts[parts.length - 1];
+  const mods = new Set(parts.slice(0, -1));
+  if (mods.has("win") || mods.has("meta") || key === "win" || key === "meta") return true;
+  const hasAlt = mods.has("alt");
+  const hasCtrl = mods.has("ctrl") || mods.has("control");
+  if (hasAlt && (key === "tab" || key === "esc" || key === "escape" || key === "f4" || key === "space")) return true;
+  if (hasCtrl && (key === "esc" || key === "escape")) return true;
+  if (hasCtrl && hasAlt && (key === "del" || key === "delete")) return true;
+  return false;
+}
+
+/** Bounding-box check (inclusive) for raw screen-coordinate mouse/scroll containment. */
+export function isPointInRect(x: number, y: number, rect?: WindowRect | null): boolean {
+  if (!rect || !Number.isFinite(x) || !Number.isFinite(y)) return false;
+  if (rect.w <= 0 || rect.h <= 0) return false;
+  return x >= rect.x && x <= rect.x + rect.w && y >= rect.y && y <= rect.y + rect.h;
+}
+
+function activeLaunchedList(override?: Iterable<LaunchedGuiApp>): LaunchedGuiApp[] {
+  const seen = new Set<LaunchedGuiApp>();
+  const out: LaunchedGuiApp[] = [];
+  for (const app of override ?? launchedApps.values()) {
+    if (!app || app.exited || seen.has(app)) continue;
+    seen.add(app);
+    out.push(app);
+  }
+  return out;
+}
+
+function findActiveAppByPid(pid: number | undefined, apps: LaunchedGuiApp[]): LaunchedGuiApp | undefined {
+  if (!pid || !Number.isFinite(pid) || pid <= 0) return undefined;
+  return apps.find((a) => a.pid === pid || a.guiPid === pid);
+}
+
+/** Package 9 (App-Scoped GUI Sandbox Approval):
+ *  When `permissions.computer === "ask"`, the user approves launching a GUI app
+ *  ONCE via `computer_window {action:"launch"}`. Subsequent testing interactions
+ *  STRICTLY CONTAINED inside that launched app's window are auto-approved without
+ *  approval spam, while ANY external window, out-of-bounds coordinate, shell focus,
+ *  or system-escape hotkey immediately falls back to explicit user approval. */
+export async function canAutoApproveComputerAction(
+  call: { name: string; args: Record<string, unknown> },
+  opts?: {
+    focused?: FocusedWindow | null;
+    getFocused?: () => Promise<FocusedWindow | null>;
+    launched?: Iterable<LaunchedGuiApp>;
+    refs?: Map<number, UiRefEntry>;
+  },
+): Promise<{ allowed: boolean; reason: string }> {
+  const name = String(call.name || "");
+  const args = call.args || {};
+
+  // 1) Read-only log inspection never touches any desktop window or OS input
+  if (name === "computer_window") {
+    const action = String(args.action ?? "").trim().toLowerCase();
+    if (action === "log") {
+      return { allowed: true, reason: "read-only GUI log inspection" };
+    }
+    if (action === "launch") {
+      return { allowed: false, reason: "launching a GUI process always requires explicit user approval" };
+    }
+    const active = activeLaunchedList(opts?.launched);
+    if (active.length === 0) {
+      return { allowed: false, reason: "no approved agent-launched GUI app is currently running" };
+    }
+    const pid = args.pid !== undefined && Number.isFinite(Number(args.pid)) ? Math.trunc(Number(args.pid)) : undefined;
+    if (action === "close") {
+      if (pid === undefined) {
+        return { allowed: true, reason: "closing only agent-launched GUI app(s)" };
+      }
+      return findActiveAppByPid(pid, active)
+        ? { allowed: true, reason: `closing agent-launched GUI app pid=${pid}` }
+        : { allowed: false, reason: `PID ${pid} is an external process (not launched by CanAgent)` };
+    }
+    if (action === "focus") {
+      return pid !== undefined && findActiveAppByPid(pid, active)
+        ? { allowed: true, reason: `focusing agent-launched GUI app pid=${pid}` }
+        : { allowed: false, reason: "focusing external/title-matched windows requires explicit approval" };
+    }
+    return { allowed: false, reason: `unrecognized computer_window action "${action}"` };
+  }
+
+  const active = activeLaunchedList(opts?.launched);
+  if (active.length === 0) {
+    return { allowed: false, reason: "no approved agent-launched GUI app is currently running" };
+  }
+
+  const readFocused = async (): Promise<FocusedWindow | null> => {
+    if (opts && "focused" in opts) return opts.focused ?? null;
+    if (opts?.getFocused) return await opts.getFocused().catch(() => null);
+    if (process.platform !== "win32") return null;
+    return await psFocusedWindow().catch(() => null);
+  };
+
+  const refs = opts?.refs ?? uiRefs;
+
+  // 2) computer_click: ref-owned by an active launched PID (inside bounds if known),
+  //    OR raw (x,y) inside a focused active launched app's bounding rect.
+  if (name === "computer_click") {
+    if (args.ref !== undefined && args.ref !== null && String(args.ref).trim() !== "") {
+      const refNum = Number(args.ref);
+      const hit = Number.isInteger(refNum) ? refs.get(refNum) : undefined;
+      if (!hit || !hit.pid) {
+        return { allowed: false, reason: "click ref does not map to a known launched app PID" };
+      }
+      const owner = findActiveAppByPid(hit.pid, active);
+      if (!owner) {
+        return { allowed: false, reason: `click ref belongs to external PID ${hit.pid}` };
+      }
+      if (owner.rect && !isPointInRect(hit.x, hit.y, owner.rect)) {
+        return { allowed: false, reason: "click ref coordinates fall outside the launched app window bounds" };
+      }
+      return { allowed: true, reason: `click ref inside approved launched app pid=${hit.pid}` };
+    }
+    const x = Number(args.x);
+    const y = Number(args.y);
+    if (!Number.isFinite(x) || !Number.isFinite(y)) {
+      return { allowed: false, reason: "missing click coordinates" };
+    }
+    const focused = await readFocused();
+    if (!focused || isShellFocus(focused.process, focused.title)) {
+      return { allowed: false, reason: "focused window is unknown or a shell" };
+    }
+    const owner = findActiveAppByPid(focused.pid, active);
+    if (!owner || !owner.rect || !isPointInRect(x, y, owner.rect)) {
+      return { allowed: false, reason: "raw click coordinates fall outside the focused launched app window" };
+    }
+    return { allowed: true, reason: `raw click inside focused launched app pid=${focused.pid}` };
+  }
+
+  // 3) computer_scroll: strictly inside focused active launched app's bounding rect
+  if (name === "computer_scroll") {
+    const x = Number(args.x);
+    const y = Number(args.y);
+    const focused = await readFocused();
+    if (!focused || isShellFocus(focused.process, focused.title)) {
+      return { allowed: false, reason: "focused window is unknown or a shell" };
+    }
+    const owner = findActiveAppByPid(focused.pid, active);
+    if (!owner || !owner.rect || !isPointInRect(x, y, owner.rect)) {
+      return { allowed: false, reason: "scroll coordinates fall outside the focused launched app window" };
+    }
+    return { allowed: true, reason: `scroll inside focused launched app pid=${focused.pid}` };
+  }
+
+  // 4) computer_type: focused window MUST be an active launched app and NEVER a shell
+  if (name === "computer_type") {
+    const focused = await readFocused();
+    if (!focused || isShellFocus(focused.process, focused.title)) {
+      return { allowed: false, reason: "focused window is unknown or a shell" };
+    }
+    if (!findActiveAppByPid(focused.pid, active)) {
+      return { allowed: false, reason: `focused window PID ${focused.pid ?? "?"} is not an approved launched app` };
+    }
+    return { allowed: true, reason: `typing into focused launched app pid=${focused.pid}` };
+  }
+
+  // 5) computer_key: never allow OS/window-manager escape chords; focused window MUST be approved app
+  if (name === "computer_key") {
+    const chord = String(args.key ?? "").trim();
+    if (!chord || isSystemEscapeChord(chord)) {
+      return { allowed: false, reason: `system/escape key chord "${chord}" requires explicit approval` };
+    }
+    const focused = await readFocused();
+    if (!focused || isShellFocus(focused.process, focused.title)) {
+      return { allowed: false, reason: "focused window is unknown or a shell" };
+    }
+    if (!findActiveAppByPid(focused.pid, active)) {
+      return { allowed: false, reason: `focused window PID ${focused.pid ?? "?"} is not an approved launched app` };
+    }
+    return { allowed: true, reason: `key "${chord}" inside focused launched app pid=${focused.pid}` };
+  }
+
+  return { allowed: false, reason: `unhandled computer tool "${name}"` };
+}
 
 function readLogTail(logPath: string, maxLines = 60): string {
   try {
@@ -216,6 +410,17 @@ export function makeComputerTools(opts: ComputerToolOpts): Tool[] {
 
       let out = res.text;
       const targeted = pid !== undefined || Boolean(title);
+      if (res.matchedWindow && res.matchedWindow.pid > 0) {
+        const tracked = launchedApps.get(res.matchedWindow.pid);
+        if (tracked && !tracked.exited) {
+          tracked.rect = {
+            x: res.matchedWindow.x,
+            y: res.matchedWindow.y,
+            w: res.matchedWindow.w,
+            h: res.matchedWindow.h,
+          };
+        }
+      }
       const wantOcr = args.ocr === true || (targeted && Boolean(res.matchedWindow) && res.namedControls <= 2);
       if (wantOcr && res.matchedWindow) {
         try {
@@ -393,11 +598,14 @@ export function makeComputerTools(opts: ComputerToolOpts): Tool[] {
         }
         if (win) {
           entry.guiPid = win.pid;
+          entry.rect = { x: win.x, y: win.y, w: win.w, h: win.h };
           if (win.pid !== pid) launchedApps.set(win.pid, entry);
+          // Raise the newly launched GUI window so immediate computer_tree / OCR sees it unoccluded
+          await psFocusWindow({ pid: win.pid }).catch(() => null);
           return {
             output:
               `launched pid=${win.pid} (window="${win.title}", rect=${win.x},${win.y} ${win.w}x${win.h}) · log=${logPath}\n` +
-              `Next: computer_window {"action":"focus","pid":${win.pid}} → computer_tree {"pid":${win.pid}} to inspect controls/OCR, ` +
+              `Next: computer_tree {"pid":${win.pid}} to inspect controls/OCR, ` +
               `and computer_window {"action":"log","pid":${win.pid}} to check runtime errors.`,
           };
         }

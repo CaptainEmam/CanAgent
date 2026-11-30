@@ -203,6 +203,7 @@ Write-Output "OK"
 export interface FocusedWindow {
   process: string;
   title: string;
+  pid?: number;
 }
 
 export async function psFocusedWindow(): Promise<FocusedWindow> {
@@ -224,12 +225,21 @@ public static class FgWin {
 \$pidOut=0
 [void][FgWin]::GetWindowThreadProcessId(\$h,[ref]\$pidOut)
 \$p=Get-Process -Id \$pidOut -ErrorAction SilentlyContinue
-Write-Output ((\$(if (\$p) { \$p.ProcessName } else { '' })) + '|' + \$sb.ToString())
+Write-Output ((\$pidOut.ToString()) + '|' + (\$(if (\$p) { \$p.ProcessName } else { '' })) + '|' + \$sb.ToString())
 `;
   const out = await runPs(script, 15_000);
-  const i = out.indexOf("|");
-  if (i < 0) return { process: "", title: out };
-  return { process: out.slice(0, i).trim(), title: out.slice(i + 1).trim() };
+  const first = out.indexOf("|");
+  if (first < 0) return { process: "", title: out };
+  const second = out.indexOf("|", first + 1);
+  if (second >= 0) {
+    const pidVal = Number(out.slice(0, first).trim());
+    return {
+      pid: Number.isFinite(pidVal) && pidVal > 0 ? Math.trunc(pidVal) : undefined,
+      process: out.slice(first + 1, second).trim(),
+      title: out.slice(second + 1).trim(),
+    };
+  }
+  return { process: out.slice(0, first).trim(), title: out.slice(first + 1).trim() };
 }
 
 /* ── F14: the SHELL-FOCUS classifier (pure, unit-tested) ────────────────
