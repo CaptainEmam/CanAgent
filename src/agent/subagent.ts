@@ -262,6 +262,25 @@ export interface ReviewerOpts {
   maxRounds?: number;
 }
 
+/** Detect leaked unexecuted tool-call XML/markup or empty content in a
+ *  Reviewer subagent response (Session 2 RCA 2026-11-30: Qwen emitted raw
+ *  `<tool_call><function=read>...` on the tool-less synthesis round and the
+ *  agent falsely treated it as PASS). */
+export function isCorruptReviewerOutput(text: string): boolean {
+  const s = String(text ?? "").trim();
+  if (!s) return true;
+  if (/<tool_call\b|<\/tool_call>|<function=[a-z_]|<parameter=[a-z_]|<mtool\b/i.test(s)) {
+    const stripped = s
+      .replace(/<tool_call[\s\S]*?(?:<\/tool_call>|$)/gi, "")
+      .replace(/<mtool[\s\S]*?(?:<\/mtool>|$)/gi, "")
+      .replace(/<function=[\s\S]*?(?:<\/function>|$)/gi, "")
+      .trim();
+    // Corrupt if the leaked markup had no genuine verdict alongside it
+    if (!/\b(?:PASS|ISSUES?\s+FOUND)\b/i.test(stripped)) return true;
+  }
+  return false;
+}
+
 export function createReviewerSubagent(opts: ReviewerOpts): { run(): Promise<SubagentResult>; provider: LLMProvider } {
   const maxRounds = opts.maxRounds ?? 8;
   const revTools = TOOLS.filter((t) => (REVIEW_TOOLS_LIST as readonly string[]).includes(t.spec.name));
@@ -343,24 +362,24 @@ export function createReviewerSubagent(opts: ReviewerOpts): { run(): Promise<Sub
         }
         lastContent = content;
         if (!calls.length) {
-          if (!content.trim()) {
-            // FAIL-CLOSED REVIEWER (RCA 2026-11-30): never fabricate "PASS" when
-            // thinking consumed the token budget and returned an empty response.
-            // Retry once with thinking suppressed; if still empty, report honest
-            // REVIEW INCOMPLETE instead of a false PASS.
+          if (isCorruptReviewerOutput(content)) {
+            // FAIL-CLOSED REVIEWER (RCA 2026-11-30): never fabricate "PASS" or
+            // return raw `<tool_call>` XML when thinking consumed the budget or
+            // the model leaked unexecuted tool markup. Retry once with thinking
+            // suppressed; if still empty/corrupt, report honest REVIEW INCOMPLETE.
             if (emptyRetries < 1 && !opts.signal?.aborted) {
               emptyRetries++;
               api.provider.suppressThinkingForNextRequest?.();
               messages.push({
                 role: "user",
                 content:
-                  "Your previous response was empty (thinking consumed the token budget). " +
-                  "Inspect the changed files or deliver your crisp verdict NOW: PASS (no issues) or ISSUES FOUND with exact file:line findings.",
+                  "Your previous response was empty or contained unexecuted tool markup (no valid review verdict). " +
+                  "Reply in PLAIN TEXT ONLY (no XML/tool tags) with your crisp verdict NOW: PASS (no issues) or ISSUES FOUND with exact file:line findings.",
               });
               continue;
             }
             return {
-              summary: "REVIEW INCOMPLETE: Reviewer returned empty output (no verdict produced — do NOT treat as PASS).",
+              summary: "REVIEW INCOMPLETE: Reviewer returned empty output or unexecuted tool markup (no verdict produced — do NOT treat as PASS).",
               rounds: rounds + 1,
               aborted: false,
             };
@@ -386,27 +405,41 @@ export function createReviewerSubagent(opts: ReviewerOpts): { run(): Promise<Sub
       // Final synthesis round: if the Reviewer spent all tool rounds reading
       // files without emitting a final verdict, ask ONCE with zero tools so
       // the main agent receives a concrete PASS / ISSUES FOUND report instead
-      // of an empty "[reviewer budget exhausted]" stub.
+      // of an empty stub or leaked `<tool_call>` XML (Session 2 RCA 2026-11-30).
       if (!opts.signal?.aborted) {
-        try {
-          opts.onStatus?.("reviewer final verdict");
-          messages.push({
-            role: "user",
-            content:
-              "Tool budget reached — do NOT call any more tools. Deliver your crisp final verdict now: " +
-              "PASS (no issues) or ISSUES FOUND with exact file:line findings based on everything you inspected.",
-          });
-          const synth = native
-            ? await api.provider.chatTools(messages, [], opts.signal)
-            : await api.provider.chatAuto(messages, () => { }, opts.signal);
-          const finalVerdict = (synth?.content ?? "").trim();
-          if (finalVerdict) {
-            return { summary: finalVerdict.slice(0, SUMMARY_CAP), rounds, aborted: false };
-          }
-        } catch { /* fall through to fallback below */ }
+        for (let synthAttempt = 0; synthAttempt < 2; synthAttempt++) {
+          try {
+            opts.onStatus?.("reviewer final verdict");
+            if (synthAttempt === 0) {
+              messages.push({
+                role: "user",
+                content:
+                  "Tool budget reached — do NOT call any more tools and do NOT emit <tool_call> tags. Deliver your crisp final verdict in PLAIN TEXT now: " +
+                  "PASS (no issues) or ISSUES FOUND with exact file:line findings based on everything you inspected.",
+              });
+            } else {
+              api.provider.suppressThinkingForNextRequest?.();
+              messages.push({
+                role: "user",
+                content:
+                  "Your previous synthesis leaked unexecuted tool markup or was empty. Output ONLY plain text starting with `PASS:` or `ISSUES FOUND:` — zero XML/tool tags.",
+              });
+            }
+            const synth = native
+              ? await api.provider.chatTools(messages, [], opts.signal)
+              : await api.provider.chatAuto(messages, () => { }, opts.signal);
+            const finalVerdict = (synth?.content ?? "").trim();
+            if (finalVerdict && !isCorruptReviewerOutput(finalVerdict)) {
+              return { summary: finalVerdict.slice(0, SUMMARY_CAP), rounds, aborted: false };
+            }
+          } catch { /* fall through to honest incomplete */ break; }
+        }
       }
+      const safeLast = lastContent && !isCorruptReviewerOutput(lastContent) ? lastContent.slice(0, SUMMARY_CAP) : "";
       return {
-        summary: (lastContent || "review incomplete").slice(0, SUMMARY_CAP) + "\n[reviewer budget exhausted]",
+        summary: safeLast
+          ? safeLast + "\n[reviewer budget exhausted]"
+          : "REVIEW INCOMPLETE: Reviewer exhausted tool budget without producing a valid PASS / ISSUES FOUND verdict (do NOT treat as PASS).",
         rounds,
         aborted: false,
       };

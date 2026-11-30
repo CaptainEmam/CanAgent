@@ -3550,11 +3550,21 @@ export class Agent {
             }
             return false;
           };
+          const isReviewerIncomplete = (output: string): boolean =>
+            /\bREVIEW\s+INCOMPLETE\b/i.test(output) ||
+            /<tool_call\b|<function=[a-z_]|<mtool\b/i.test(output) ||
+            /\[reviewer\s+(?:budget\s+exhausted|aborted)\]/i.test(output);
           const reviewerFlagged = roundCalls.some(
             (c, i) =>
               c.name === "review" &&
               typeof roundOutputs[i] === "string" &&
               hasReviewerIssuesFound(roundOutputs[i]),
+          );
+          const reviewerIncomplete = !reviewerFlagged && roundCalls.some(
+            (c, i) =>
+              c.name === "review" &&
+              typeof roundOutputs[i] === "string" &&
+              isReviewerIncomplete(roundOutputs[i]),
           );
           if (reviewerFlagged) {
             this.verification.onReviewerIssuesFound();
@@ -3567,6 +3577,10 @@ export class Agent {
               }
               this.ui.taskPlanUpdated?.({ ...this.taskState });
             }
+          } else if (reviewerIncomplete) {
+            // FAIL-CLOSED REVIEWER (Session 2 RCA 2026-11-30): never treat
+            // REVIEW INCOMPLETE or leaked <tool_call> XML as an automatic PASS!
+            this.ui.warn("⚠ Reviewer did not produce a valid PASS/ISSUES verdict (REVIEW INCOMPLETE — not treated as PASS)");
           } else {
             this.verification.onReviewerPass();
             if (this.taskState?.openIssue?.startsWith("[Reviewer]")) {
