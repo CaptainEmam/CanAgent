@@ -4911,7 +4911,12 @@ export class Agent {
           const np = normPath(call.args.path);
           if (np) {
             const isCreated = /^Created\s/.test(result.output) || this.sessionFiles.get(np) === "created";
-            if (/^Created\s/.test(result.output) || !this.sessionFiles.has(np)) this.wmapDirty = true;
+            // KV-cache hygiene (RCA 2026-11-30): do NOT rebuild history[0]
+            // mid-turn on file creation — that invalidates 100% of KV cache
+            // from token 0, while newly created files are already visible in
+            // the write tool result and SESSION FILES ON DISK in the tail
+            // [TASK STATE] anchor. Next turn (step === 0), mode switches, and
+            // compaction still refresh the full WORKSPACE MAP.
             this.sessionFiles.set(np, isCreated ? "created" : "edited");
             this.filesWrittenTurn.add(np);
             this.readFileCountTurn.delete(np); // file changed → fresh reads allowed

@@ -114,15 +114,98 @@ export interface RoundBaseOpts {
   fitToBudget: (history: ChatMessage[], budget: number) => Promise<ChatMessage[]>;
 }
 
-/** Build the per-round prompt window. VERBATIM from run(): the
- *  emergency-window tier, the fitToBudget compaction, then the three
- *  anchors spliced right under the system prompt. */
+/** Compress oversized `write` tool-call `args.content` in older assistant
+ *  messages (request-time projection only — never mutates history on disk).
+ *  Session 88 RCA: 29 KB of created files stayed verbatim in toolCalls across
+ *  all 37 subsequent rounds, burning ~290k redundant input tokens. Keep the
+ *  latest round (`i >= msgs.length - 2`) verbatim so immediate self-review
+ *  still sees exact written code, and only compress writes whose paired tool
+ *  result confirmed disk persistence (`Created`/`Overwrote`). */
+export const OLD_WRITE_COMPRESS_THRESHOLD = 2000;
+export function compressOldWriteCalls(msgs: ChatMessage[]): ChatMessage[] {
+  if (msgs.length <= 2) return msgs;
+  let changed = false;
+  const out = msgs.slice();
+  const cutoff = msgs.length - 2;
+  for (let i = 0; i < cutoff; i++) {
+    const m = out[i];
+    if (m.role !== "assistant" || !m.toolCalls?.length) continue;
+    const hasLargeWrite = m.toolCalls.some(
+      (tc) =>
+        tc.name === "write" &&
+        typeof tc.args?.content === "string" &&
+        tc.args.content.length > OLD_WRITE_COMPRESS_THRESHOLD,
+    );
+    if (!hasLargeWrite) continue;
+    // Collect paired tool results right after this assistant turn
+    const resultById = new Map<string, string>();
+    const positionalResults: string[] = [];
+    for (let j = i + 1; j < out.length && out[j].role === "tool"; j++) {
+      const tm = out[j];
+      if (tm.tool_call_id) resultById.set(tm.tool_call_id, tm.content);
+      positionalResults.push(tm.content);
+    }
+    let msgChanged = false;
+    const nextCalls = m.toolCalls.map((tc, idx) => {
+      if (
+        tc.name !== "write" ||
+        typeof tc.args?.content !== "string" ||
+        tc.args.content.length <= OLD_WRITE_COMPRESS_THRESHOLD
+      ) {
+        return tc;
+      }
+      const resText = resultById.get(tc.id) ?? positionalResults[idx] ?? "";
+      const landed =
+        (/(?:^|\n)(?:Created|Overwrote)\s/.test(resText) || resText.includes("Created ") || resText.includes("Overwrote ")) &&
+        !/(?:^|\n)ERROR:/.test(resText);
+      if (!landed) return tc;
+      const raw = tc.args.content;
+      const lines = raw.split(/\r?\n/).length;
+      const kb = (raw.length / 1024).toFixed(1);
+      const targetPath = typeof tc.args.path === "string" ? tc.args.path : "file";
+      msgChanged = true;
+      return {
+        ...tc,
+        args: {
+          ...tc.args,
+          content: `[saved ${lines} lines (${kb} KB) to ${targetPath} on disk — omitted from older turn to save context; use read to inspect]`,
+        },
+      };
+    });
+    if (msgChanged) {
+      out[i] = { ...m, toolCalls: nextCalls };
+      changed = true;
+    }
+  }
+  return changed ? out : msgs;
+}
+
+/** Attach a dynamic per-round anchor without invalidating the KV-cache prefix.
+ *  When `base` already ends with a `tool` or `user` message (standard multi-round
+ *  flow), append the anchor onto a shallow clone of that tail message so
+ *  messages `0..N-2` remain 100% byte-identical across rounds (preserving ~95%+
+ *  KV cache on llama.cpp/vLLM/cloud and avoiding consecutive user roles or
+ *  tool→user Jinja errors). When `base` has only a system message (or ends with
+ *  an assistant message), fall back to splicing right under the system prompt. */
+function attachDynamicAnchor(base: ChatMessage[], note: string): void {
+  const last = base[base.length - 1];
+  if (base.length > 1 && last && (last.role === "tool" || last.role === "user")) {
+    base[base.length - 1] = { ...last, content: last.content + "\n\n" + note };
+    return;
+  }
+  base.splice(base[0]?.role === "system" ? 1 : 0, 0, { role: "user", content: note });
+}
+
+/** Build the per-round prompt window: emergency-window tier, fitToBudget
+ *  compaction (with wire-time compression of old oversized `write` payloads),
+ *  then KV-cache-safe dynamic anchor attachment. */
 export async function buildRoundBase(opts: RoundBaseOpts): Promise<ChatMessage[]> {
   const { history, emergencyWindow, turnToolCalls, sessionFiles, taskState, anchor, tokenBudget, fitToBudget } = opts;
+  const projectedHistory = compressOldWriteCalls(history);
   const base = (() => {
     if (!emergencyWindow) return null;
-    const sys = history.filter((m) => m.role === "system");
-    const rest2 = history.filter((m) => m.role !== "system");
+    const sys = projectedHistory.filter((m) => m.role === "system");
+    const rest2 = projectedHistory.filter((m) => m.role !== "system");
     const firstTask = rest2.find((m) => m.role === "user" && !m.content.startsWith("<mresult") && !m.content.startsWith("["));
     const tail = sanitizeToolPairs(rest2.slice(-4)).map((m) =>
       m.role === "tool" || (m.role === "user" && m.content.startsWith("<mresult"))
@@ -130,33 +213,31 @@ export async function buildRoundBase(opts: RoundBaseOpts): Promise<ChatMessage[]
         : m,
     );
     return [...sys, ...(firstTask && !tail.includes(firstTask) ? [firstTask] : []), ...tail];
-  })() ?? sanitizeToolPairs(await fitToBudget(history, tokenBudget));
-  // TASK STATE ANCHOR (ROADMAP 1.1): injected AFTER compaction, right
-  // under the system prompt — the model can never lose its place, even
-  // in a fully compacted request.
+  })() ?? sanitizeToolPairs(await fitToBudget(projectedHistory, tokenBudget));
+  // TASK STATE ANCHOR (ROADMAP 1.1 + KV-cache hygiene RCA 2026-11-30):
+  // attached at the tail of the latest tool/user message so the entire
+  // prefix `0..N-2` stays byte-identical across status flips, AND the model
+  // sees its latest state right at generation time.
   if (anchor) {
-    base.splice(base[0]?.role === "system" ? 1 : 0, 0, { role: "user", content: anchor });
+    attachDynamicAnchor(base, anchor);
   } else if (sessionFiles.size > 0 && base.length < history.length) {
     // Even if the model hasn't called `plan` yet, never let compaction
     // erase its knowledge of which files it already created in this session.
-    base.splice(base[0]?.role === "system" ? 1 : 0, 0, {
-      role: "user",
-      content:
-        "[SESSION FILES ON DISK — already created/edited in this session; do NOT recreate them from scratch]\n" +
+    attachDynamicAnchor(
+      base,
+      "[SESSION FILES ON DISK — already created/edited in this session; do NOT recreate them from scratch]\n" +
         renderSessionFiles(sessionFiles),
-    });
+    );
   }
   // PLAN COMPLIANCE (live 31/10: gpt-oss charged into fixes and ignored
-  // the plan-first instruction): a short standing note in the anchor slot
-  // until the model records its state ONCE. It vanishes the moment the
-  // plan tool fires — same enforcement shape as [verification required].
+  // the plan-first instruction): a short standing note until the model
+  // records its state ONCE. Vanishes the moment the plan tool fires.
   if (!taskState && turnToolCalls > 0) {
-    base.splice(base[0]?.role === "system" ? 1 : 0, 0, {
-      role: "user",
-      content:
-        "[plan required] You have executed tool calls but recorded NO task state. Call the plan tool THIS round " +
+    attachDynamicAnchor(
+      base,
+      "[plan required] You have executed tool calls but recorded NO task state. Call the plan tool THIS round " +
         "(objective / per-file statuses / next step / open issue), then continue working. The state is what keeps you oriented after compaction.",
-    });
+    );
   }
   return base;
 }
