@@ -13,6 +13,8 @@
 
   const SVG_ICONS = {
     browser: '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="6"/><path d="M2 8h12M8 2c1.8 1.6 2.6 3.6 2.6 6s-.8 4.4-2.6 6c-1.8-1.6-2.6-3.6-2.6-6S6.2 3.6 8 2z"/></svg>',
+    desktop: '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><rect x="1.8" y="2.5" width="12.4" height="8.5" rx="1.4"/><path d="M5.5 13.5h5M8 11v2.5"/></svg>',
+    review: '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="6"/><path d="M5.4 8.2 7.2 10 10.8 6.2"/></svg>',
     api: '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 11.5 2 8l2.5-3.5M11.5 4.5 14 8l-2.5 3.5M9.5 3.2 6.5 12.8"/></svg>',
     terminal: '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="12" height="10" rx="1.5"/><path d="M4.8 6.2 7 8l-2.2 1.8M8.5 10h2.8"/></svg>',
     edit: '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M11.4 2.4a1.6 1.6 0 0 1 2.2 2.2L6.2 12l-3.1.9.9-3.1 7.4-7.4z"/></svg>',
@@ -122,6 +124,8 @@
     const n = String(name || "").toLowerCase();
     if (n === "write" || n === "edit") return "edit";
     if (n.startsWith("browser_") || n === "browser") return "browser";
+    if (n.startsWith("computer_")) return "desktop";
+    if (n === "review") return "review";
     if (n === "bash" || n === "pyrun") {
       const parsed = parseBashSummary(args?.command || args?.code || "");
       return parsed.kind;
@@ -138,6 +142,8 @@
   function kindLabel(kind) {
     switch (kind) {
       case "browser": return t("المتصفح", "Browser");
+      case "desktop": return t("واجهة سطح المكتب", "Desktop GUI");
+      case "review": return t("مراجعة الكود", "Code Review");
       case "api": return "API";
       case "terminal": return t("تيرمنال", "Terminal");
       case "edit": return t("تعديل كود", "Code Edit");
@@ -658,7 +664,7 @@
         const anyErr = card.entries.some((e) => e.status === "error");
         card.badge = anyErr ? t("تنبيه", "Warn") : `${card.entries.length} ✓`;
         card.badgeTone = anyErr ? "warn" : "ok";
-      } else if (card.kind === "plan" || card.kind === "tool") {
+      } else if (card.kind === "plan" || card.kind === "tool" || card.kind === "desktop" || card.kind === "review") {
         card.meta.output = out;
         card.badge = failed ? t("فشل", "Failed") : t("تم", "Done");
         card.badgeTone = failed ? "err" : "ok";
@@ -945,7 +951,7 @@
         return box;
       }
 
-      if (c.kind === "plan" || c.kind === "tool") {
+      if (c.kind === "plan" || c.kind === "tool" || c.kind === "desktop" || c.kind === "review") {
         const a = c.meta && c.meta.args ? c.meta.args : {};
         const out = maskSecrets(c.meta?.output || c.entries.map((e) => e.error || e.output).filter(Boolean).join("\n"));
         const pre = document.createElement("div");

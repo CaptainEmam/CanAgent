@@ -3352,6 +3352,19 @@ export class Agent {
           if (this.reviewerIssueOpen && this.failedTestFilesTurn.size === 0) {
             this.reviewerIssueOpen = false;
           }
+          // Package 8 (Session 3 RCA): clear stale test-failure openIssue as soon as
+          // unit/verification tests turn green — even while Tier-2 UI E2E is still pending
+          // (otherwise `OPEN ISSUE: Tests failed: ...` stays injected for 40+ rounds and
+          // makes the model re-run pytest in phantom regression loops).
+          if (
+            this.taskState &&
+            this.failedTestFilesTurn.size === 0 &&
+            !this.reviewerIssueOpen &&
+            /^(?:Tests failed:|Verification failed\b|pytest\b)/i.test(this.taskState.openIssue || "")
+          ) {
+            this.taskState.openIssue = "";
+            this.ui.taskPlanUpdated?.({ ...this.taskState });
+          }
           if (filesToMarkDone.length > 0) this.markTaskFilesDone(filesToMarkDone);
           if (uiE2EPending && this.taskState && this.failedTestFilesTurn.size === 0) {
             const uiStep =
@@ -5033,13 +5046,29 @@ export class Agent {
           const hasUserCJK = /[\u4E00-\u9FFF]/.test(this.turnUserText);
           const cjkMatches = bodyVal.match(/[\u4E00-\u9FFF]+/g);
           if (!hasUserCJK && cjkMatches && cjkMatches.length > 0) {
-            putResult(
-              `ERROR: corrupted token detected: found unintended foreign character(s) (${cjkMatches.slice(0, 3).join(", ")}) in non-CJK content. ` +
-                "Re-write the content cleanly using exact English and Arabic characters without foreign character leakage.",
-            );
-            this.ui.toolError(call.name, "corrupted token: unintended foreign character leakage");
-            this.ui.warn(`⚠ blocked foreign glyph leakage (${cjkMatches[0]}) in ${call.name} on ${String(call.args.path ?? "")}`);
-            return;
+            // Package 8 (Session 3 RCA): allow short quoted Unicode test strings
+            // (e.g. "日本語" in a QR/UTF-8 round-trip unit test) inside explicit test
+            // files, while still blocking any CJK leakage in production code, UI/HTML,
+            // comments, identifiers, or mixed-script corruption (e.g. "الجا登力").
+            const targetRel = this.relPlanKey(String(call.args.path ?? ""));
+            const isTestTarget = this.isTestFileKey(targetRel);
+            const totalCjkChars = cjkMatches.reduce((n, m) => n + m.length, 0);
+            const hasMixedArabicCjk = /[\u0600-\u06FF][\u4E00-\u9FFF]|[\u4E00-\u9FFF][\u0600-\u06FF]/.test(bodyVal);
+            const strippedQuotedCjk = bodyVal.replace(/(["'`])(?:\\.|(?!\1)[^\\\r\n])*[\u4E00-\u9FFF](?:\\.|(?!\1)[^\\\r\n])*\1/g, "$1$1");
+            const onlyInsideQuotedTestLiterals =
+              isTestTarget &&
+              totalCjkChars <= 24 &&
+              !hasMixedArabicCjk &&
+              !/[\u4E00-\u9FFF]/.test(strippedQuotedCjk);
+            if (!onlyInsideQuotedTestLiterals) {
+              putResult(
+                `ERROR: corrupted token detected: found unintended foreign character(s) (${cjkMatches.slice(0, 3).join(", ")}) in non-CJK content. ` +
+                  "Re-write the content cleanly using exact English and Arabic characters without foreign character leakage.",
+              );
+              this.ui.toolError(call.name, "corrupted token: unintended foreign character leakage");
+              this.ui.warn(`⚠ blocked foreign glyph leakage (${cjkMatches[0]}) in ${call.name} on ${String(call.args.path ?? "")}`);
+              return;
+            }
           }
         }
       }

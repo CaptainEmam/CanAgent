@@ -219,6 +219,13 @@ export function makeComputerTools(opts: ComputerToolOpts): Tool[] {
       const wantOcr = args.ocr === true || (targeted && Boolean(res.matchedWindow) && res.namedControls <= 2);
       if (wantOcr && res.matchedWindow) {
         try {
+          // Package 8 (Session 3 RCA): bring the targeted window to foreground
+          // before capturing its screen rectangle for OCR so CanAgent (or another
+          // top-level window) never occludes the app and leaks its own UI text.
+          if (targeted && res.matchedWindow.pid > 0) {
+            await psFocusWindow({ pid: res.matchedWindow.pid }).catch(() => null);
+            await new Promise((r) => setTimeout(r, 120));
+          }
           const startRef = res.refs.length + 1;
           const ocrRefs = await psOcrRegion(
             res.matchedWindow.x,
@@ -274,9 +281,19 @@ export function makeComputerTools(opts: ComputerToolOpts): Tool[] {
             output: "ERROR: unknown or stale ref — call computer_tree first, then pass a valid [ref=N] from its output.",
           };
         }
+        // Package 8 (Session 3 RCA): ensure the ref's owning window is raised
+        // before dispatching the physical click so an overlaying window (like
+        // CanAgent) cannot intercept the click.
+        if (hit.pid && hit.pid > 0) {
+          await psFocusWindow({ pid: hit.pid }).catch(() => null);
+        }
         await psClick(hit.x, hit.y, button, dbl);
+        const labelHint =
+          hit.source === "ocr" && /:\s*$/.test(hit.name.trim())
+            ? ' (Note: this OCR text ends with ":" and is likely a static label rather than an input box — click the input area beside/below it or press Tab to focus the field.)'
+            : "";
         return {
-          output: `clicked ${button}${dbl ? " ×2" : ""} [ref=${hit.ref}] "${hit.name.slice(0, 60)}" (${hit.source}) at (${hit.x},${hit.y}) — computer_tree to observe.`,
+          output: `clicked ${button}${dbl ? " ×2" : ""} [ref=${hit.ref}] "${hit.name.slice(0, 60)}" (${hit.source}) at (${hit.x},${hit.y}) — computer_tree to observe.${labelHint}`,
         };
       }
       const x = Number(args.x);
