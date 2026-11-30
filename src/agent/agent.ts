@@ -1301,6 +1301,24 @@ export class Agent {
         s.nextStep = "All planned files verified";
         changed = true;
       }
+    } else if (changed && (nextStatus === "created" || nextStatus === "edited")) {
+      // Auto-advance stale initial nextStep (Session 88 RCA 2026-11-30):
+      // when the model creates planned files without calling `plan` again,
+      // keep `Current step` truthful instead of frozen on Step 1 forever.
+      const pendingEntry = entries.find((e) => e.status === "pending");
+      const curNextLow = String(s.nextStep || "").toLowerCase();
+      const finishedMentioned = entries.some(
+        (e) =>
+          e.status !== "pending" &&
+          (curNextLow.includes(e.key) || curNextLow.includes(e.key.split("/").pop() || "\0")),
+      );
+      if (pendingEntry && (finishedMentioned || !curNextLow)) {
+        const nextLabel = `Create ${pendingEntry.path}`;
+        if (s.nextStep !== nextLabel) s.nextStep = nextLabel;
+      } else if (!pendingEntry && !s.openIssue && (finishedMentioned || !curNextLow)) {
+        const nextLabel = "Run verification tests";
+        if (s.nextStep !== nextLabel) s.nextStep = nextLabel;
+      }
     }
     if (changed) {
       s.files = formatCanonicalPlanFiles(entries);
@@ -1382,13 +1400,17 @@ export class Agent {
       }
       if (changed) s.files = formatCanonicalPlanFiles(entries);
     }
-    const nextIssue = summaryMatch ? `Tests failed: ${summaryMatch[1].trim()}` : "Verification failed";
+    const cleanSummary = summaryMatch ? summaryMatch[1].replace(/\s+/g, " ").trim() : "";
+    const nextIssue = cleanSummary ? `Tests failed: ${cleanSummary}` : "Verification failed";
     if (s.openIssue !== nextIssue) {
       s.openIssue = nextIssue;
       changed = true;
     }
-    if (s.nextStep === "All planned files verified") {
-      s.nextStep = "Fix failing verification";
+    const fixStep = cleanSummary
+      ? `Fix failing tests (${cleanSummary})`
+      : "Fix failing verification";
+    if (s.nextStep !== fixStep) {
+      s.nextStep = fixStep;
       changed = true;
     }
     if (changed) {
@@ -4193,14 +4215,28 @@ export class Agent {
       } catch { /* learning is best-effort — never breaks teardown */ }
     }
     // Honest Task Plan state on incomplete/aborted turns (RCA 2026-11-30):
-    // never leave "All planned files verified" displayed when the turn stopped
-    // or ended unverified.
-    if (this.turnOutcome !== "completed" && this.taskState?.nextStep === "All planned files verified") {
-      this.taskState.nextStep =
+    // never leave a stale initial step or "All planned files verified" banner
+    // displayed when the turn stopped or ended unverified.
+    if (this.turnOutcome !== "completed" && this.taskState) {
+      const nextStopped =
         this.turnOutcome === "unverified"
           ? "Stopped — verification incomplete"
-          : `Incomplete (${this.turnOutcome})`;
-      this.ui.taskPlanUpdated?.({ ...this.taskState });
+          : this.turnOutcome === "verification-stalled"
+            ? "Stopped — repeated failures without passing verification"
+            : `Stopped — ${this.turnOutcome}`;
+      if (
+        this.taskState.nextStep === "All planned files verified" ||
+        this.turnOutcome === "verification-stalled" ||
+        this.turnOutcome === "protocol-collapsed" ||
+        this.turnOutcome === "environment-stalled" ||
+        this.turnOutcome === "max-iterations" ||
+        this.turnOutcome === "fatal"
+      ) {
+        if (this.taskState.nextStep !== nextStopped) {
+          this.taskState.nextStep = nextStopped;
+          this.ui.taskPlanUpdated?.({ ...this.taskState });
+        }
+      }
     }
     try {
       const guiSummary = await teardownLaunchedGuiApps();

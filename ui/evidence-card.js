@@ -66,6 +66,7 @@
     this.finalText = "";
     this.lastFailPreview = ""; // the failing verification's real output (tail)
     this.lastFatal = "";       // runtime error (fatal event), never model text
+    this.lastStopWarn = "";    // last guard/stop warning (explains abnormal stops)
   };
 
   EvidenceTracker.prototype._path = function (args) {
@@ -259,6 +260,13 @@
       }
       return;
     }
+    if (ev.type === "warn") {
+      const msg = String(ev.msg ?? "").trim();
+      if (msg && /(?:stopped|stalled|timed out|collapsed|exhausted|budget)/i.test(msg)) {
+        this.lastStopWarn = msg.slice(0, 200);
+      }
+      return;
+    }
     if (ev.type === "fatal") {
       // runtime error (wire event) — a legitimate failure CAUSE, never model text
       this.lastFatal = String(ev.error ?? "").slice(0, 300);
@@ -322,7 +330,10 @@
     }
     else if (last && last.exitOk && !stale) { status = "Verified: " + (last.summary || "green run") + " · exit 0"; kind = "verified"; }
     else if (last && last.exitOk && stale) { status = "Stale: edited after last green run"; kind = "stale"; }
-    else if (last && !last.exitOk) { status = "Failed verification: " + (last.summary || "exit ≠ 0"); kind = "failed"; }
+    else if (last && !last.exitOk) {
+      status = "Failed verification: " + (last.summary || "exit ≠ 0") + (stale ? " · edited since last run" : "");
+      kind = "failed";
+    }
     else { status = "No verification run"; kind = "none"; }
     const greenLive = !!(last && last.exitOk && !stale);
     const claims = SUCCESS_WORDS_RE.test(this.finalText);
@@ -335,6 +346,15 @@
       .filter((f) => f.added > 0 || f.removed > 0);
     const cause = kind === "verified" ? null : this.failureCause(kind);
     const abnormalOutcome = Boolean(this.outcome && this.outcome !== "completed");
+    let stopReason = null;
+    if (abnormalOutcome && this.outcome !== "stopped" && this.outcome !== "unverified") {
+      if (this.lastStopWarn) stopReason = this.lastStopWarn;
+      else if (this.outcome === "verification-stalled") stopReason = "Stopped after repeated failures without passing verification.";
+      else if (this.outcome === "protocol-collapsed") stopReason = "Turn ended early: tool-call protocol collapsed.";
+      else if (this.outcome === "environment-stalled") stopReason = "Shell commands timed out repeatedly.";
+      else if (this.outcome === "max-iterations") stopReason = "Turn reached the maximum iteration budget before finishing.";
+      else if (this.outcome === "empty-response") stopReason = "Model returned an empty response after retries.";
+    }
     // Plan mode is read-only: when nothing was mutated and no verification or
     // hard runtime error occurred, never show a spurious "No verification run" card.
     const suppressPlanNoWork =
@@ -347,7 +367,7 @@
     // a verification run, or an abnormal/error outcome — never on pure chat
     // ("مساء الخير") or clean read-only exploration / Plan mode turns!
     const shouldShow = !suppressPlanNoWork && (mutated || this.verifications.length > 0 || kind === "error" || abnormalOutcome);
-    return { status, kind, badge, cause, files, greenLive, stale, outcome: this.outcome, shouldShow };
+    return { status, kind, badge, cause, stopReason, files, greenLive, stale, outcome: this.outcome, shouldShow };
   };
 
   root.EvidenceTracker = EvidenceTracker;

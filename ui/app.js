@@ -3950,6 +3950,14 @@ function appendEvidenceCard(snap) {
   }
   el.appendChild(topRow);
 
+  if (snap.stopReason) {
+    const stopEl = document.createElement("div");
+    stopEl.className = "ev-stop-reason";
+    stopEl.style.cssText = "font-size:12px;color:var(--warn,#f59e0b);margin:6px 0 2px;line-height:1.4;";
+    stopEl.textContent = window.CanTimeline ? window.CanTimeline.maskSecrets(snap.stopReason) : snap.stopReason;
+    el.appendChild(stopEl);
+  }
+
   if (snap.cause) {
     const cause = document.createElement("div");
     cause.className = "ev-cause mono";
@@ -3969,7 +3977,11 @@ function appendEvidenceCard(snap) {
     const btn = document.createElement("button");
     btn.className = "btn btn-sm ev-retry";
     btn.textContent = S.lang === "ar" ? "إعادة المحاولة من آخر نقطة" : "Retry from where it stopped";
-    btn.addEventListener("click", () => { void send("continue"); });
+    const retryPrompt =
+      snap.outcome === "verification-stalled" || snap.outcome === "environment-stalled"
+        ? "Continue from where you stopped. Do NOT repeat previously failed commands or conflicting package installs — first re-run the failing verification to check current disk state, identify the exact root cause, and apply one targeted fix."
+        : "continue";
+    btn.addEventListener("click", () => { void send(retryPrompt); });
     retryRow.appendChild(btn);
     el.appendChild(retryRow);
   }
@@ -4579,6 +4591,10 @@ function handleEvent(ev) {
       void refreshFiles(); // authoritative reconcile when the turn settles
       void refreshTree({ force: true }); // refresh workspace file tree + open code viewer on turn end / stop
       void refreshSessions(); // the auto-save just finalized — list & highlight now
+      break;
+    }
+    case "reflection-triggered": {
+      addActivity("info", S.lang === "ar" ? "↻ تم تفعيل وقفة مراجعة تشخيصية للوكيل" : "↻ structured reflection checkpoint triggered");
       break;
     }
     case "final": {
@@ -6142,12 +6158,16 @@ function renderTopRightTaskPlan(state, opts) {
   trig.classList.remove("hidden");
   trig.classList.toggle("done", vm.isDone);
   const countStr = vm.total > 0 ? `${vm.done} / ${vm.total}` : (vm.isDone ? "✓" : "…");
+  const popCountStr =
+    vm.total > 0 && vm.done === 0 && vm.written > 0
+      ? (isAr ? `${vm.done} / ${vm.total} · ${vm.written} مكتوب` : `${vm.done} / ${vm.total} · ${vm.written} written`)
+      : countStr;
   if ($("tp-trig-label")) $("tp-trig-label").textContent = isAr ? "خطة المهمة" : "Task Plan";
   if ($("tp-trig-count")) $("tp-trig-count").textContent = countStr;
   if ($("tp-pop-kicker")) $("tp-pop-kicker").textContent = "TASK PLAN";
   const pc = $("tp-pop-count");
   if (pc) {
-    pc.textContent = countStr;
+    pc.textContent = popCountStr;
     pc.classList.toggle("done", vm.isDone);
   }
   const fill = $("tp-bar-fill");

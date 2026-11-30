@@ -774,7 +774,9 @@
           headline = `${phasePrefix} · ${t("تطوير ", "Build ")}${uniqEdits.slice(0, 2).join(", ")}`;
         } else {
           const kinds = [...new Set(toolCards.map((c) => kindLabel(c.kind)))];
-          headline = `${phasePrefix} · ${kinds.slice(0, 3).join(" · ")}`;
+          const errCount = toolCards.filter((c) => c.status === "error").length;
+          const errSuffix = errCount > 0 ? ` (${errCount} ${t("فشل", "failed")})` : "";
+          headline = `${phasePrefix} · ${kinds.slice(0, 3).join(" · ")}${errSuffix}`;
         }
       } else if (runningThought) {
         headline = `${phasePrefix} · ${t("جاري التحليل والتخطيط…", "Analyzing & planning…")}`;

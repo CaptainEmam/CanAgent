@@ -18,6 +18,7 @@ export const CHAT_SSE_EVENT_TYPES = [
   "plan",
   "warn",
   "steer",
+  "reflection-triggered",
   "usage",
   "wf",
   "done",
