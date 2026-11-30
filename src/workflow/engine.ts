@@ -353,13 +353,25 @@ class WorkflowEngine {
   }
 
   private persist(run: WorkflowRun): void {
+    const dir = this.absState("runs");
+    const target = path.join(dir, `${run.id}.json`);
+    const tmp = path.join(dir, `.${run.id}.${process.pid}.${Date.now()}.${crypto.randomBytes(2).toString("hex")}.tmp`);
     try {
-      const dir = this.absState("runs");
       fs.mkdirSync(dir, { recursive: true });
       run.updatedAt = new Date().toISOString();
       run._sig = this.signRun(run);
-      fs.writeFileSync(path.join(dir, `${run.id}.json`), JSON.stringify(run), "utf8");
-    } catch { /* persistence must never kill a run */ }
+      const body = JSON.stringify(run);
+      fs.writeFileSync(tmp, body, "utf8");
+      try {
+        fs.renameSync(tmp, target);
+      } catch {
+        try { if (fs.existsSync(tmp)) fs.unlinkSync(tmp); } catch { /* ignore */ }
+        fs.writeFileSync(target, body, "utf8");
+      }
+    } catch {
+      try { if (fs.existsSync(tmp)) fs.unlinkSync(tmp); } catch { /* ignore */ }
+      /* persistence must never kill a run */
+    }
   }
 
   /** F8: integrity verdict for a loaded record. "tampered" refuses every

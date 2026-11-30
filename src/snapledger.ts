@@ -7,6 +7,7 @@
  * tested in snapledger.test.cjs; file IO is best-effort and never fatal. */
 import * as fs from "node:fs";
 import * as path from "node:path";
+import * as crypto from "node:crypto";
 
 export interface LedgerEntry {
   n: number; // 1-based batch index
@@ -59,10 +60,51 @@ export function loadLedger(cwd: string): LedgerEntry[] {
   }
 }
 
+const LOCK_STALE_MS = 10_000;
+const LOCK_WAIT_LIMIT_MS = 200;
+const SLEEP_BUF = new Int32Array(new SharedArrayBuffer(4));
+
+function withLedgerLock<T>(cwd: string, fn: () => T): T {
+  const dir = path.join(cwd, ".canagent");
+  const lockFile = path.join(dir, "snapshots.ledger.lock");
+  let fd: number | null = null;
+  try {
+    fs.mkdirSync(dir, { recursive: true });
+    const deadline = Date.now() + LOCK_WAIT_LIMIT_MS;
+    while (true) {
+      try {
+        fd = fs.openSync(lockFile, "wx");
+        fs.writeSync(fd, `${process.pid}:${Date.now()}`);
+        break;
+      } catch (err) {
+        const code = (err as NodeJS.ErrnoException)?.code;
+        if (code !== "EEXIST") break; // best-effort observability — never fatal
+        try {
+          const st = fs.statSync(lockFile);
+          if (Date.now() - st.mtimeMs > LOCK_STALE_MS) {
+            fs.unlinkSync(lockFile);
+            continue;
+          }
+        } catch {
+          continue; // lock disappeared between open and stat
+        }
+        if (Date.now() >= deadline) break; // bounded wait — never stall caller
+        try { Atomics.wait(SLEEP_BUF, 0, 0, 10); } catch { break; }
+      }
+    }
+    return fn();
+  } finally {
+    if (fd !== null) {
+      try { fs.closeSync(fd); } catch { /* ignore */ }
+      try { fs.unlinkSync(lockFile); } catch { /* ignore */ }
+    }
+  }
+}
+
 export function saveLedger(cwd: string, entries: LedgerEntry[]): void {
   const dir = path.join(cwd, ".canagent");
   const target = ledgerPath(cwd);
-  const tmp = `${target}.${process.pid}.${Date.now()}.tmp`;
+  const tmp = `${target}.${process.pid}.${Date.now()}.${crypto.randomBytes(2).toString("hex")}.tmp`;
   const body = JSON.stringify(entries, null, 1);
   try {
     fs.mkdirSync(dir, { recursive: true });
@@ -75,11 +117,15 @@ export function saveLedger(cwd: string, entries: LedgerEntry[]): void {
 }
 
 export function recordSnapshot(cwd: string, hash: string, subject: string, files: string[]): void {
-  const entries = loadLedger(cwd);
-  const n = (entries.length ? entries[entries.length - 1].n : 0) + 1;
-  saveLedger(cwd, mergeEntry(entries, { n, hash, subject, files, verdict: null, ts: Date.now() }));
+  withLedgerLock(cwd, () => {
+    const entries = loadLedger(cwd);
+    const n = (entries.length ? entries[entries.length - 1].n : 0) + 1;
+    saveLedger(cwd, mergeEntry(entries, { n, hash, subject, files, verdict: null, ts: Date.now() }));
+  });
 }
 
 export function markVerdict(cwd: string, verdict: "green" | "red" | "fatal"): void {
-  saveLedger(cwd, markLastVerdict(loadLedger(cwd), verdict));
+  withLedgerLock(cwd, () => {
+    saveLedger(cwd, markLastVerdict(loadLedger(cwd), verdict));
+  });
 }

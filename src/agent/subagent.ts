@@ -15,6 +15,7 @@ import { extractToolCalls, extractQwenDrift } from "./toolparse";
 import { resolveExplorer } from "./roles";
 import { createWorktree, diffWorktree } from "../worktree";
 import { execFile } from "node:child_process";
+import crypto from "node:crypto";
 import type { Config } from "../config";
 import type { ToolContext } from "../types";
 
@@ -459,6 +460,11 @@ export interface ParallelWorkersOpts {
   providerFactory?: (cfg: Config) => OpenAIProvider;
 }
 
+export function makeWorktreeName(cleanName: string, idx: number): string {
+  const safe = String(cleanName || `worker-${idx + 1}`).trim().replace(/[^a-zA-Z0-9_-]+/g, "-").slice(0, 32) || `worker-${idx + 1}`;
+  return `${safe}-${idx}-${crypto.randomBytes(3).toString("hex")}`;
+}
+
 export async function runParallelWorkers(opts: ParallelWorkersOpts): Promise<{ summary: string; workers: WorkerOutcome[] }> {
   const cap = opts.cfg.subagents?.maxWorkers === 3 ? 3 : 2;
   const isolate = opts.cfg.subagents?.isolateWorktrees !== false;
@@ -470,9 +476,24 @@ export async function runParallelWorkers(opts: ParallelWorkersOpts): Promise<{ s
   const workerSchemas = buildSchemas(workerTools);
   const native = opts.cfg.nativeTools !== false;
 
-  const runOne = async (spec: ParallelWorkerTask, idx: number): Promise<WorkerOutcome> => {
+  interface PreparedWorker {
+    spec: ParallelWorkerTask;
+    idx: number;
+    cleanName: string;
+    wtName: string;
+    workDir: string;
+    branch?: string;
+    usedWorktree: boolean;
+  }
+
+  // Pre-provision worktrees BEFORE execution so that if worktree creation fails
+  // (e.g., non-git workspace or unborn HEAD), multiple shared-workspace workers
+  // never race concurrently on the exact same directory via Promise.all.
+  const prepared: PreparedWorker[] = [];
+  for (let idx = 0; idx < slice.length; idx++) {
+    const spec = slice[idx];
     const cleanName = String(spec.name || `worker-${idx + 1}`).trim().replace(/[^a-zA-Z0-9_-]+/g, "-").slice(0, 32) || `worker-${idx + 1}`;
-    const wtName = `${cleanName}-${Date.now().toString(36).slice(-4)}`;
+    const wtName = makeWorktreeName(cleanName, idx);
     let workDir = opts.cwd;
     let branch: string | undefined;
     let usedWorktree = false;
@@ -488,6 +509,11 @@ export async function runParallelWorkers(opts: ParallelWorkersOpts): Promise<{ s
         workDir = opts.cwd;
       }
     }
+    prepared.push({ spec, idx, cleanName, wtName, workDir, branch, usedWorktree });
+  }
+
+  const runPrepared = async (p: PreparedWorker): Promise<WorkerOutcome> => {
+    const { spec, idx, cleanName, wtName, workDir, branch, usedWorktree } = p;
 
     opts.onStatus?.(`worker ${cleanName}: started${branch ? ` (${branch})` : ""}`);
     const provider = opts.providerFactory ? opts.providerFactory(opts.cfg) : new OpenAIProvider(opts.cfg);
@@ -586,7 +612,27 @@ export async function runParallelWorkers(opts: ParallelWorkersOpts): Promise<{ s
     };
   };
 
-  const workers = await Promise.all(slice.map((t, i) => runOne(t, i)));
+  const workers: WorkerOutcome[] = new Array(prepared.length);
+  const isolatedWorkers = prepared.filter((p) => p.usedWorktree);
+  const sharedWorkers = prepared.filter((p) => !p.usedWorktree);
+
+  const runSharedSequentially = async () => {
+    if (sharedWorkers.length > 1) {
+      opts.onStatus?.(
+        `⚠ git worktree isolation unavailable — running ${sharedWorkers.length} shared-workspace workers sequentially to prevent concurrent file races`,
+      );
+    }
+    for (const p of sharedWorkers) {
+      workers[p.idx] = await runPrepared(p);
+    }
+  };
+
+  await Promise.all([
+    ...isolatedWorkers.map(async (p) => {
+      workers[p.idx] = await runPrepared(p);
+    }),
+    runSharedSequentially(),
+  ]);
   const lines = workers.map(
     (w) =>
       `### Worker: ${w.name} (${w.ok ? "OK" : "FAILED"}, ${w.rounds}r${w.branch ? `, worktree: ${w.branch}` : ""})\n` +
