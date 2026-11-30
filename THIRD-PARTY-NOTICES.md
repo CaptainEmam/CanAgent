@@ -142,14 +142,47 @@ below) is original work: © 2026 CanAgent — All rights reserved.
 - **Copyright**: © Electron contributors.
 - **Home**: https://www.electronjs.org
 
+### Node.js
+- **Used for**: the bundled JavaScript runtime shipped under `.tools/node-v22.17.0-win-x64/`
+  and invoked directly at runtime by `canagent.cmd` and `electron/main.cjs`
+  (`AGENTS.md` ownership law 5 — shipped runtime, NOT development-time only).
+- **License**: MIT — notice included in the bundled Node.js distribution (`LICENSE`).
+- **Copyright**: © OpenJS Foundation and Node.js contributors.
+- **Home**: https://nodejs.org
+
+### jszip (transitive dependency of `docx` / `pptxgenjs` / `exceljs`)
+- **Used for**: ZIP container reading/writing inside the built-in office document
+  engines (`.tools/office-engines/node_modules/jszip/` and `node_modules/jszip/`).
+- **License**: Dual-licensed `(MIT OR GPL-3.0-or-later)` — **CanAgent explicitly
+  elects and complies exclusively with the permissive MIT license branch**.
+  Full notice in `jszip/LICENSE.markdown`.
+- **Copyright**: © 2009-2016 Stuart Knightley, David Duponchel, Franz Buchinger,
+  António Afonso.
+- **Home**: https://stuk.github.io/jszip/
+
+### buffers (transitive dependency of `exceljs` via `binary`)
+- **Used for**: Buffer collection helper inside the built-in spreadsheet engine
+  (`.tools/office-engines/node_modules/buffers/`).
+- **License**: MIT/X11 (legacy 2011 `package.json` omits the `license` field;
+  upstream `substack/node-buffers` is published under MIT/X11).
+- **Copyright**: © James Halliday.
+- **Home**: https://github.com/substack/node-buffers
+
+### Bundled Office-Engine Transitive Packages
+- The complete package-by-package inventory (versions and effective permissive
+  licenses) of every third-party package shipped under
+  `.tools/office-engines/node_modules/` is maintained in
+  [`THIRD-PARTY-INVENTORY.md`](THIRD-PARTY-INVENTORY.md) and verified
+  automatically by `npm run audit:licenses` (`scripts/audit-licenses.cjs`).
+
 ---
 
 ## Toolchain (development-time only — not part of the shipped product)
 
 | Component | License | Copyright | Notes |
 |---|---|---|---|
-| Node.js (bundled in `.tools/`) | MIT | © Node.js contributors | https://nodejs.org |
-| TypeScript (bundled in `.tools/typescript/`) | Apache-2.0 | © Microsoft | https://www.typescriptlang.org |
+| TypeScript (bundled in `.tools/typescript/` or `devDependencies`) | Apache-2.0 | © Microsoft | https://www.typescriptlang.org |
+| `@types/node` (bundled in `.tools/node-types/` or `devDependencies`) | MIT | © DefinitelyTyped contributors | https://github.com/DefinitelyTyped/DefinitelyTyped |
 
 ---
 
@@ -171,10 +204,14 @@ uses system font stacks, and every other icon is inline original SVG artwork
 ---
 
 ## Compliance method
-- Permissive-licensed code (MIT / Apache-2.0 / BSD) is used as-is and is
-  accompanied by its copyright + license notice (above or in-tree). It is
+- Permissive-licensed code (MIT / Apache-2.0 / BSD / ISC / 0BSD / Zlib / Unlicense / BlueOak-1.0.0)
+  is used as-is and accompanied by its copyright + license notice (above, in
+  [`THIRD-PARTY-INVENTORY.md`](THIRD-PARTY-INVENTORY.md), or in-tree). It is
   never re-licensed or stripped.
-- No GPL/LGPL/AGPL component is vendored, linked, or bundled anywhere in
-  CanAgent.
+- No GPL-only, LGPL, or AGPL component is vendored, linked, or bundled anywhere
+  in CanAgent. Where an upstream transitive dependency is dual-licensed (such as
+  `jszip` under `MIT OR GPL-3.0-or-later`), CanAgent explicitly elects and
+  complies with the permissive MIT license branch. Compliance is enforced
+  automatically in CI via `npm run audit:licenses`.
 - No literal content (text, code, assets) from proprietary/closed products is
   included; authored documentation and plugins are original works.

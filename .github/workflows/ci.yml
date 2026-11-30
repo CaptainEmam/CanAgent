@@ -1,0 +1,39 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  build-and-test:
+    runs-on: windows-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install dependencies (clean-clone reproducible build)
+        run: npm install --no-audit --no-fund
+
+      - name: Install Playwright Chromium for browser tests
+        run: npx playwright install chromium
+
+      - name: Strict TypeScript typecheck
+        run: npm run typecheck
+
+      - name: Build project
+        run: npm run build
+
+      - name: Audit licenses and third-party notices
+        run: npm run audit:licenses
+
+      - name: Run full test suite
+        run: npm run test:quiet

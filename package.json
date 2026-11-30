@@ -4,16 +4,19 @@
   "description": "Local coding AI agent (OpenCode-style) — works with any OpenAI-compatible API",
   "type": "commonjs",
   "main": "electron/main.cjs",
+  "license": "SEE LICENSE IN LICENSE",
   "scripts": {
-    "build": "node .tools/typescript/bin/tsc --typeRoots .tools/node-types --types node",
+    "build": "node scripts/build.cjs",
     "start": "node dist/main.js",
     "app": ".tools\\electron\\dist\\electron.exe .",
     "serve": "node dist/server/server.js",
-    "dev": "node .tools/typescript/bin/tsc --typeRoots .tools/node-types --types node --watch",
+    "dev": "node scripts/build.cjs --watch",
     "setup": "npm run build && node dist/main.js --check",
     "test": "node .test/run-all.cjs",
     "test:quiet": "node .test/run-all.cjs --quiet",
-    "typecheck": "node .tools/typescript/bin/tsc --noEmit --typeRoots .tools/node-types --types node"
+    "typecheck": "node scripts/build.cjs --noEmit",
+    "audit:licenses": "node scripts/audit-licenses.cjs",
+    "ci": "npm run typecheck && npm run build && npm run audit:licenses && npm run test:quiet"
   },
   "engines": {
     "node": ">=22"
@@ -32,8 +35,10 @@
     "web-tree-sitter": "^0.27.2"
   },
   "devDependencies": {
+    "@types/node": "20.19.43",
     "@xterm/addon-fit": "0.11.0",
-    "@xterm/xterm": "6.0.0"
+    "@xterm/xterm": "6.0.0",
+    "typescript": "5.9.3"
   },
   "_note_xterm": "@xterm/* are the pinned upstream sources vendored into ui/vendor/ — the product loads the vendored copies only, never these packages.",
   "_note_toolchain": "typescript/.tools/typescript, node-types/.tools/node-types, electron/.tools/electron, playwright-meta/.tools/playwright — node_modules is OPTIONAL (dev-only); the product runs from dist/ with zero hard deps (vendored-first engines + graceful degradation)."

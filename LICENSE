@@ -1,0 +1,33 @@
+CanAgent Commercial Software License
+Copyright (c) 2026 CanAgent. All Rights Reserved.
+
+1. OWNERSHIP
+CanAgent, including its source code, user interface, Electron application shell,
+built-in first-party plugins, documentation, and compiled distributions
+(collectively, the "Software"), is the proprietary intellectual property of
+CanAgent and is protected by copyright and applicable intellectual property laws.
+All rights not expressly granted are reserved.
+
+2. LICENSE RESTRICTIONS
+No right or license is granted to copy, modify, publish, distribute, sublicense,
+sell, lease, reverse-engineer, decompile, or deploy the Software in whole or in
+part without a separate, valid written commercial license agreement or End-User
+License Agreement (EULA) executed by CanAgent.
+
+3. THIRD-PARTY COMPONENTS
+The Software incorporates or distributes certain third-party open-source
+components under permissive licenses (such as MIT, Apache-2.0, BSD, and ISC).
+Those components remain subject to their respective license terms and copyright
+notices, which are documented in THIRD-PARTY-NOTICES.md and
+THIRD-PARTY-INVENTORY.md included with the Software. Nothing in this License
+restricts any rights granted under those third-party licenses with respect to
+the third-party components themselves.
+
+4. DISCLAIMER OF WARRANTY AND LIMITATION OF LIABILITY
+EXCEPT AS EXPRESSLY PROVIDED IN A SEPARATE WRITTEN COMMERCIAL AGREEMENT, THE
+SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED,
+INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE, AND NON-INFRINGEMENT. IN NO EVENT SHALL CANAGENT OR ITS
+LICENSORS BE LIABLE FOR ANY INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+CONSEQUENTIAL DAMAGES ARISING OUT OF OR IN CONNECTION WITH THE USE OR INABILITY
+TO USE THE SOFTWARE.
