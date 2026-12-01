@@ -2359,6 +2359,8 @@ export class Agent {
     let taskPlanNudges = 0;
     let unverifiedEditStreak = 0;
     let budgetWarningSent = false;
+    let budgetExtensionGranted = false;
+    let postReviewExtraRounds = 0;
     let detectedUi: DetectedUiApp = { surface: "none", entryFile: "" };
     let reviewCalledThisTurn = false;
     let reviewNudgedThisTurn = false;
@@ -2424,7 +2426,11 @@ export class Agent {
     // harness retry, not task progress — its round must not consume budget.
     // Bounded: the nudge budget is 2 per streak (reset only by real work).
     let freeRound = false;
-    for (let step = 0; step < guards.budget(this.cfg.maxIterations); step += freeRound ? 0 : 1, freeRound = false) {
+    for (
+      let step = 0;
+      step < guards.budget(this.cfg.maxIterations) + postReviewExtraRounds;
+      step += freeRound ? 0 : 1, freeRound = false
+    ) {
       // UX 2.0 STOP HARDENING: check the abort signal at the TOP of every
       // round. Between rounds the loop runs tools/guards/nudges that may not
       // observe the signal — without this check a user Stop could keep the
@@ -3830,6 +3836,24 @@ export class Agent {
               this.taskState.openIssue = "";
               this.ui.taskPlanUpdated?.({ ...this.taskState });
             }
+            // Package 16 Phase C: one-shot wrap-up margin (+2 rounds max) when
+            // Reviewer PASS lands near the iteration ceiling (remaining <= 2)
+            // so a minor edit + pytest + final summary can complete cleanly.
+            const remainingAfterReview =
+              guards.budget(this.cfg.maxIterations) + postReviewExtraRounds - (step + 1);
+            if (
+              this.supervisorGuards &&
+              this.mode !== "plan" &&
+              !budgetExtensionGranted &&
+              !freeRound &&
+              remainingAfterReview <= 2
+            ) {
+              budgetExtensionGranted = true;
+              postReviewExtraRounds += 2;
+              this.ui.warn(
+                "ℹ Reviewer PASS near budget ceiling — granted +2 wrap-up iterations for final cleanup & summary",
+              );
+            }
           }
         }
         if (touchedCode && hadPriorFailure) {
@@ -4561,8 +4585,10 @@ export class Agent {
     // task: the turn was cut by the iteration budget.
     this.turnOutcome = "max-iterations";
     // R7: the effective budget includes adaptive extensions (owned by
-    // RoundGuards since 1c) — report the REAL number, never the bare base.
-    this.ui.warn(`Reached max tool iterations (${guards.budget(this.cfg.maxIterations)}). Write "continue" to keep going.`);
+    // RoundGuards since 1c) and any one-shot post-Reviewer wrap-up margin.
+    this.ui.warn(
+      `Reached max tool iterations (${guards.budget(this.cfg.maxIterations) + postReviewExtraRounds}). Write "continue" to keep going.`,
+    );
     } catch (err) {
     // FATAL-OUTCOME FIX (final deep dive 2026-11-15): run() had try/finally
     // but NO catch — an error escaping the loop (provider rethrow, buildRoundBase,
