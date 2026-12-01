@@ -776,11 +776,15 @@ export class CdpBrowser {
         .map((a) => (a.value !== undefined ? String(a.value) : a.description || a.type || ""))
         .filter(Boolean)
         .join(" ");
+      // Package 16 Phase B: ignore benign missing favicon.ico 404 console errors
+      if (/favicon\.ico/i.test(text) && /\b404\b/.test(text)) return;
       this.recordConsoleError(sid, text || "console.error");
     });
     this.on("Log.entryAdded", (params, sid) => {
       const entry = (params.entry ?? {}) as { level?: string; text?: string; url?: string };
       if (entry.level !== "error") return;
+      // Package 16 Phase B: ignore benign missing /favicon.ico errors from browser log
+      if (entry.url && /\/favicon\.ico(?:[?#]|$)/i.test(entry.url)) return;
       const msg = entry.text || "Browser log error";
       const src = entry.url ? ` (${entry.url.slice(0, 90)})` : "";
       this.recordConsoleError(sid, `${msg}${src}`);
