@@ -5143,6 +5143,7 @@ export class Agent {
         call.name === "computer_key" ||
         call.name === "computer_scroll" ||
         call.name === "computer_window" ||
+        call.name === "browser_navigate" ||
         call.name === "browser_click" ||
         call.name === "browser_type" ||
         call.name === "browser_key" ||
@@ -5183,11 +5184,13 @@ export class Agent {
         putResult(
           "ERROR: this EXACT call already ran successfully " + successCount +
             " times earlier in this turn and its outputs are above; re-running it is blocked as churn.\n" +
-            (isInteractiveUiTool
-              ? "Repeating the same UI action at identical coordinates/ref is not changing state — observe with computer_tree/browser_snapshot and target a different element or strategy."
-              : isDiagnosticBash
-                ? "The last result is still current — no file changed since. Change the code (or the script) FIRST, then re-run."
-                : "pip/read/list calls are idempotent — do NOT repeat them. Continue with the NEXT uncompleted step: write the code files, run the tests."),
+            (call.name === "browser_navigate"
+              ? `browser_navigate already succeeded ${successCount}× this turn — use browser_key("F5") to force a reload, or browser_snapshot to inspect the current page.`
+              : isInteractiveUiTool
+                ? "Repeating the same UI action at identical coordinates/ref is not changing state — observe with computer_tree/browser_snapshot and target a different element or strategy."
+                : isDiagnosticBash
+                  ? "The last result is still current — no file changed since. Change the code (or the script) FIRST, then re-run."
+                  : "pip/read/list calls are idempotent — do NOT repeat them. Continue with the NEXT uncompleted step: write the code files, run the tests."),
         );
         ui.toolStatus("skip: identical call already succeeded " + successCount + "× this turn");
         return;
@@ -5586,6 +5589,20 @@ export class Agent {
         if (call.name === "write" || call.name === "edit") {
           for (const k of [...this.successSig.keys()]) {
             if (/^(?:bash|pyrun)\u0000/.test(k)) this.successSig.delete(k);
+          }
+        }
+        // Package 17 Phase A: any code edit or live browser UI mutation makes
+        // prior browser_navigate calls stale (reloading to verify edits or DB
+        // persistence is fresh verification, never duplicate churn).
+        if (
+          call.name === "write" ||
+          call.name === "edit" ||
+          call.name === "browser_click" ||
+          call.name === "browser_type" ||
+          call.name === "browser_key"
+        ) {
+          for (const k of [...this.successSig.keys()]) {
+            if (/^browser_navigate\u0000/.test(k)) this.successSig.delete(k);
           }
         }
         if (
