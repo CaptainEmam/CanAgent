@@ -348,7 +348,9 @@ export function lintWindowsCommandWith(avail: (name: string) => boolean, command
   const reject = (why: string) => {
     const toolHint = /Unix binary/.test(why)
       ? "\nUse the NATIVE tools instead: read/grep/list/walk/glob (faster, safer, no shell needed)."
-      : "";
+      : /\b(?:grep|head\/tail|xargs|tee)\b/i.test(why)
+        ? '\nWindows alternatives: use `findstr` instead of `grep`, or `powershell -NoProfile -Command "... | Select-Object -First N"` (or `-Last N`) instead of `head/tail` (note: bash truncates output automatically).'
+        : "";
     return (
       `ERROR: REJECTED: ${why} is POSIX syntax — this command runs under Windows cmd.exe where it fails or mangles output, so it was NOT executed.\n` +
       "Valid cmd syntax: double quotes only, && chains, 2>&1 redirection, NUL instead of /dev/null.\n" +
@@ -399,6 +401,52 @@ export function lintWindowsCommand(command: string): string | null {
   // cold cache = "not available" = the old safe reject; the session probe
   // (warmUnixToolProbe) fills the cache before the first real command.
   return lintWindowsCommandWith((n) => unixToolCache.get(n) === true, command);
+}
+
+export interface TrailingLineSlice {
+  baseCommand: string;
+  mode: "head" | "tail";
+  lines: number;
+}
+
+/** Package 13C (Windows Auto-Slice): safely split a simple trailing
+ *  `| head -N` / `| head -n N` / `| tail -N` / `| tail -n N` at the very end
+ *  of a command (outside double quotes, with no further pipes/chains after it).
+ *  Complex pipelines (e.g. `| head -10 | grep ...` or `| head -10 && ...`)
+ *  return null so lintWindowsCommand rejects them with explicit Windows hints. */
+export function extractTrailingLineSlice(command: string): TrailingLineSlice | null {
+  if (!command || /[\r\n]/.test(command)) return null;
+  // Find the LAST single `|` outside double quotes (ignoring `||`).
+  let inQuotes = false;
+  let lastPipe = -1;
+  for (let i = 0; i < command.length; i++) {
+    const ch = command[i];
+    if (ch === '"') {
+      if (i === 0 || command[i - 1] !== "\\") inQuotes = !inQuotes;
+      continue;
+    }
+    if (inQuotes) continue;
+    if (ch === "|") {
+      if (command[i + 1] === "|") {
+        i++;
+        continue;
+      }
+      lastPipe = i;
+    }
+  }
+  if (lastPipe <= 0) return null;
+  const baseCommand = command.slice(0, lastPipe).trim();
+  const tailPart = command.slice(lastPipe + 1).trim();
+  if (!baseCommand || /[&|;]$/.test(baseCommand)) return null;
+  const m = /^(head|tail)\s+(?:-n\s*)?-?(\d+)(?:\s+2>&1)?$/i.exec(tailPart);
+  if (!m) return null;
+  const n = Number(m[2]);
+  if (!Number.isFinite(n) || n <= 0) return null;
+  return {
+    baseCommand,
+    mode: m[1].toLowerCase() as "head" | "tail",
+    lines: Math.max(1, Math.min(500, Math.floor(n))),
+  };
 }
 
 /** Extract Python source from a Windows-hostile multiline `python -c "..."`
@@ -1770,9 +1818,14 @@ const bashTool: Tool = {
     // A4 — warm the one-time availability probe first so binaries that DO
     // exist on PATH (Git for Windows' ls/grep/head…) are not false-rejected.
     if (process.platform === "win32") await warmUnixToolProbe();
-    const lint = lintWindowsCommand(command);
+    // Package 13C (Windows Auto-Slice): safely strip a simple trailing
+    // `| head -N` / `| tail -N` so the base command still runs through full
+    // lint + bashguard security checks, then slices lines cleanly in Node.js.
+    const trailingSlice = process.platform === "win32" ? extractTrailingLineSlice(command) : null;
+    const execCommand = trailingSlice ? trailingSlice.baseCommand : command;
+    const lint = lintWindowsCommand(execCommand);
     if (lint) throw new ToolError(lint);
-    if (/\bgit\s+commit\b/i.test(command) && HARDCODED_LIVE_SECRET_RE.test(command)) {
+    if (/\bgit\s+commit\b/i.test(execCommand) && HARDCODED_LIVE_SECRET_RE.test(execCommand)) {
       throw new ToolError(
         "REFUSED (SECRET GUARD): Never include a live API key or secret in a git commit message. Remove the secret from the commit message and retry.",
       );
@@ -1782,7 +1835,10 @@ const bashTool: Tool = {
     // catastrophic, force an explicit user yes for dangerous-but-legit
     // commands (registry HKCU, process kills, destructive git, outside-
     // workspace writes…) even when the config permission is "allow".
-    const verdict = classifyBashCommand(command, ctx.cwd, { protectedPorts: ctx.protectedPorts });
+    const verdict = classifyBashCommand(execCommand, ctx.cwd, {
+      protectedPorts: ctx.protectedPorts,
+      ownedPids: ctx.ownedPids,
+    });
     if (verdict.verdict === "deny") {
       throw new ToolError(verdict.reason);
     }
@@ -1793,14 +1849,14 @@ const bashTool: Tool = {
       if (!approved) {
         throw new ToolError(
           "BLOCKED by safety policy — the user did not approve this command. " +
-            `Reason: ${verdict.reason}. Offer a safer alternative or explain why it is needed.`,
+            `Reason: ${verdict.reason}. Do NOT retry this exact command; offer a safer alternative or explain why it is needed.`,
         );
       }
     }
 
     await ctx.approve("bash", args);
 
-    ctx.status?.(`$ ${command}`);
+    ctx.status?.(`$ ${execCommand}`);
     // A3/A5 — env built by the tested pure helper: PYTHONPATH + UTF-8 mode
     // + resolved project venv (PATH prepend + VIRTUAL_ENV, no rewriting)
     const py = await detectPython(ctx.cwd);
@@ -1809,9 +1865,9 @@ const bashTool: Tool = {
     // Pre-execution OpenCV variant conflict guard (Session 88 RCA 2026-11-30):
     // fast local metadata check prevents corrupting shared `cv2` namespace or
     // burning a 120s timeout downloading a redundant 59MB wheel.
-    if (/\bpip(?:\d+(?:\.\d+)?)?\s+install\b/i.test(command) && /\bopencv-/i.test(command)) {
+    if (/\bpip(?:\d+(?:\.\d+)?)?\s+install\b/i.test(execCommand) && /\bopencv-/i.test(execCommand)) {
       const installed = probeInstalledPythonPackages(py?.exe || "python", py?.args || [], OPENCV_VARIANTS, runEnv);
-      const conflictErr = detectConflictingPipInstall(command, (pkg) => installed.has(pkg.toLowerCase()));
+      const conflictErr = detectConflictingPipInstall(execCommand, (pkg) => installed.has(pkg.toLowerCase()));
       if (conflictErr) throw new ToolError(conflictErr);
     }
 
@@ -1823,8 +1879,8 @@ const bashTool: Tool = {
       const execHardTimeout = timeout + 5_000;
       const child =
         process.platform === "win32"
-          ? exec(command, { cwd: ctx.cwd, timeout: execHardTimeout, windowsHide: true, maxBuffer: 8 * 1024 * 1024, env: runEnv, encoding: "buffer" })
-          : execFile("/bin/sh", ["-c", command], { cwd: ctx.cwd, timeout: execHardTimeout, maxBuffer: 8 * 1024 * 1024, env: runEnv, encoding: "buffer" });
+          ? exec(execCommand, { cwd: ctx.cwd, timeout: execHardTimeout, windowsHide: true, maxBuffer: 8 * 1024 * 1024, env: runEnv, encoding: "buffer" })
+          : execFile("/bin/sh", ["-c", execCommand], { cwd: ctx.cwd, timeout: execHardTimeout, maxBuffer: 8 * 1024 * 1024, env: runEnv, encoding: "buffer" });
       // A3 — accumulate raw bytes; decode ONCE (multi-byte chars split
       // across chunks stay intact). Defensive: exec streams may still emit
       // strings in some backends — coerce before the Buffer.concat.
@@ -1867,8 +1923,19 @@ const bashTool: Tool = {
         ctx.signal?.removeEventListener("abort", onAbort);
         if (timeoutTimer) clearTimeout(timeoutTimer);
         if (graceTimer) clearTimeout(graceTimer);
-        const out = decodeUtf8(outBuf);
+        let out = decodeUtf8(outBuf);
         const err = decodeUtf8(errBuf);
+        let sliceNote = "";
+        if (trailingSlice && out.trim()) {
+          const allLines = out.replace(/\r\n/g, "\n").trimEnd().split("\n");
+          const sliced =
+            trailingSlice.mode === "head"
+              ? allLines.slice(0, trailingSlice.lines)
+              : allLines.slice(-trailingSlice.lines);
+          out = sliced.join("\n");
+          const psFlag = trailingSlice.mode === "head" ? `-First ${trailingSlice.lines}` : `-Last ${trailingSlice.lines}`;
+          sliceNote = `\n[note: sliced ${trailingSlice.mode === "head" ? "first" : "last"} ${trailingSlice.lines} lines in Node; on Windows omit | ${trailingSlice.mode} or use powershell -NoProfile -Command "... | Select-Object ${psFlag}" / findstr]`;
+        }
         let output = "";
         if (out.trim()) output += `stdout:\n${out.trimEnd()}\n`;
         if (err.trim()) output += `stderr:\n${err.trimEnd()}\n`;
@@ -1876,12 +1943,13 @@ const bashTool: Tool = {
         // honest status — the model MUST know when a command FAILED, and
         // HONESTLY WHY it was killed (timeout / user stop / external)
         output += formatKillExit(exitCode, exitSignal, Date.now() - startedAt, timeout, killedByStop, killedByTimeout);
+        if (sliceNote) output += sliceNote;
         if (killedByStop) output += "\n(command KILLED by user stop — do not relaunch; the turn is over)";
         output = output.trim();
         // traceback noise collapse + one deterministic hint on failure
         if (exitCode !== 0 && !killedByStop) {
           output = pruneFrameworkFrames(output);
-          const hint = errorHintFor(output, command);
+          const hint = errorHintFor(output, execCommand);
           if (hint) output += `\n${hint}`;
         }
         resolve({ output });

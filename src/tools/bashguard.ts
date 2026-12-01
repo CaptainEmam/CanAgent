@@ -318,13 +318,73 @@ export function findBindPorts(command: string): number[] {
   return [...out];
 }
 
+/** Package 13C (Agent-Spawned PID Sandbox): extract the single numeric PID
+ *  from a standalone `taskkill /PID <N>` (optionally /F /T) or PowerShell
+ *  `Stop-Process -Id <N>` (optionally -Force) command.
+ *  Strictly rejects chains (&&, ||, ;, |, &), redirections other than benign
+ *  2>&1 / 2>NUL, multiple PIDs, /IM image-name kills, wildcards, or PID <= 4. */
+export function extractOwnedSinglePidKill(command: string): number | null {
+  let s = normalizeNewlines(command).trim();
+  if (!s) return null;
+  // Strip benign stderr redirections at the tail only (e.g. `2>&1`, `2>NUL`)
+  s = s.replace(/\s+2>(?:&1|nul)\s*$/i, "").trim();
+  // Reject any shell chaining, pipes, redirections, subshells, wildcards, or env indirection
+  if (/[&|;<>`*$%]/.test(s)) return null;
+
+  // Unwrap simple `powershell [-NoProfile] [-Command|-c] "Stop-Process ..."`
+  const psWrap = /^powershell(?:\.exe)?\s+(?:(?:-noprofile|-nop|-noninteractive)\s+)*(?:-command|-c)\s+"([^"]+)"$/i.exec(s);
+  if (psWrap) {
+    s = psWrap[1].trim();
+    if (/[&|;<>`*$%]/.test(s)) return null;
+  }
+
+  const tokens = s.split(/\s+/).filter(Boolean);
+  if (tokens.length < 3) return null;
+  const head = tokens[0].toLowerCase().replace(/\.exe$/, "");
+
+  if (head === "taskkill") {
+    let pid: number | null = null;
+    for (let i = 1; i < tokens.length; i++) {
+      const tok = tokens[i].toLowerCase();
+      if (tok === "/f" || tok === "/t") continue;
+      if (tok === "/pid" && i + 1 < tokens.length && /^\d+$/.test(tokens[i + 1])) {
+        if (pid !== null) return null; // multiple /PID flags forbidden
+        pid = Number(tokens[i + 1]);
+        i++;
+        continue;
+      }
+      return null; // any other flag (/im, /s, /fi, /u, /p, etc.) rejected
+    }
+    return pid !== null && Number.isInteger(pid) && pid > 4 ? pid : null;
+  }
+
+  if (head === "stop-process") {
+    let pid: number | null = null;
+    for (let i = 1; i < tokens.length; i++) {
+      const tok = tokens[i].toLowerCase();
+      if (tok === "-force") continue;
+      if (tok === "-id" && i + 1 < tokens.length && /^\d+$/.test(tokens[i + 1])) {
+        if (pid !== null) return null; // multiple -Id flags forbidden
+        pid = Number(tokens[i + 1]);
+        i++;
+        continue;
+      }
+      return null; // -name, comma lists, wildcards, etc. rejected
+    }
+    return pid !== null && Number.isInteger(pid) && pid > 4 ? pid : null;
+  }
+
+  return null;
+}
+
 /** Classify one bash command BEFORE execution. `opts.protectedPorts` —
  *  ports the model endpoint itself listens on (parsed from baseURL);
- *  a command that would bind one of them is DENIED (endpoint-port shield). */
+ *  a command that would bind one of them is DENIED (endpoint-port shield).
+ *  `opts.ownedPids` — single PIDs owned by ports this agent spawned this turn. */
 export function classifyBashCommand(
   command: string,
   cwd: string,
-  opts?: { protectedPorts?: number[] },
+  opts?: { protectedPorts?: number[]; ownedPids?: number[] },
 ): BashVerdict {
   if (!command || !command.trim()) return { verdict: "allow", reason: "" };
   command = normalizeNewlines(command); // newline = command separator (see normalizeNewlines)
@@ -429,8 +489,18 @@ export function classifyBashCommand(
     return { verdict: "ask", reason: "this command writes to AGENTS.md — the agent's persistent memory injected into every future session" };
   }
 
+  const ownedPids = opts?.ownedPids;
   for (const [re, why] of ASK_PATTERNS) {
-    if (re.test(verbText)) return { verdict: "ask", reason: `the command ${why}` };
+    if (!re.test(verbText)) continue;
+    // Package 13C (Agent-Spawned PID Sandbox): allow killing a single PID (> 4)
+    // that is actively listening on a port spawned by THIS agent this turn.
+    if (why === "force-kills processes" && ownedPids && ownedPids.length > 0) {
+      const singlePid = extractOwnedSinglePidKill(command);
+      if (singlePid !== null && singlePid > 4 && ownedPids.includes(singlePid)) {
+        continue;
+      }
+    }
+    return { verdict: "ask", reason: `the command ${why}` };
   }
 
   // set-variable indirection (final-audit 4 P1): a `set X=…` assignment whose

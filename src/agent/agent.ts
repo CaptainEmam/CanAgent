@@ -15,7 +15,8 @@ import type { Config } from "../config";
 import { ToolError, type Tool, type ToolContext } from "../types";
 import { getCwd } from "../runtime";
 import { probeSystemEnv, formatSysEnv, type SysEnv } from "../sysprobe";
-import { extractSpawnPorts, teardownSpawned } from "./teardown";
+import { extractSpawnPorts, teardownSpawned, pidsListeningOnPort, commandLineMatchesSpawn } from "./teardown";
+import { exec as execShell } from "node:child_process";
 import {
   parseCanonicalPlanFiles,
   formatCanonicalPlanFiles,
@@ -989,6 +990,41 @@ export class Agent {
    *  Cleared at the start of every turn; still-listening owners are
    *  force-stopped at the end of the turn. */
   private spawnedPorts = new Map<number, string>();
+  /** Package 13C: per-turn set of ASK approval keys already denied/timed out
+   *  so identical retries fail immediately (0ms) instead of hanging 120s × N. */
+  private deniedApprovalsTurn = new Set<string>();
+
+  /** Package 13C (Agent-Spawned PID Sandbox): resolve numeric PIDs (> 4)
+   *  actively listening on ports THIS agent spawned this turn (strictly
+   *  excluding endpointPorts and verifying spawn ownership via cmdline). */
+  private async resolveOwnedSpawnPids(): Promise<number[]> {
+    if (process.platform !== "win32" || this.spawnedPorts.size === 0) return [];
+    const runQuick = (cmd: string) =>
+      new Promise<string>((resolve) => {
+        execShell(cmd, { windowsHide: true, timeout: 5_000 }, (_err, stdout) =>
+          resolve(String(stdout ?? "")),
+        );
+      });
+    const netstat = await runQuick("netstat -ano -p tcp");
+    if (!netstat.trim()) return [];
+    const endpointSet = new Set(this.endpointPorts);
+    const out = new Set<number>();
+    for (const [port, registeredCommand] of this.spawnedPorts) {
+      if (endpointSet.has(port)) continue;
+      for (const pid of pidsListeningOnPort(netstat, port)) {
+        if (!Number.isInteger(pid) || pid <= 4) continue;
+        const cmdLine = (
+          await runQuick(
+            `powershell -NoProfile -Command "(Get-CimInstance Win32_Process -Filter 'ProcessId=${pid}').CommandLine"`,
+          )
+        ).trim();
+        if (commandLineMatchesSpawn(cmdLine, registeredCommand)) {
+          out.add(pid);
+        }
+      }
+    }
+    return [...out];
+  }
 
   /** ENDPOINT-PORT SHIELD (live RCA 2026-11-12): the port the model endpoint
    *  itself listens on (parsed from baseURL). Two shields use it: the bash
@@ -2331,6 +2367,7 @@ export class Agent {
     let pendingCollapseAttempt = 0;
     // EDIT-CHURN circuit breaker state — Phase 1c: owned by this.roundGuards
     this.spawnedPorts.clear();
+    this.deniedApprovalsTurn.clear();
     this.verification.resetTurn();
     this.uiGate.resetTurn();
     this.cmdLoop.reset();
@@ -4508,6 +4545,7 @@ export class Agent {
     }
     const spawned = new Map(this.spawnedPorts);
     this.spawnedPorts.clear();
+    this.deniedApprovalsTurn.clear();
     if (spawned.size === 0) return;
     try {
       const summary = await teardownSpawned(spawned);
@@ -5073,12 +5111,40 @@ export class Agent {
         return;
       }
 
+      const approvalDedupKey = (
+        kind: string,
+        c: ParsedToolCall,
+      ): string => {
+        if (kind === "bash" && typeof c.args.command === "string") {
+          return `bash:${c.args.command.trim()}`;
+        }
+        const clean: Record<string, unknown> = {};
+        for (const [k, v] of Object.entries(c.args)) {
+          if (k.startsWith("_")) continue;
+          clean[k] = v;
+        }
+        return `${kind}:${c.name}:${JSON.stringify(clean)}`;
+      };
+
       const awaitApproval = (
         kind: "bash" | "write" | "edit" | "browser" | "computer" | "workflow" | "mcp" | "skill",
         c: ParsedToolCall,
       ): Promise<boolean> => {
         if (signal?.aborted) return Promise.resolve(false);
-        const p = this.ui.approveTool(kind, c);
+        const dedupKey = approvalDedupKey(kind, c);
+        // Package 13C (Denied-Approval Dedup): if this exact ASK command was
+        // already denied or timed out this turn, reject immediately in 0ms
+        // instead of blocking another 120s waiting on the same prompt.
+        if (this.deniedApprovalsTurn.has(dedupKey)) {
+          this.ui.warn(
+            `⚠ repeated denied/timed-out approval blocked immediately (0ms) — skipping repeated approval prompt`,
+          );
+          return Promise.resolve(false);
+        }
+        const p = this.ui.approveTool(kind, c).then((ok) => {
+          if (!ok && !signal?.aborted) this.deniedApprovalsTurn.add(dedupKey);
+          return ok;
+        });
         if (!signal) return p;
         return new Promise<boolean>((resolve) => {
           const onAbort = () => resolve(false);
@@ -5164,6 +5230,14 @@ export class Agent {
         }
       }
 
+      const ownedPids =
+        call.name === "bash" &&
+        this.spawnedPorts.size > 0 &&
+        typeof call.args.command === "string" &&
+        /\b(?:taskkill|tskill|stop-process)\b/i.test(call.args.command)
+          ? await this.resolveOwnedSpawnPids()
+          : undefined;
+
       const ctx: ToolContext = {
         cwd: getCwd(),
         semanticEdit: this.cfg.semanticEdit === true,
@@ -5172,6 +5246,7 @@ export class Agent {
         // any command that would LISTEN on the model endpoint's own port —
         // a spawned server there dual-bind-hijacks the LLM traffic.
         protectedPorts: this.endpointPorts,
+        ownedPids,
         // Safety-classifier escalations (bashguard P0-1 + AGENTS.md memory
         // guard): ride the SAME approval UI as the config "ask" mode, with
         // the classifier's human-readable reason attached to the call.

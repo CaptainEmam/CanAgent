@@ -46,6 +46,7 @@ export interface ToolContext {
    *  that would LISTEN on one of them — a spawned server binding the endpoint
    *  port hijacks the LLM traffic (SO_REUSEADDR dual-bind on Windows). */
   protectedPorts?: number[];
+  ownedPids?: number[];
   /** ROADMAP 2.3: read-only research subagent (wired by the Agent for the
    *  `explore` tool). Runs a bounded mini-loop with its own context budget
    *  over read/list/glob/grep/walk and returns a compact summary. */
