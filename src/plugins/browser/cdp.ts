@@ -896,9 +896,14 @@ export class CdpBrowser {
     await this.forcePaint(sessionId);
   }
 
-  async reload(sessionId: string): Promise<void> {
+  async reload(sessionId: string, ignoreCache = false): Promise<void> {
+    // Package 15 Phase B: clear stale console/network/dialog buckets on reload
+    // (mirroring navigate()) so fixed JS errors never persist after F5/hard reload.
+    this.consoleErrors.set(sessionId, []);
+    this.networkErrors.set(sessionId, []);
+    this.dialogs.set(sessionId, []);
     try {
-      await this.send("Page.reload", { ignoreCache: false }, sessionId);
+      await this.send("Page.reload", { ignoreCache }, sessionId);
     } catch {
       await this.eval(sessionId, "location.reload()");
     }

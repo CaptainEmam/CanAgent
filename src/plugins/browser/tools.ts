@@ -322,6 +322,24 @@ export function makeBrowserTools(opts: BrowserToolOpts): Tool[] {
       if (denied) return { output: denied };
 
       if (!key) return { output: "ERROR: browser_key needs {\"key\":\"Enter\"}" };
+      // Package 15 Phase B: headless Chromium over CDP ignores raw F5 / ctrl+r /
+      // ctrl+shift+r Input.dispatchKeyEvent — translate reload shortcuts to real
+      // CDP Page.reload (which also clears stale DOM health error buckets).
+      const normKey = key.toLowerCase().replace(/\s+/g, "");
+      if (normKey === "f5" || normKey === "ctrl+r" || normKey === "control+r") {
+        await withPageSession(opts, (b, sessionId) => b.reload(sessionId, false));
+        return { output: `reloaded page (${key}) — run browser_snapshot to observe.` };
+      }
+      if (
+        normKey === "ctrl+shift+r" ||
+        normKey === "shift+ctrl+r" ||
+        normKey === "control+shift+r" ||
+        normKey === "ctrl+f5" ||
+        normKey === "shift+f5"
+      ) {
+        await withPageSession(opts, (b, sessionId) => b.reload(sessionId, true));
+        return { output: `reloaded page (${key}, cache bypassed) — run browser_snapshot to observe.` };
+      }
       await withPageSession(opts, (b, sessionId) => b.pressKey(sessionId, key));
       return { output: `pressed ${key}.` };
     },
