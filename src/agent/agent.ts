@@ -23,6 +23,7 @@ import {
   normalizePlanPath,
   normalizeOpenIssueText,
   matchesPlanEntry,
+  isSkippedOrRemovedStatus,
   isTerminalDoneStatus,
 } from "./taskplan";
 import { commitSnapshot, lastSnapshotHash } from "../snapshot";
@@ -2355,6 +2356,7 @@ export class Agent {
     let verificationNudges = 0;
     let unverifiedConcludeNudges = 0;
     let uiVerifyNudges = 0;
+    let taskPlanNudges = 0;
     let detectedUi: DetectedUiApp = { surface: "none", entryFile: "" };
     let reviewCalledThisTurn = false;
     let reviewNudgedThisTurn = false;
@@ -4345,6 +4347,69 @@ export class Agent {
         }
       }
 
+      // Package 14 Phase A (Task Plan Completion Gate):
+      // Prevent False-Positive `task completed` when planned files remain pending,
+      // red, or (when verification ran/was requested) still unverified (`created`/`edited`).
+      // Bounded at 2 nudges -> honest `turnOutcome = "unverified"` (NEVER `completed`).
+      if (
+        this.supervisorGuards &&
+        this.mode !== "plan" &&
+        turnToolCalls > 0 &&
+        this.taskState?.files
+      ) {
+        const planEntries = parseCanonicalPlanFiles(this.taskState.files, getCwd());
+        if (planEntries.length > 0) {
+          const userPromptLow = lastRealUserText(this.history).toLowerCase();
+          const verifyActive = verifiedExecutionSuccess || MANDATORY_VERIFY_RE.test(userPromptLow);
+          const incomplete = planEntries.filter((e) => {
+            if (isTerminalDoneStatus(e.status)) return false;
+            if (!verifyActive && (e.status === "created" || e.status === "edited")) return false;
+            return true;
+          });
+          if (incomplete.length > 0) {
+            const doneCount = planEntries.length - incomplete.length;
+            const missingNames = incomplete.map((e) => e.path).join(", ");
+            const missingDetail = incomplete.map((e) => `${e.path} (${e.status})`).join(", ");
+            if (taskPlanNudges < 2) {
+              taskPlanNudges++;
+              this.history.push({
+                role: "user",
+                content:
+                  "[system harness notice: automated guard, NOT user text] [task plan incomplete] " +
+                  `Your Task Plan still has ${incomplete.length} incomplete/unverified file(s): ${missingDetail}. ` +
+                  "Concluding with `task completed` while planned files remain pending or unverified is FORBIDDEN. " +
+                  "Either create/verify the missing file(s) with tests now, OR — if an optional file you planned yourself was intentionally consolidated into another file — update `plan` to mark it `skipped` or `removed` before concluding." +
+                  langTail(this.history),
+              });
+              this.ui.warn(
+                `⚠ Task Plan incomplete (${doneCount}/${planEntries.length} — unverified: ${missingNames}) — completion blocked (${taskPlanNudges}/2)`,
+              );
+              continue;
+            }
+            this.ui.warn(
+              `⚠ Task Plan incomplete after 2 nudges (${doneCount}/${planEntries.length} — unverified: ${missingNames}) — turn ended unverified.`,
+            );
+            this.turnOutcome = "unverified";
+            return;
+          }
+          // All planned files are terminal-done & live UI gate is satisfied -> keep nextStep honest.
+          if (
+            !this.reviewerIssueOpen &&
+            this.failedTestFilesTurn.size === 0 &&
+            (detectedUi.surface === "none" ||
+              this.uiGate.isSatisfied(
+                detectedUi.surface,
+                this.tools.has("computer_window"),
+                this.tools.has("browser_navigate"),
+              )) &&
+            this.taskState.nextStep !== "All planned files verified"
+          ) {
+            this.taskState.nextStep = "All planned files verified";
+            this.ui.taskPlanUpdated?.({ ...this.taskState });
+          }
+        }
+      }
+
       // Honest outcome: a plain reply that concludes WITHOUT the mandated
       // verification (nudges exhausted) is NOT a cleanly completed task.
       if (this.supervisorGuards && this.mode !== "plan" && turnToolCalls > 0 && this.filesWrittenTurn.size > 0 && !verifiedExecutionSuccess) {
@@ -4867,6 +4932,23 @@ export class Agent {
             // entry against real tool-execution ledgers (`sessionFiles` & `verifiedFiles`):
             // untouched files claiming completion clamp back to `pending`, while real
             // written/verified files never lose their earned status on a mid-turn re-plan.
+            const reqUserText = lastRealUserText(this.history);
+            const reqUserTokens = extractTaskTokens(reqUserText).map((t) => t.replace(/\\+/g, "/").toLowerCase());
+            const reqUserLow = reqUserText.toLowerCase().replace(/\\+/g, "/");
+            const isExplicitlyRequestedFile = (planKey: string): boolean => {
+              const keyLow = planKey.toLowerCase();
+              const base = keyLow.split("/").pop() || "";
+              if (reqUserTokens.some((tok) => tok === keyLow || tok === base || keyLow.endsWith("/" + tok))) {
+                return true;
+              }
+              if (base && base.includes(".") && base.length >= 4) {
+                const escaped = base.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+                if (new RegExp(`(?:^|[^\\w.-])${escaped}(?:$|[^\\w.-])`, "i").test(reqUserLow)) {
+                  return true;
+                }
+              }
+              return false;
+            };
             const baseCounts = new Map<string, number>();
             for (const e of parsed) {
               const base = e.key.split("/").pop() || "";
@@ -4882,9 +4964,16 @@ export class Agent {
               if (hit) {
                 if (e.status === "pending" || e.status === "in_progress") {
                   e.status = hit.verified ? "done" : hit.st;
-                } else if (isTerminalDoneStatus(e.status) && !hit.verified) {
+                } else if (isTerminalDoneStatus(e.status) && !hit.verified && !isSkippedOrRemovedStatus(e.status)) {
                   // Written, not yet verified by tests → keep honest `created`/`edited`
                   e.status = hit.st;
+                }
+              } else if (isSkippedOrRemovedStatus(e.status)) {
+                // Package 14 Phase A (Integrity Guard): allow explicit `skipped`/`removed`
+                // ONLY for self-planned optional files — NEVER allow dodging a file the
+                // user explicitly named in their request.
+                if (isExplicitlyRequestedFile(e.key)) {
+                  e.status = "pending";
                 }
               } else if (
                 e.status === "created" ||
@@ -4898,6 +4987,9 @@ export class Agent {
             // Merge with existing active project files when this `plan` call is
             // a sub-plan / bugfix subset of the SAME project (at least one overlapping
             // file), so mid-turn debugging never erases already-built project files.
+            // Package 14 Phase A (Ghost-Entry Pruning): if the model submits a revised
+            // multi-file plan (>=2 files) that omits a never-written optional `pending`
+            // file NOT explicitly named by the user, prune that ghost entry cleanly.
             const prevEntries = parseCanonicalPlanFiles(s.files || "", getCwd());
             let merged = parsed;
             if (prevEntries.length > parsed.length) {
@@ -4908,7 +5000,16 @@ export class Agent {
               }
               const overlaps = parsed.some((ne) => prevEntries.some((pe) => matchesPlanEntry(pe.key, ne.key, prevBaseCounts)));
               if (overlaps) {
-                merged = prevEntries.map((pe) => ({ ...pe }));
+                const kept: typeof prevEntries = [];
+                for (const pe of prevEntries) {
+                  const inNew = parsed.some((ne) => matchesPlanEntry(pe.key, ne.key, prevBaseCounts));
+                  const written = sessionEntries.some((se) => matchesPlanEntry(pe.key, se.key, prevBaseCounts));
+                  const isUnwrittenPending = pe.status === "pending" && !written;
+                  if (inNew || !isUnwrittenPending || parsed.length < 2 || isExplicitlyRequestedFile(pe.key)) {
+                    kept.push({ ...pe });
+                  }
+                }
+                merged = kept;
                 for (const ne of parsed) {
                   const idx = merged.findIndex((pe) => matchesPlanEntry(pe.key, ne.key, prevBaseCounts));
                   if (idx >= 0) merged[idx].status = ne.status;

@@ -23,6 +23,7 @@ const PLACEHOLDER_ISSUE_RE =
   /^(?:none(?:\s+yet|\s+so\s+far|\s+currently)?|n\/a|null|nil|no(?:\s+(?:open\s+|blocking\s+|current\s+)?issues?(?:\s+yet)?)?|nothing(?:\s+yet)?|empty|-+|—+|لا\s*يوجد(?:\s+حالياً|\s+حاليًا|\s+بعد)?|لا)\.?\s*$/i;
 
 const TERMINAL_DONE_RE = /^(?:verified|done|pass(?:ed)?|complete(?:d)?|finished)$/i;
+const SKIPPED_REMOVED_RE = /^(?:skipped|removed|omitted|dropped|merged|consolidated|n\/a)$/i;
 
 /** Strip workspace prefix + markdown/list decorations from a raw file path. */
 export function normalizePlanPath(raw: string, workspace?: string): string {
@@ -159,6 +160,9 @@ function canonicalizeStatus(rest: string, checkboxDone: boolean): string {
   const r = String(rest || "").trim();
   const low = r.toLowerCase();
   if (/(?:fail|red|error|broken|blocked)/i.test(low)) return r;
+  if (/^(?:skipped|removed|omitted|dropped|merged|consolidated|n\/a)\b/i.test(low)) {
+    return /^removed\b/i.test(low) ? "removed" : "skipped";
+  }
   if (checkboxDone || /^(?:verified|done|pass(?:ed)?|complete(?:d)?|finished)\b/i.test(low)) {
     return /^done\b/i.test(low) ? "done" : "verified";
   }
@@ -283,6 +287,11 @@ export function matchesPlanEntry(
   return false;
 }
 
+export function isSkippedOrRemovedStatus(status: string): boolean {
+  return SKIPPED_REMOVED_RE.test(String(status || "").trim());
+}
+
 export function isTerminalDoneStatus(status: string): boolean {
-  return TERMINAL_DONE_RE.test(String(status || "").trim());
+  const s = String(status || "").trim();
+  return TERMINAL_DONE_RE.test(s) || SKIPPED_REMOVED_RE.test(s);
 }
