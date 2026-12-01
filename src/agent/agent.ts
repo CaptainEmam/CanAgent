@@ -3791,6 +3791,17 @@ export class Agent {
               if (/\b(?:no|zero|0|without)(?:\s+(?:other|further|new|real|major|critical|blocking))?\s*$/i.test(prefix)) {
                 continue;
               }
+              // Package 17 Phase B: if Reviewer started with `ISSUES FOUND:` and
+              // explicitly retracted it later in the same response (e.g. `Final verdict: PASS`
+              // or `no actual bugs` / `no real issues`), treat final verdict as PASS.
+              const tail = output.slice((m.index ?? 0) + m[0].length);
+              const retractedToPass =
+                /(?:^|\n|\.\s+)(?:final\s+verdict\s*:\s*)?PASS\b(?:\s*[:.!—-]|$)/i.test(tail) ||
+                /\bverdict\s*:\s*PASS\b/i.test(tail) ||
+                /\bno\s+(?:actual|real|blocking|remaining|genuine)\s+(?:bugs?|issues?|defects?|problems?)\b/i.test(tail);
+              if (retractedToPass) {
+                continue;
+              }
               return true;
             }
             return false;

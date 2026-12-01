@@ -296,6 +296,15 @@ export function hasExplicitReviewerVerdict(text: string): boolean {
     .replace(/<function=[\s\S]*?(?:<\/function>|$)/gi, "")
     .trim();
   if (!stripped) return false;
+  // Package 17 Phase B: reject unresolved thinking-out-loud drafts ("Let me
+  // re-check...", "Actually, let me...") even if they mention PASS / ISSUES FOUND.
+  if (
+    /\b(?:let\s+me\s+(?:re-?check|check|verify|inspect|look\s+at|double-?check)|wait,?\s+let\s+me|actually,?\s+(?:let\s+me|i\s+(?:need|should)\s+(?:to\s+)?(?:check|verify|inspect)))\b/i.test(
+      stripped,
+    )
+  ) {
+    return false;
+  }
   return /\b(?:PASS|ISSUES?\s+FOUND)\b/i.test(stripped);
 }
 
@@ -352,7 +361,8 @@ export function createReviewerSubagent(opts: ReviewerOpts): { run(): Promise<Sub
     `without invoking real handlers, rendering, or state transitions (so broken widget APIs like CTkImage on Canvas, ` +
     `missing colorchooser imports, or invalid dialog options go undetected), flag ISSUES FOUND so constructor, widget, ` +
     `and runtime wiring bugs are caught by real execution rather than assumed by reading. ` +
-    `Available tools: ${revNames}. You CANNOT modify files. End with a crisp verdict: PASS (no issues) or ISSUES FOUND with exact file:line findings.`;
+    `Available tools: ${revNames}. You CANNOT modify files. End with a crisp verdict: PASS (no issues) or ISSUES FOUND with exact file:line findings. ` +
+    `Do NOT write PASS: or ISSUES FOUND: until you have finalized your decision. Do NOT include phrases like 'Let me re-check...' or 'Actually...' in the same response as your verdict.`;
 
   const execCall = async (name: string, args: Record<string, unknown>): Promise<string> => {
     const tool = revTools.find((t) => t.spec.name === name);
