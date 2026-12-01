@@ -2357,6 +2357,7 @@ export class Agent {
     let unverifiedConcludeNudges = 0;
     let uiVerifyNudges = 0;
     let taskPlanNudges = 0;
+    let unverifiedEditStreak = 0;
     let detectedUi: DetectedUiApp = { surface: "none", entryFile: "" };
     let reviewCalledThisTurn = false;
     let reviewNudgedThisTurn = false;
@@ -3249,6 +3250,7 @@ export class Agent {
           o.includes("REFLECTION GATE") ||
           o.includes("FILE LOCKED:") ||
           o.includes("EDIT FROZEN:") ||
+          o.includes("EDIT NO-OP:") ||
           o.includes("TASK COMPLETE (supervisor)");
         if (!blockedByGate && (c.name === "write" || c.name === "edit") && typeof c.args.path === "string") {
           touched.push(c.args.path);
@@ -3524,6 +3526,27 @@ export class Agent {
       const roundIsPureCreate =
         roundOutputs.length > 0 && roundOutputs.every((o) => /^Created\s/.test(o));
       const isChurnRound = !roundIsPureCreate && (roundHasFailure || roundHasSyntaxError || hadPriorFailure || roundIsOverwriteOnly);
+      // Package 14 Phase C (Early Verification Nudge): when tests are red
+      // (hadPriorFailure) and the model stacks 2 consecutive real edit rounds
+      // without running a test in between, inject a lightweight verification tip.
+      {
+        const ranVerifyThisRound = roundCalls.some(
+          (c) =>
+            c.name === "run_tests" ||
+            (c.name === "bash" && typeof c.args.command === "string" && VERIFICATION_CMD_RE.test(c.args.command)),
+        );
+        if (verifiedGreenThisRound || ranVerifyThisRound) {
+          unverifiedEditStreak = 0;
+        } else if (touched.length > 0 && hadPriorFailure) {
+          unverifiedEditStreak++;
+          if (unverifiedEditStreak === 2 && !this.reflectionPending) {
+            this.pushToolResult(
+              "protocol",
+              "[tip: 2 consecutive unverified edits while tests are failing — run a targeted test check (e.g. pytest -x) now before stacking another edit.]",
+            );
+          }
+        }
+      }
       // A1-2 — edit-churn circuit breaker (ChurnBreaker, agent/guards.ts):
       // pause the churn at 3 same-file failures, strategy-redirect at 6.
       // Only a REAL passing verification (verifiedGreenThisRound) resets churn —

@@ -1038,8 +1038,8 @@ async function editImplUnlocked(abs: string, p: string, oldStr: string, newStr: 
   if (secErr) throw new ToolError(secErr);
   if (oldStr === newStr) throw new ToolError(
     "EDIT NO-OP: oldString and newString are IDENTICAL — the change you are attempting is ALREADY in place in the file " +
-    "(or your edit contains no real modification). Verify with a quick read/grep, then move to your NEXT concrete step. " +
-    "If you truly intend to change something, the new text must actually differ from the old text. Your file was NOT modified.",
+    "(or your edit contains no real modification). " +
+    "Your file was NOT modified — do NOT re-run pytest/tests on unchanged code; compare the target line with read and send a genuinely different newString.",
   );
   let content: string;
   try {
@@ -1538,7 +1538,7 @@ async function semanticEditUnlocked(
   if (hook) throw new ToolError(hook);
   if (oldStr === newStr) {
     throw new ToolError(
-      "EDIT NO-OP: oldString and newString are IDENTICAL — verify with a quick read/grep, then move to your NEXT concrete step. Your file was NOT modified.",
+      "EDIT NO-OP: oldString and newString are IDENTICAL — Your file was NOT modified — do NOT re-run pytest/tests on unchanged code; compare the target line with read and send a genuinely different newString.",
     );
   }
   const stat = await fsp.stat(abs).catch(() => null);
