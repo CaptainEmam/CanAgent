@@ -80,6 +80,7 @@ import {
   CHAT_ONLY_RE,
   REFLECTION_REQUIRED,
   isReflectionDeposit,
+  extractErrorFingerprint,
 } from "./guards";
 // ROADMAP 2.3: the <mtool> parser family moved verbatim to toolparse.ts (pure
 // module, shared with the read-only subagent). Re-exported for every existing
@@ -3126,7 +3127,8 @@ export class Agent {
             !roundOutputs[i].startsWith("NO TEST FRAMEWORK DETECTED") &&
             verificationOutputOk(roundOutputs[i]),
         );
-        const rfVerdict = guards.roundFailure.observe(sig, allFailed, verifiedThisRound);
+        const errorFp = allFailed ? extractErrorFingerprint(roundOutputs) : "";
+        const rfVerdict = guards.roundFailure.observe(sig, allFailed, verifiedThisRound, errorFp);
         for (const ev of rfVerdict.events) {
           if (ev.type === "inject") {
             let text = ev.text;
@@ -3148,6 +3150,21 @@ export class Agent {
           }
         }
         if (rfVerdict.stop) {
+          // Package 12 Phase A: record the final test-failure summary in Task Plan
+          // BEFORE early return so `Open issue` reflects the real failure (e.g.
+          // `Tests failed: 1 failed`) instead of stale `Verification failed`.
+          const failedVerifyNow = roundCalls.some(
+            (c, i) =>
+              isVerifyCall(c) &&
+              roundOutputs[i] !== undefined &&
+              !roundOutputs[i].startsWith("NO TEST FRAMEWORK DETECTED") &&
+              !roundOutputs[i].includes("already ran successfully") &&
+              !isNonFailureRefusal(roundOutputs[i]) &&
+              !verificationOutputOk(roundOutputs[i]),
+          );
+          if (failedVerifyNow) {
+            this.markTaskTestFailure(roundOutputs, roundCalls);
+          }
           if (rfVerdict.repeat) this.lockCollapsed();
           else this.lockStalled();
           return;
@@ -3177,9 +3194,21 @@ export class Agent {
       // EDIT-CHURN circuit breaker: N consecutive rounds editing the SAME
       // file with every run failing and no passing bash in between = blind
       // fixing. Pause the churn; force one diagnostic before the next edit.
+      // Package 12 Phase A: exclude guard-blocked attempts (REFLECTION GATE /
+      // FILE LOCKED / EDIT FROZEN) so blocked edits never poison ChurnBreaker
+      // or immediately re-arm Reflection Gate right after acceptance.
       const touched: string[] = [];
-      for (const c of roundCalls) {
-        if ((c.name === "write" || c.name === "edit") && typeof c.args.path === "string") touched.push(c.args.path);
+      for (let i = 0; i < roundCalls.length; i++) {
+        const c = roundCalls[i];
+        const o = roundOutputs[i] ?? "";
+        const blockedByGate =
+          o.includes("REFLECTION GATE") ||
+          o.includes("FILE LOCKED:") ||
+          o.includes("EDIT FROZEN:") ||
+          o.includes("TASK COMPLETE (supervisor)");
+        if (!blockedByGate && (c.name === "write" || c.name === "edit") && typeof c.args.path === "string") {
+          touched.push(c.args.path);
+        }
       }
       const bashSucceeded = bashSucceededIn(roundOutputs); // Phase 2: evidence.ts
       // turn-scoped verification ledger (phantom-polish lock): ONLY a
@@ -3448,7 +3477,9 @@ export class Agent {
       const roundHasSyntaxError = roundOutputs.some((o) => o.includes("syntax check FAILED"));
       const roundIsOverwriteOnly =
         roundOutputs.length > 0 && roundOutputs.every((o) => /^Overwrote\s/.test(o));
-      const isChurnRound = roundHasFailure || roundHasSyntaxError || hadPriorFailure || roundIsOverwriteOnly;
+      const roundIsPureCreate =
+        roundOutputs.length > 0 && roundOutputs.every((o) => /^Created\s/.test(o));
+      const isChurnRound = !roundIsPureCreate && (roundHasFailure || roundHasSyntaxError || hadPriorFailure || roundIsOverwriteOnly);
       // A1-2 — edit-churn circuit breaker (ChurnBreaker, agent/guards.ts):
       // pause the churn at 3 same-file failures, strategy-redirect at 6.
       // Only a REAL passing verification (verifiedGreenThisRound) resets churn —
@@ -4641,6 +4672,10 @@ export class Agent {
           this.reflectionBlocks = 0;
           this.ui.warn("⚠ reflection gate opened after 3 blocked attempts — proceeding with mutation");
         } else {
+          // Package 12 Phase A: count guard-blocked mutation attempts against W2
+          // so ANALYSIS PARALYSIS ("4 rounds with ZERO tool execution") never
+          // fires falsely while Reflection Gate is actively blocking edits.
+          this.lastToolRound = this.roundCounter;
           this.reflectionBlocks++;
           putResult(REFLECTION_REQUIRED);
           this.ui.toolError(call.name, "reflection gate: analysis required before write/edit");

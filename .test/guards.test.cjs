@@ -8,6 +8,7 @@ const {
   CommandLoopGuard, HangGuard, RoundFailureGuard, ChurnBreaker, DupStreakGuard,
   MalformedGuard, RefusalChallengeGuard, AdvisoryGuard, STRUCTURAL_EDIT_FEEDBACK,
   HANG_FAST_FAIL_MS, REPEAT_FEEDBACK, PERSISTENT_FAILURE_FEEDBACK, firstErrorExcerpt,
+  extractErrorFingerprint,
 } = require("../dist/agent/guards.js");
 const { formatKillExit } = require("../dist/tools/index.js");
 
@@ -177,6 +178,54 @@ const OK_OUT = "stdout:\nhello\nexit code: 0 (success)";
   rv = rf4.observe("diagSig", false); // successful non-verification bash
   assert(!rv.events.length, "roundfail: passing diagnostic holds silently");
   assert(rf4.observe("f2", true).events.length === 0, "roundfail: streak held at 3 after diagnostic (not reset)");
+
+  // (q3) RoundFailureGuard — PROGRESSIVE FAILURES (Package 12 Phase A TDD):
+  // When consecutive failures carry DISTINCT `file:line + Exception Type`
+  // fingerprints (real multi-file refactor progress: auth.py:5 -> projects.py:14
+  // -> tasks.py:57 -> test_auth.py:12), do NOT kill the agent at round 12 —
+  // allow up to the 20-round progressive ceiling. Same fingerprint repeating
+  // still stops strictly at 12.
+  {
+    assert(typeof extractErrorFingerprint === "function", "progressive: extractErrorFingerprint is exported");
+    if (typeof extractErrorFingerprint === "function") {
+      const fp1 = extractErrorFingerprint([
+        "stdout:\napp\\api\\auth.py:5: in <module>\nE   ImportError: cannot import name 'authenticate_user'\nexit code: 1 (FAILED)",
+      ]);
+      const fp2 = extractErrorFingerprint([
+        "stdout:\napp\\api\\auth.py:5: in <module>\nE   NameError: name 'x' is not defined\nexit code: 1 (FAILED)",
+      ]);
+      const fp3 = extractErrorFingerprint([
+        "stdout:\n  File \"C:\\ws\\app\\api\\projects.py\", line 14, in <module>\nTypeError: bad dep\nexit code: 1 (FAILED)",
+      ]);
+      assert(fp1.includes("auth.py:5") && fp1.includes("ImportError"), `progressive: fingerprint combines file:line + Exception (got: ${fp1})`);
+      assert(fp1 !== fp2, `progressive: same file:line with different Exception produces distinct fingerprint (${fp1} vs ${fp2})`);
+      assert(fp3.includes("projects.py:14") && fp3.includes("TypeError"), `progressive: parses standard Python Traceback File/line + Exception (got: ${fp3})`);
+    }
+
+    const rfProg = new RoundFailureGuard();
+    const steps = Array.from({ length: 20 }, (_, i) => `app/api/mod_${i}.py:${10 + i}|${i % 2 === 0 ? "ImportError" : "AssertionError"}`);
+    let stoppedBefore20 = false;
+    let rv12 = null;
+    let rv19 = null;
+    let rv20 = null;
+    for (let i = 0; i < 20; i++) {
+      const v = rfProg.observe("progSig_" + i, true, false, steps[i]);
+      if (i === 11) rv12 = v;
+      if (i === 18) rv19 = v;
+      if (i === 19) rv20 = v;
+      if (i < 19 && v.stop) stoppedBefore20 = true;
+    }
+    assert(rv12 && !rv12.stop, "progressive: 12th round with distinct file:line+Exception does NOT stop");
+    assert(!stoppedBefore20 && rv19 && !rv19.stop, "progressive: distinct progressive failures survive through round 19");
+    assert(rv20 && rv20.stop === true, "progressive: stops cleanly at the 20-round progressive ceiling");
+
+    const rfStuck = new RoundFailureGuard();
+    let rvStuck12 = null;
+    for (let i = 0; i < 12; i++) {
+      rvStuck12 = rfStuck.observe("stuckSig_" + i, true, false, "app/api/tasks.py:57|ImportError");
+    }
+    assert(rvStuck12 && rvStuck12.stop === true, "progressive: SAME file:line+Exception repeating still stops strictly at 12");
+  }
 
   // (r) ChurnBreaker — 3 same-file failures → pause once; 6 → redirect
   const cb = new ChurnBreaker();

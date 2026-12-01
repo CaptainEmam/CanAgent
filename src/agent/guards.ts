@@ -212,8 +212,72 @@ export interface RoundFailureVerdict {
   repeat: boolean;
 }
 
+/** Package 12 Phase A (Progressive Failures): extract a canonical
+ *  `file:line|ExceptionType` fingerprint from round tool outputs so
+ *  RoundFailureGuard can distinguish genuine forward refactor progress
+ *  (e.g. auth.py:5|ImportError -> projects.py:14|ImportError -> tasks.py:57|ImportError)
+ *  from being stuck on the exact same error. */
+export function extractErrorFingerprint(outputs: string[]): string {
+  const joined = outputs.join("\n");
+  if (!joined.trim()) return "";
+
+  const normLoc = (rawFile: string, line: string): string => {
+    const clean = rawFile.replace(/\\/g, "/").replace(/^["']|["']$/g, "").trim();
+    const segs = clean.split("/").filter(Boolean);
+    const short = segs.slice(-2).join("/") || clean;
+    return `${short}:${line}`;
+  };
+
+  // 1) Extract deepest workspace file:line location
+  let loc = "";
+  const pyTraceFrames: Array<{ file: string; line: string; isLib: boolean }> = [];
+  for (const m of joined.matchAll(/File\s+"([^"\r\n]+)",\s*line\s+(\d+)/g)) {
+    const f = m[1];
+    pyTraceFrames.push({ file: f, line: m[2], isLib: /site-packages|dist-packages|[\\/]lib[\\/]/i.test(f) });
+  }
+  const preferredPy = [...pyTraceFrames].reverse().find((x) => !x.isLib) ?? pyTraceFrames[pyTraceFrames.length - 1];
+  if (preferredPy) {
+    loc = normLoc(preferredPy.file, preferredPy.line);
+  }
+  if (!loc) {
+    const colonFrames: Array<{ file: string; line: string; isLib: boolean }> = [];
+    for (const m of joined.matchAll(/(?:^|[\s(])([A-Za-z0-9_./\\-]+\.(?:py|ts|tsx|js|jsx|mjs|cjs|go|rs|java|cs|cpp|c)):(\d+)(?::|\b)/gm)) {
+      const f = m[1];
+      if (/^https?:/i.test(f)) continue;
+      colonFrames.push({ file: f, line: m[2], isLib: /site-packages|node_modules|dist-packages/i.test(f) });
+    }
+    const preferredColon = [...colonFrames].reverse().find((x) => !x.isLib) ?? colonFrames[colonFrames.length - 1];
+    if (preferredColon) {
+      loc = normLoc(preferredColon.file, preferredColon.line);
+    }
+  }
+  if (!loc) {
+    const failedNode = /FAILED\s+([^\s:]+(?:::[^\s]+)+)/.exec(joined);
+    if (failedNode) loc = failedNode[1].replace(/\\/g, "/");
+  }
+
+  // 2) Extract concrete Exception / Error type (prefer the last real exception line)
+  let exc = "";
+  const excMatches = [...joined.matchAll(/\b([A-Z][A-Za-z0-9_]*(?:Error|Exception|Warning|Greenlet))\b\s*(?::|\(|$)/gm)];
+  for (let i = excMatches.length - 1; i >= 0; i--) {
+    const candidate = excMatches[i][1];
+    if (/DeprecationWarning|UserWarning|FutureWarning|PendingDeprecationWarning/i.test(candidate)) continue;
+    exc = candidate;
+    break;
+  }
+  if (!exc) {
+    if (/\b\d+\s+skipped\b/i.test(joined) && !/\b[1-9]\d*\s+passed\b/i.test(joined)) exc = "AllSkipped";
+    else if (/\bFAILED\b/.test(joined)) exc = "TestFailed";
+  }
+
+  if (loc && exc) return `${loc}|${exc}`;
+  return loc || exc;
+}
+
 export class RoundFailureGuard {
   private failStreak = 0;
+  private totalFailStreak = 0;
+  private lastErrorFp = "";
   private repeatFails = 0;
   private lastSig = "";
   /** the just-finished round was an identical repeat of the previous one
@@ -226,6 +290,8 @@ export class RoundFailureGuard {
 
   reset(): void {
     this.failStreak = 0;
+    this.totalFailStreak = 0;
+    this.lastErrorFp = "";
     this.repeatFails = 0;
     this.lastSig = "";
     this.lastPersistentAt = 0;
@@ -233,28 +299,46 @@ export class RoundFailureGuard {
 
   /** Transition for ONE finished round. `sig` = the round's call signature
    *  (name+args joined), `allFailed` = every output of the round failed,
-   *  `verified` = the round contained a PASSING verification-class command.
-   *  SESSION RCA 06/11: a mixed round (edit "succeeds" + red pytest) used to
-   *  RESET the streak, so a whole red-test loop never reached the threshold.
-   *  New semantics: verified → reset; allFailed → ++; mixed → HOLD. */
-  observe(sig: string, allFailed: boolean, verified = false): RoundFailureVerdict {
+   *  `verified` = the round contained a PASSING verification-class command,
+   *  `errorFingerprint` = optional `file:line|ExceptionType` (Package 12 Phase A):
+   *  distinct consecutive fingerprints indicate forward multi-file refactor
+   *  progress (resetting same-error streak while enforcing a hard 20-round
+   *  progressive ceiling); identical or missing fingerprints keep the strict
+   *  12-round stuck stop. */
+  observe(sig: string, allFailed: boolean, verified = false, errorFingerprint = ""): RoundFailureVerdict {
     const events: GuardEvent[] = [];
     if (verified && !allFailed) {
       this.reset();
       this.lastWasRepeat = false;
       return { stop: false, events, repeat: false };
     }
-    if (allFailed) this.failStreak++;
+    if (allFailed) {
+      this.totalFailStreak++;
+      const fp = String(errorFingerprint || "").trim();
+      if (fp && this.lastErrorFp && fp !== this.lastErrorFp) {
+        // Distinct `file:line + ExceptionType`: genuine forward refactor progress
+        this.failStreak = 1;
+        this.lastErrorFp = fp;
+      } else {
+        this.failStreak++;
+        if (fp) this.lastErrorFp = fp;
+      }
+    }
     // mixed round (neither verified nor allFailed): HOLD — no increment, no
     // reset (edits "succeeding" is not progress while the suite stays red).
     if (this.failStreak >= 12) {
       events.push({ type: "warn", text: "⚠ 12 consecutive all-failing rounds — stopped." });
       return { stop: true, events, repeat: this.lastWasRepeat };
     }
-    if (this.failStreak >= 6 && this.failStreak - this.lastPersistentAt >= 4) {
-      this.lastPersistentAt = this.failStreak;
+    if (this.totalFailStreak >= 20) {
+      events.push({ type: "warn", text: "⚠ 20 consecutive failing rounds (progressive ceiling reached) — stopped." });
+      return { stop: true, events, repeat: this.lastWasRepeat };
+    }
+    const persistentBasis = this.failStreak >= 6 ? this.failStreak : (this.totalFailStreak >= 10 ? this.totalFailStreak : 0);
+    if (persistentBasis >= 6 && persistentBasis - this.lastPersistentAt >= 4) {
+      this.lastPersistentAt = persistentBasis;
       events.push({ type: "inject", text: PERSISTENT_FAILURE_FEEDBACK });
-      events.push({ type: "warn", text: "⚠ " + this.failStreak + " consecutive failing rounds — diagnostic-first feedback sent" });
+      events.push({ type: "warn", text: "⚠ " + persistentBasis + " consecutive failing rounds — diagnostic-first feedback sent" });
     }
     const isRepeat = !!(sig && sig === this.lastSig && allFailed);
     this.lastWasRepeat = isRepeat;
