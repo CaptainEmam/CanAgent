@@ -112,6 +112,18 @@ async function ensureSession(opts: BrowserToolOpts): Promise<{ b: CdpBrowser; se
   return { b, sessionId, targetId };
 }
 
+/** Package 13 Phase A: run a page operation through CdpBrowser.withSessionRetry
+ *  so a stale/detached CDP session self-heals once transparently. */
+async function withPageSession<T>(
+  opts: BrowserToolOpts,
+  op: (b: CdpBrowser, sessionId: string, targetId: string) => Promise<T>,
+): Promise<{ result: T; b: CdpBrowser; sessionId: string; targetId: string }> {
+  const b = await ensureBrowser(opts);
+  const out = await b.withSessionRetry(currentTargetId ?? undefined, (sid, tid) => op(b, sid, tid));
+  currentTargetId = out.targetId;
+  return { ...out, b };
+}
+
 function pngDims(buf: Buffer): { width: number; height: number } {
   // PNG IHDR: bytes 16..20 width, 20..24 height (big-endian)
   return { width: buf.readUInt32BE(16), height: buf.readUInt32BE(20) };
@@ -136,8 +148,7 @@ export function makeBrowserTools(opts: BrowserToolOpts): Tool[] {
       if (!url) return { output: "ERROR: browser_navigate needs {\"url\":\"https://…\"}" };
       const denied = await connectGate(opts, ctx);
       if (denied) return { output: denied };
-      const { b, sessionId } = await ensureSession(opts);
-      const info = await b.navigate(sessionId, url);
+      const { result: info } = await withPageSession(opts, (b, sessionId) => b.navigate(sessionId, url));
       return { output: `navigated: ${info.title || "(untitled)"} — ${info.url}` };
     },
   });
@@ -157,11 +168,13 @@ export function makeBrowserTools(opts: BrowserToolOpts): Tool[] {
       // not after the content is already captured.
       const denied = await connectGate(opts, ctx);
       if (denied) return { output: denied };
-      const { b, sessionId, targetId } = await ensureSession(opts);
-      const snap = await b.captureDomSnapshot(sessionId);
+      const { result: { snap, health }, targetId } = await withPageSession(opts, async (b, sessionId) => {
+        const snap = await b.captureDomSnapshot(sessionId);
+        const health = await b.captureDomHealth(sessionId);
+        return { snap, health };
+      });
       refs = snap.refs;
       refsTargetId = targetId;
-      const health = await b.captureDomHealth(sessionId);
       const healthFmt = formatDomHealthReport(health);
       return {
         output: snap.text + "\n\n" + healthFmt.text,
@@ -201,13 +214,12 @@ export function makeBrowserTools(opts: BrowserToolOpts): Tool[] {
       if (refsTargetId !== currentTargetId) {
         return { output: "ERROR: refs belong to another tab — switch with browser_tabs select or take a new browser_snapshot." };
       }
-      const { b, sessionId } = await ensureSession(opts);
       const r = refs.get(n)!;
       if (args.hover === true) {
-        await b.hoverAt(sessionId, r.x, r.y);
+        await withPageSession(opts, (b, sessionId) => b.hoverAt(sessionId, r.x, r.y));
         return { output: `hovered [${n}] "${r.label.slice(0, 60)}" — run browser_snapshot to observe the result.` };
       }
-      await b.clickAt(sessionId, r.x, r.y);
+      await withPageSession(opts, (b, sessionId) => b.clickAt(sessionId, r.x, r.y));
       return { output: `clicked [${n}] "${r.label.slice(0, 60)}" — run browser_snapshot to observe the result.` };
     },
   });
@@ -252,23 +264,23 @@ export function makeBrowserTools(opts: BrowserToolOpts): Tool[] {
         if (!fs.existsSync(resolved)) {
           return { output: `ERROR: file_path does not exist: ${resolved}` };
         }
-        const { b, sessionId } = await ensureSession(opts);
         const r = refs.get(n)!;
-        await b.setFileInputAt(sessionId, r.x, r.y, resolved);
+        await withPageSession(opts, (b, sessionId) => b.setFileInputAt(sessionId, r.x, r.y, resolved));
         return { output: `attached file "${path.basename(resolved)}" to [${n}] — run browser_snapshot to observe.` };
       }
 
       const text = String(args.text ?? "");
       if (!text) return { output: "ERROR: browser_type needs {\"text\":\"…\"} (or {\"file_path\":\"…\",\"ref\":N})" };
-      const { b, sessionId } = await ensureSession(opts);
 
       // Dropdown selection (<select>)
       if (args.select === true) {
         if (!hasRef) return { output: "ERROR: browser_type select=true requires {\"ref\":N} of the <select> element." };
         const r = refs.get(n)!;
-        const chosen = await b.eval<string>(
-          sessionId,
-          `((x,y,val)=>{const el=document.elementFromPoint(x,y);const sel=el&&el.closest('select');if(!sel)return 'ERR:no-select';const low=String(val).toLowerCase();const opt=Array.from(sel.options).find(o=>o.value.toLowerCase()===low||o.text.trim().toLowerCase()===low||o.text.trim().toLowerCase().includes(low));if(!opt)return 'ERR:no-option';sel.value=opt.value;sel.dispatchEvent(new Event('input',{bubbles:true}));sel.dispatchEvent(new Event('change',{bubbles:true}));return 'OK:'+opt.text.trim();})(${Math.round(r.x)},${Math.round(r.y)},${JSON.stringify(text)})`,
+        const { result: chosen } = await withPageSession(opts, (b, sessionId) =>
+          b.eval<string>(
+            sessionId,
+            `((x,y,val)=>{const el=document.elementFromPoint(x,y);const sel=el&&el.closest('select');if(!sel)return 'ERR:no-select';const low=String(val).toLowerCase();const opt=Array.from(sel.options).find(o=>o.value.toLowerCase()===low||o.text.trim().toLowerCase()===low||o.text.trim().toLowerCase().includes(low));if(!opt)return 'ERR:no-option';sel.value=opt.value;sel.dispatchEvent(new Event('input',{bubbles:true}));sel.dispatchEvent(new Event('change',{bubbles:true}));return 'OK:'+opt.text.trim();})(${Math.round(r.x)},${Math.round(r.y)},${JSON.stringify(text)})`,
+          ),
         );
         if (String(chosen).startsWith("ERR:")) {
           return { output: `ERROR: could not select "${text}" on [${n}] (${chosen}).` };
@@ -276,19 +288,21 @@ export function makeBrowserTools(opts: BrowserToolOpts): Tool[] {
         return { output: `selected "${String(chosen).slice(3)}" on [${n}] — run browser_snapshot to observe.` };
       }
 
-      if (hasRef) {
-        const r = refs.get(n)!;
-        await b.clickAt(sessionId, r.x, r.y);
-      } else {
-        // no ref given → focus the page's first text field so the typing
-        // lands (live: navigate → type → Enter LOST the text on a fresh tab)
-        await b.eval(
-          sessionId,
-          "(()=>{const i=document.querySelector('input:not([type=hidden]):not([type=submit]):not([type=button]),textarea,[contenteditable=\"true\"]');if(i)i.focus();})()",
-        );
-      }
-      await b.insertText(sessionId, text);
-      if (args.submit === true) await b.pressKey(sessionId, "Enter");
+      await withPageSession(opts, async (b, sessionId) => {
+        if (hasRef) {
+          const r = refs.get(n)!;
+          await b.clickAt(sessionId, r.x, r.y);
+        } else {
+          // no ref given → focus the page's first text field so the typing
+          // lands (live: navigate → type → Enter LOST the text on a fresh tab)
+          await b.eval(
+            sessionId,
+            "(()=>{const i=document.querySelector('input:not([type=hidden]):not([type=submit]):not([type=button]),textarea,[contenteditable=\"true\"]');if(i)i.focus();})()",
+          );
+        }
+        await b.insertText(sessionId, text);
+        if (args.submit === true) await b.pressKey(sessionId, "Enter");
+      });
       return { output: `typed ${text.length} chars${args.submit ? " + Enter" : ""}.` };
     },
   });
@@ -308,8 +322,7 @@ export function makeBrowserTools(opts: BrowserToolOpts): Tool[] {
       if (denied) return { output: denied };
 
       if (!key) return { output: "ERROR: browser_key needs {\"key\":\"Enter\"}" };
-      const { b, sessionId } = await ensureSession(opts);
-      await b.pressKey(sessionId, key);
+      await withPageSession(opts, (b, sessionId) => b.pressKey(sessionId, key));
       return { output: `pressed ${key}.` };
     },
   });
@@ -332,12 +345,13 @@ export function makeBrowserTools(opts: BrowserToolOpts): Tool[] {
       if (denied) return { output: denied };
 
       const amount = Math.max(1, Math.min(50, Number(args.amount) || 5));
-      const { b, sessionId } = await ensureSession(opts);
-      const vp = await b.eval<{ w?: number; h?: number }>(
-        sessionId,
-        "({w: Math.round(window.innerWidth/2), h: Math.round(window.innerHeight/2)})",
-      );
-      const via = await b.scrollAt(sessionId, vp?.w ?? 640, vp?.h ?? 400, direction, amount);
+      const { result: via } = await withPageSession(opts, async (b, sessionId) => {
+        const vp = await b.eval<{ w?: number; h?: number }>(
+          sessionId,
+          "({w: Math.round(window.innerWidth/2), h: Math.round(window.innerHeight/2)})",
+        );
+        return b.scrollAt(sessionId, vp?.w ?? 640, vp?.h ?? 400, direction, amount);
+      });
       return { output: `scrolled ${direction} ${amount} notches (${via === "js" ? "js fallback" : "wheel"}) — browser_snapshot to observe.` };
     },
   });
@@ -355,8 +369,7 @@ export function makeBrowserTools(opts: BrowserToolOpts): Tool[] {
       // (in cdp mode the frame is the user's real session).
       const denied = await connectGate(opts, ctx);
       if (denied) return { output: denied };
-      const { b, sessionId } = await ensureSession(opts);
-      const img = await b.screenshot(sessionId, args.fullPage === true);
+      const { result: img } = await withPageSession(opts, (b, sessionId) => b.screenshot(sessionId, args.fullPage === true));
       const buf = Buffer.from(img.base64, "base64");
       const dir = path.join(opts.workspace(), ".canagent", "screenshots");
       fs.mkdirSync(dir, { recursive: true });
@@ -471,7 +484,6 @@ export function makeBrowserTools(opts: BrowserToolOpts): Tool[] {
       }
       const refPt = hasRef ? refs.get(refNum)! : null;
       const waitMs = Math.max(0, Math.min(10_000, Number(args.wait_ms) || 0));
-      const { b, sessionId } = await ensureSession(opts);
 
       const probeOnce = async (): Promise<{ ok: boolean; failures: string[]; passed: string[] }> => {
         const payload = JSON.stringify({
@@ -485,9 +497,10 @@ export function makeBrowserTools(opts: BrowserToolOpts): Tool[] {
           visible,
           enabled,
         });
-        const res = await b.eval<{ ok?: boolean; failures?: string[]; passed?: string[] }>(
-          sessionId,
-          `((q) => {
+        const { result: res } = await withPageSession(opts, (b, sessionId) =>
+          b.eval<{ ok?: boolean; failures?: string[]; passed?: string[] }>(
+            sessionId,
+            `((q) => {
             const failures = [];
             const passed = [];
             const bodyText = document.body ? (document.body.innerText || "") : "";
@@ -540,6 +553,7 @@ export function makeBrowserTools(opts: BrowserToolOpts): Tool[] {
             }
             return { ok: failures.length === 0, failures, passed };
           })(${payload})`,
+          ),
         );
         return {
           ok: res?.ok === true,
@@ -570,6 +584,8 @@ export function makeBrowserTools(opts: BrowserToolOpts): Tool[] {
 export function shutdownBrowser(): void {
   try { browser?.kill(); } catch { /* exit path */ }
   browser = null;
+  currentTargetId = null;
+  refsTargetId = null;
 }
 
 /** SIDE PANEL — make sure the managed browser is up (spawn/adopt) and a

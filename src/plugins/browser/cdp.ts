@@ -295,6 +295,13 @@ export function formatDomHealthReport(h: DomHealthReport): { text: string; hasCr
   };
 }
 
+/** True when a CDP error indicates the cached flattened sessionId/target
+ *  became stale (e.g. Chromium renderer swap on navigation or closed tab). */
+export function isStaleCdpSessionError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err ?? "");
+  return /Session with given id not found|Target closed|Inspected target navigated or closed|No target with given id found/i.test(msg);
+}
+
 export class CdpBrowser {
   private proc: ChildProcess | null = null;
   private ws: WsLike | null = null;
@@ -556,6 +563,9 @@ export class CdpBrowser {
             if (settled) return;
             settled = true;
             this.ws = ws;
+            // Any previous socket's flattened sessionIds are invalid on a fresh connection.
+            this.sessions.clear();
+            this.snapshotEnabled.clear();
             resolve();
           });
           ws.addEventListener("message", (ev) => this.onMessage(String(ev.data ?? "")));
@@ -692,12 +702,33 @@ export class CdpBrowser {
 
   async closeTab(targetId: string): Promise<void> {
     await this.httpJson(`/json/close/${targetId}`);
-    const sid = this.sessions.get(targetId);
-    if (sid) {
-      this.sessions.delete(targetId);
-      this.consoleErrors.delete(sid);
-      this.networkErrors.delete(sid);
-      this.dialogs.delete(sid);
+    this.invalidateSession(targetId);
+  }
+
+  /** Purge a cached flattened session (by targetId OR sessionId) along with its
+   *  domain/error state so the next ensurePageSession() performs a clean attach. */
+  invalidateSession(targetIdOrSessionId: string): void {
+    if (!targetIdOrSessionId) return;
+    let targetId: string | undefined;
+    let sessionId: string | undefined;
+    if (this.sessions.has(targetIdOrSessionId)) {
+      targetId = targetIdOrSessionId;
+      sessionId = this.sessions.get(targetIdOrSessionId);
+    } else {
+      sessionId = targetIdOrSessionId;
+      for (const [tid, sid] of this.sessions.entries()) {
+        if (sid === targetIdOrSessionId) {
+          targetId = tid;
+          break;
+        }
+      }
+    }
+    if (targetId) this.sessions.delete(targetId);
+    if (sessionId) {
+      this.snapshotEnabled.delete(sessionId);
+      this.consoleErrors.delete(sessionId);
+      this.networkErrors.delete(sessionId);
+      this.dialogs.delete(sessionId);
     }
   }
 
@@ -780,6 +811,16 @@ export class CdpBrowser {
       if (this.owned && sid) {
         void this.send("Page.handleJavaScriptDialog", { accept: type === "alert" }, sid, 3000).catch(() => {});
       }
+    });
+    // Package 13 Phase A: proactively purge cached sessions when Chromium
+    // detaches a session (e.g. cross-origin renderer swap on navigation) or
+    // destroys a target, preventing stale "Session with given id not found."
+    this.on("Target.detachedFromTarget", (params) => {
+      if (typeof params.sessionId === "string") this.invalidateSession(params.sessionId);
+      if (typeof params.targetId === "string") this.invalidateSession(params.targetId);
+    });
+    this.on("Target.targetDestroyed", (params) => {
+      if (typeof params.targetId === "string") this.invalidateSession(params.targetId);
     });
   }
 
@@ -898,6 +939,34 @@ export class CdpBrowser {
     if (!target) throw new ToolError("no page tabs open and the new tab did not materialize");
     const sessionId = await this.attach(target.targetId);
     return { sessionId, targetId: target.targetId };
+  }
+
+  /** Execute a page operation with bounded ONE-SHOT stale-session self-heal.
+   *  Uses an explicit `retried` boolean so a persistent detach/re-attach failure
+   *  can NEVER loop infinitely: at most 1 invalidate + re-attach + retry. */
+  async withSessionRetry<T>(
+    preferredTargetId: string | undefined,
+    operation: (sessionId: string, targetId: string) => Promise<T>,
+  ): Promise<{ result: T; sessionId: string; targetId: string }> {
+    let retried = false;
+    let current = await this.ensurePageSession(preferredTargetId);
+    for (;;) {
+      try {
+        const result = await operation(current.sessionId, current.targetId);
+        return { result, sessionId: current.sessionId, targetId: current.targetId };
+      } catch (err) {
+        if (retried || !isStaleCdpSessionError(err)) throw err;
+        retried = true;
+        this.invalidateSession(current.targetId);
+        this.invalidateSession(current.sessionId);
+        try {
+          current = await this.ensurePageSession(current.targetId);
+        } catch (reattachErr) {
+          const msg = reattachErr instanceof Error ? reattachErr.message : String(reattachErr);
+          throw new ToolError(`CDP session detached and re-attach failed: ${msg}`);
+        }
+      }
+    }
   }
 
   /* ── page operations ── */
