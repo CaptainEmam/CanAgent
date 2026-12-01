@@ -1110,7 +1110,10 @@ export class Agent {
   /** STRUCTURED REFLECTION: arm the gate; the telemetry event fires once per
    *  arming transition (re-arms while already pending stay silent). */
   private armReflection(): void {
-    if (!this.reflectionPending) this.ui.reflectionTriggered?.();
+    if (!this.reflectionPending) {
+      this.reflectionBlocks = 0;
+      this.ui.reflectionTriggered?.();
+    }
     this.reflectionPending = true;
   }
 
@@ -1305,20 +1308,22 @@ export class Agent {
         changed = true;
       }
     } else if (changed && (nextStatus === "created" || nextStatus === "edited")) {
-      // Auto-advance stale initial nextStep (Session 88 RCA 2026-11-30):
-      // when the model creates planned files without calling `plan` again,
-      // keep `Current step` truthful instead of frozen on Step 1 forever.
+      // Auto-advance stale initial nextStep (Session 88 RCA 2026-11-30) AND reset
+      // "All planned files verified" immediately whenever any file is created or
+      // edited afterward (80m session RCA TP#19: creating pytest.ini left nextStep
+      // falsely showing "All planned files verified").
       const pendingEntry = entries.find((e) => e.status === "pending");
       const curNextLow = String(s.nextStep || "").toLowerCase();
+      const wasAllVerified = curNextLow === "all planned files verified";
       const finishedMentioned = entries.some(
         (e) =>
           e.status !== "pending" &&
           (curNextLow.includes(e.key) || curNextLow.includes(e.key.split("/").pop() || "\0")),
       );
-      if (pendingEntry && (finishedMentioned || !curNextLow)) {
+      if (pendingEntry && (finishedMentioned || wasAllVerified || !curNextLow)) {
         const nextLabel = `Create ${pendingEntry.path}`;
         if (s.nextStep !== nextLabel) s.nextStep = nextLabel;
-      } else if (!pendingEntry && !s.openIssue && (finishedMentioned || !curNextLow)) {
+      } else if (!pendingEntry && !s.openIssue && (finishedMentioned || wasAllVerified || !curNextLow)) {
         const nextLabel = "Run verification tests";
         if (s.nextStep !== nextLabel) s.nextStep = nextLabel;
       }
@@ -1364,7 +1369,7 @@ export class Agent {
     const s = this.taskState;
     const joined = roundOutputs.join("\n");
     const summaryMatch =
-      /(\d+\s+failed(?:,\s*\d+\s+passed)?|\d+\s+errors?|Failed:\s*[1-9]\d*|FAILED\s*\([^)\n]{1,60}\))/i.exec(joined) ||
+      /([1-9]\d*\s+failed(?:,\s*\d+\s+passed)?|[1-9]\d*\s+errors?|Failed:\s*[1-9]\d*|FAILED\s*\([^)\n]{1,60}\))/i.exec(joined) ||
       /(AssertionError[^\n]{0,120}|ModuleNotFoundError[^\n]{0,120}|ImportError[^\n]{0,120}|SyntaxError[^\n]{0,120})/i.exec(joined);
     const failedFiles: string[] = [];
     for (const m of joined.matchAll(/FAILED\s+([^\s:]+?\.py)\b/g)) {
@@ -3223,6 +3228,7 @@ export class Agent {
           roundOutputs[i] !== undefined &&
           !roundOutputs[i].startsWith("NO TEST FRAMEWORK DETECTED") &&
           !isDupAlreadySucceeded(roundOutputs[i]) &&
+          !isNonFailureRefusal(roundOutputs[i]) &&
           !verificationOutputOk(roundOutputs[i]),
       );
       if (redVerifyThisRound) {
@@ -3352,10 +3358,10 @@ export class Agent {
           if (this.reviewerIssueOpen && this.failedTestFilesTurn.size === 0) {
             this.reviewerIssueOpen = false;
           }
-          // Package 8 (Session 3 RCA): clear stale test-failure openIssue as soon as
-          // unit/verification tests turn green — even while Tier-2 UI E2E is still pending
-          // (otherwise `OPEN ISSUE: Tests failed: ...` stays injected for 40+ rounds and
-          // makes the model re-run pytest in phantom regression loops).
+          // Package 8 + 10: clear stale test-failure openIssue as soon as
+          // unit/verification tests turn green — even while Tier-2 UI E2E is still pending.
+          // Defer taskPlanUpdated until after markTaskFilesDone so we emit ONE clean event.
+          let clearedOpenIssue = false;
           if (
             this.taskState &&
             this.failedTestFilesTurn.size === 0 &&
@@ -3363,9 +3369,13 @@ export class Agent {
             /^(?:Tests failed:|Verification failed\b|pytest\b)/i.test(this.taskState.openIssue || "")
           ) {
             this.taskState.openIssue = "";
-            this.ui.taskPlanUpdated?.({ ...this.taskState });
+            clearedOpenIssue = true;
           }
-          if (filesToMarkDone.length > 0) this.markTaskFilesDone(filesToMarkDone);
+          const markedAnyDone = filesToMarkDone.length > 0 ? this.updateTaskFileStatuses(filesToMarkDone, "done") : false;
+          if (markedAnyDone) {
+            this.ui.toolStatus("plan: verified files auto-marked done");
+          }
+          let updatedUiStep = false;
           if (uiE2EPending && this.taskState && this.failedTestFilesTurn.size === 0) {
             const uiStep =
               detectedUi.surface === "desktop-gui"
@@ -3373,8 +3383,11 @@ export class Agent {
                 : `Run live Web UI automation test on ${detectedUi.entryFile}`;
             if (this.taskState.nextStep !== uiStep) {
               this.taskState.nextStep = uiStep;
-              this.ui.taskPlanUpdated?.({ ...this.taskState });
+              updatedUiStep = true;
             }
+          }
+          if ((clearedOpenIssue && !markedAnyDone) || updatedUiStep) {
+            if (this.taskState) this.ui.taskPlanUpdated?.({ ...this.taskState });
           }
           // R7: red→green mid-turn = productive loop — extend the budget once
           // per red→green transition, ONLY for file-level/full-suite verifications
@@ -3439,24 +3452,30 @@ export class Agent {
       // NOT erase the churn streak while tests remain red (RCA 23/11).
       {
         const verdict = guards.churn.observe(verifiedGreenThisRound, touched, isChurnRound);
-        if (verdict.crossFileRedirect) {
+        if (verdict.crossFileRedirect && !this.reflectionPending) {
           // T5: the whack-a-mole crossed files — same-file tracking was blind
           // to it (8-round ImportError chain, session 06/11). Diagnostic-first
           // feedback in BOTH modes (advisory, never a stop).
-          // NO reflection arm here: arming the gate on every 5-unverified-edit
-          // streak would ping-pong a compliant model right after a deposit
-          // (S2/V8 contracts). The gate arms on same-file pause only.
+          // Package 10 (80m session RCA R064): skip when reflectionPending is
+          // already armed so we never inject competing "Run bash NOW" vs
+          // "Reply plain-text REFLECTION" directives in the same round.
           this.pushToolResult("protocol", CROSS_FILE_CHURN_FEEDBACK);
           this.ui.warn("⚠ 5 consecutive edit rounds without a passing verification (across files) — diagnostic-first feedback sent");
         }
         if (verdict.pauseNoteFile) {
-          this.pushToolResult("protocol", CHURN_PAUSE(verdict.pauseNoteFile) + "\n" + REFLECTION_REQUIRED);
-          this.ui.warn("⚠ " + guards.churn.count + " consecutive failed rounds on " + verdict.pauseNoteFile + " — diagnostic-first feedback sent");
-          // Arm on the one-shot per-file pause whenever the edit round is part
-          // of an active failure/red-test streak (roundHasFailure OR hadPriorFailure),
-          // so syntactically-valid blind edits while tests stay red also trigger
-          // a real reflection instead of slipping past with reflections=0 (RCA 23/11).
-          if (!identicalRepeat && (roundHasFailure || hadPriorFailure)) this.armReflection();
+          if (this.reflectionPending) {
+            // Reflection gate is already armed — do not inject a conflicting
+            // CHURN_PAUSE directive alongside REFLECTION GATE.
+            this.ui.warn("⚠ " + guards.churn.count + " consecutive failed rounds on " + verdict.pauseNoteFile + " — reflection gate already active");
+          } else {
+            this.pushToolResult("protocol", CHURN_PAUSE(verdict.pauseNoteFile) + "\n" + REFLECTION_REQUIRED);
+            this.ui.warn("⚠ " + guards.churn.count + " consecutive failed rounds on " + verdict.pauseNoteFile + " — diagnostic-first feedback sent");
+            // Arm on the one-shot per-file pause whenever the edit round is part
+            // of an active failure/red-test streak (roundHasFailure OR hadPriorFailure),
+            // so syntactically-valid blind edits while tests stay red also trigger
+            // a real reflection instead of slipping past with reflections=0 (RCA 23/11).
+            if (!identicalRepeat && (roundHasFailure || hadPriorFailure)) this.armReflection();
+          }
         }
         if (verdict.redirectFile) {
           // R5 (session RCA 10/11): ONE redirect did not stop the live session —
@@ -4468,7 +4487,11 @@ export class Agent {
         (this.harmonyFamily ? pythonHeredocBody(call.args.command) : null) ??
         (process.platform === "win32" ? extractMultilinePythonBody(call.args.command, getCwd()) : null);
       if (liftedPy) {
-        call = { name: "pyrun", args: { code: liftedPy } };
+        // Package 10 (80m session RCA R071/R078/R114): mutate `call` IN PLACE
+        // so `roundCalls[i]` in run() sees `pyrun` (never the raw bash payload
+        // containing `import pytest` that falsely triggered VERIFICATION_CMD_RE).
+        call.name = "pyrun";
+        call.args = { code: liftedPy };
       }
     }
     // HARMONY-ONLY pre-dispatch lifts (live 18:42: the model called
@@ -4587,12 +4610,18 @@ export class Agent {
         return;
       }
 
-      // STRUCTURED REFLECTION GATE (ADR-003 gap #2): after a churn verdict
-      // the model must deposit its analysis (isReflectionDeposit) before any
-      // further mutation. Reads/diagnostics stay allowed. Same contract as
-      // the plan gate: putResult + toolError + return — never a thrown
-      // ToolError at this level (it would escape the executor's try).
-      const gateMutating = call.name === "write" || call.name === "edit";
+      // STRUCTURED REFLECTION GATE (ADR-003 gap #2 + Package 10 80m RCA):
+      // after a churn verdict the model must deposit its analysis (isReflectionDeposit)
+      // before any further mutation — including `pyrun` scripts that write files
+      // via `open(..., 'w')` / `write_text` (preventing gate bypass). Reads and
+      // read-only diagnostics stay allowed. Safety valve: after 3 consecutive
+      // blocks without compliance, open the gate honestly (mirrors Plan Gate)
+      // so a confused model can never deadlock forever.
+      const isPyrunFileWrite =
+        call.name === "pyrun" &&
+        typeof call.args.code === "string" &&
+        /(?:\bopen\s*\([^)\n]*,\s*['"][wa+]|\bwrite_text\s*\(|\bwrite_bytes\s*\()/i.test(call.args.code);
+      const gateMutating = call.name === "write" || call.name === "edit" || isPyrunFileWrite;
       if (this.reflectionPending && gateMutating) {
         // INLINE REFLECTION ACCEPTANCE (RCA 2026-11-23): if the model already
         // wrote a qualifying REFLECTION: (HYPOTHESIS + ROOT CAUSE + PLAN) right
@@ -4601,7 +4630,12 @@ export class Agent {
         const roundProse = (this.activeScanRef?.acc ?? "").replace(TOOL_BLOCK_RE, "").trim();
         if (roundProse && isReflectionDeposit(roundProse)) {
           this.reflectionPending = false;
+          this.reflectionBlocks = 0;
           this.ui.warn("✓ reflection deposit accepted (inline) — write/edit gate open");
+        } else if (this.reflectionBlocks >= 3) {
+          this.reflectionPending = false;
+          this.reflectionBlocks = 0;
+          this.ui.warn("⚠ reflection gate opened after 3 blocked attempts — proceeding with mutation");
         } else {
           this.reflectionBlocks++;
           putResult(REFLECTION_REQUIRED);
@@ -5116,17 +5150,17 @@ export class Agent {
         if (typeof call.args.path === "string") {
           const np = normPath(call.args.path);
           if (np) {
-            const isCreated = /^Created\s/.test(result.output) || this.sessionFiles.get(np) === "created";
-            // KV-cache hygiene (RCA 2026-11-30): do NOT rebuild history[0]
-            // mid-turn on file creation — that invalidates 100% of KV cache
-            // from token 0, while newly created files are already visible in
-            // the write tool result and SESSION FILES ON DISK in the tail
-            // [TASK STATE] anchor. Next turn (step === 0), mode switches, and
-            // compaction still refresh the full WORKSPACE MAP.
-            this.sessionFiles.set(np, isCreated ? "created" : "edited");
+            // Package 10 (80m session Task Plan RCA): separate the THIS-CALL
+            // action (`justCreated`) from session-wide origin (`sessionFiles`).
+            // Previously `isCreated` stayed true forever for any file created
+            // earlier in the session, so `updateTaskFileStatuses` received
+            // "created" instead of "edited" and NEVER downgraded verified files!
+            const justCreated = call.name === "write" && /^Created\s/.test(result.output);
+            const isSessionCreated = justCreated || this.sessionFiles.get(np) === "created";
+            this.sessionFiles.set(np, isSessionCreated ? "created" : "edited");
             this.filesWrittenTurn.add(np);
             this.readFileCountTurn.delete(np); // file changed → fresh reads allowed
-            this.updateTaskFileStatuses([np], isCreated ? "created" : "edited");
+            this.updateTaskFileStatuses([np], justCreated ? "created" : "edited");
             // Capture compact diff hunk for the isolated Reviewer (non-git workspaces)
             const diffRows = Array.isArray((result.meta as { diff?: unknown } | undefined)?.diff)
               ? ((result.meta as { diff: Array<{ k?: string; o?: number; n?: number; t?: string }> }).diff)

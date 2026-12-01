@@ -738,11 +738,11 @@ export class AdvisoryGuard {
  * الفرض + السبب الجذري + الخطة (الصياغة العربية مقبولة). القراءات وتشخيصات
  * bash تبقى مفتوحة عشان التحليل يتأصل في مخرجات حقيقية. ── */
 export const REFLECTION_REQUIRED =
-  "REFLECTION GATE: your next write/edit is BLOCKED. Reply FIRST with a plain-text structured analysis — one message starting with \"REFLECTION:\" covering ALL three:\n" +
+  "REFLECTION GATE (FILE NOT MODIFIED — CALL NOT EXECUTED): your next write/edit is BLOCKED until you reply FIRST with a plain-text structured analysis — one message starting with \"REFLECTION:\" covering ALL three:\n" +
   "1. HYPOTHESIS: what you have tried so far and why each attempt failed.\n" +
   "2. ROOT CAUSE: the most likely actual reason behind these failures.\n" +
   "3. PLAN: the concrete alternative you will apply in your next edit.\n" +
-  "Reads and bash diagnostics stay allowed — ground the analysis in their real output. Your call was NOT executed.";
+  "Reads and bash diagnostics stay allowed — ground the analysis in their real output. Your file was NOT modified.";
 
 export function isReflectionDeposit(text: string): boolean {
   if (!/REFLECTION/i.test(text)) return false;

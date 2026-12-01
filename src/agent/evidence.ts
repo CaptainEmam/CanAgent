@@ -29,9 +29,13 @@ export const PYTHON_LOCAL_HTTP_RE =
  *  `urllib.request`/`requests.get` against `127.0.0.1`/`localhost`). An
  *  arbitrary script run (`python _runner.py` printing diagnostics) is NOT
  *  verification: the live session locked finished files as "verified" after
- *  such a diagnostic passed while the test suite was RED, blocking the fix. */
+ *  such a diagnostic passed while the test suite was RED, blocking the fix.
+ *  Package 10 (80m session RCA): anchor verification verbs at COMMAND POSITION
+ *  (start of string or after &&/||/;/|, optional env vars, optional python -m /
+ *  npx / uv run / poetry run) so inline code like `python -c "import pytest..."`
+ *  can NEVER hijack VERIFICATION_CMD_RE and trigger bogus red→green passes. */
 export const VERIFICATION_CMD_RE =
-  /\b(pytest|py\.test|unittest|nose2|tox|vitest|jest|mocha|playwright test|npm (?:run |ci )?test|yarn test|pnpm test|node --test|node --check|cargo test|go test|gradle test|mvn test|dotnet test|make test|compileall|py_compile|tsc|ruff check|eslint|mypy|flake8|(?:npm|yarn|pnpm) (?:run )?(?:typecheck|check|lint|build)|(?:vite|next|nuxt|webpack|esbuild|rollup) build)\b|\bnode\s+\S*test\S*|\bpython(?:3(?:\.\d+)?)?\s+["']?(?:[^\s"'&|;]*[\\/])?(?:test_[^\s\\/"'&|;]*\.py|[^\s\\/"'&|;]+_test\.py|runtests\.py)["']?(?=[\s&|;]|$)|\b(?:curl|iwr|Invoke-WebRequest)\b[^\n]*(?:127\.0\.0\.1|localhost|\[::1\])|\bpython(?:3(?:\.\d+)?)?\b[^\n]*(?:urllib\.request|urlopen|requests\.get|http\.client|httpx\.get)[^\n]*(?:127\.0\.0\.1|localhost|\[::1\])/i;
+  /(?:^|(?:&&|\|\||[;&|])\s*)(?:(?:[A-Za-z_]\w*=\S+\s+)*)(?:(?:python(?:3(?:\.\d+)?)?|py)\s+-m\s+|(?:npx|uv\s+run|poetry\s+run)\s+)?(?:pytest|py\.test|unittest|nose2|tox|vitest|jest|mocha|playwright test|npm (?:run |ci )?test|yarn test|pnpm test|node --test|node --check|cargo test|go test|gradle test|mvn test|dotnet test|make test|compileall|py_compile|tsc|ruff check|eslint|mypy|flake8|(?:npm|yarn|pnpm) (?:run )?(?:typecheck|check|lint|build)|(?:vite|next|nuxt|webpack|esbuild|rollup) build)\b|(?:^|(?:&&|\|\||[;&|])\s*)(?:(?:[A-Za-z_]\w*=\S+\s+)*)(?:node\s+\S*test\S*|python(?:3(?:\.\d+)?)?\s+["']?(?:[^\s"'&|;]*[\\/])?(?:test_[^\s\\/"'&|;]*\.py|[^\s\\/"'&|;]+_test\.py|runtests\.py)["']?(?=[\s&|;]|$)|(?:curl|iwr|Invoke-WebRequest)\b[^\n]*(?:127\.0\.0\.1|localhost|\[::1\])|python(?:3(?:\.\d+)?)?\b[^\n]*(?:urllib\.request|urlopen|requests\.get|http\.client|httpx\.get)[^\n]*(?:127\.0\.0\.1|localhost|\[::1\]))/i;
 
 /** R2 (session RCA 10/11): read-only diagnostic commands may be re-run
  *  legitimately — after editing a script, re-running the SAME pytest (or an
@@ -85,14 +89,22 @@ export function exitOk(output: string): boolean {
 
 /** True ONLY when a verification command both exited 0 AND shows no test/error
  *  failure signatures (guards against `pytest ... | findstr FAILED` where the
- *  pipe's last command exits 0 while pytest actually failed). */
+ *  pipe's last command exits 0 while pytest actually failed) AND did NOT report
+ *  a zero-passed / all-skipped test run (e.g. `32 skipped` or `collected 0 items`,
+ *  which exits 0 in pytest without verifying any code — 80m session RCA R034). */
 export function verificationOutputOk(output: string): boolean {
-  return (
-    exitOk(output) &&
-    !/(?:===+\s*(?:FAILURES|ERRORS)\s*===+|\bFAILED\s*\(|\bFAILED\b|\bAssertionError\b|Traceback \(most recent call last\):|\b(?:ConnectionRefusedError|HTTPError|URLError)\b|\bStatus:\s*[45]\d\d\b|HTTP\/[\d.]+\s+[45]\d\d\b)/i.test(
+  if (!exitOk(output)) return false;
+  if (
+    /(?:===+\s*(?:FAILURES|ERRORS)\s*===+|\bFAILED\s*\(|\bFAILED\b|\bAssertionError\b|Traceback \(most recent call last\):|\b(?:ConnectionRefusedError|HTTPError|URLError)\b|\bStatus:\s*[45]\d\d\b|HTTP\/[\d.]+\s+[45]\d\d\b)/i.test(
       output,
     )
-  );
+  ) {
+    return false;
+  }
+  const hasZeroPassedSuite =
+    /\b(?:no tests ran|collected 0 items|0 passed|Ran 0 tests|0 passing)\b/i.test(output) ||
+    (/\b[1-9]\d*\s+skipped\b/i.test(output) && !/\b[1-9]\d*\s+passed\b/i.test(output));
+  return !hasZeroPassedSuite;
 }
 
 /** VERBATIM from run()'s anti-repetition `failed` helper: a hard ERROR
