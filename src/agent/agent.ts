@@ -2305,6 +2305,10 @@ export class Agent {
     let lastRoundHadError = false;
     let hadPriorFailure = false;
     let pendingVerification = false;
+    // Package 13 Phase B: track whether the active failure came strictly from a
+    // browser_*/computer_* UI tool (e.g. CDP detach) vs code/test failure.
+    let lastRoundErrorWasUiTool = false;
+    let uiOnlyFailureActive = false;
     // A1-7 — advisory-mode budget moved to AdvisoryGuard (agent/guards.ts)
     const advisoryGuard = new AdvisoryGuard();
     // EchoBreaker — an identical plain-text round after a redirect ends the
@@ -3593,11 +3597,34 @@ export class Agent {
         // Phase 1d: the failure-state reconciliation moved VERBATIM to
         // agent/verification-ledger.ts (pure function, snapshot in/out —
         // every other use of these locals in run() is untouched).
+        const priorCodeFailureActive: boolean = hadPriorFailure && !uiOnlyFailureActive;
         const vstate: VerificationState = { lastRoundHadError, hadPriorFailure, pendingVerification };
         reconcileRoundOutcome(vstate, { roundCalls, roundOutputs: effectiveRoundOutputs, currentRoundFailed });
         lastRoundHadError = vstate.lastRoundHadError;
         hadPriorFailure = vstate.hadPriorFailure;
         pendingVerification = vstate.pendingVerification;
+        // Package 13 Phase B: distinguish browser_*/computer_* UI tool failures
+        // from code/test failures so a CDP/UI failure routes to uiGate instead
+        // of Advisory Mode, and clears cleanly once live UI verification passes.
+        if (currentRoundFailed) {
+          const failingCalls = roundCalls.filter((_, i) => {
+            const o = roundOutputs[i];
+            return o !== undefined && !isDupAlreadySucceeded(o) && currentRoundFailedSig([o]);
+          });
+          const onlyUiToolsFailed =
+            failingCalls.length > 0 &&
+            failingCalls.every((c) => c.name.startsWith("browser_") || c.name.startsWith("computer_"));
+          lastRoundErrorWasUiTool = onlyUiToolsFailed;
+          uiOnlyFailureActive = onlyUiToolsFailed && !priorCodeFailureActive;
+        } else if (uiOnlyFailureActive && detectedUi.surface !== "none" && uiSatisfiedNow) {
+          lastRoundHadError = false;
+          hadPriorFailure = false;
+          lastRoundErrorWasUiTool = false;
+          uiOnlyFailureActive = false;
+        } else if (!hadPriorFailure) {
+          lastRoundErrorWasUiTool = false;
+          uiOnlyFailureActive = false;
+        }
         // mirror for execToolCall (phantom-polish lock exemption)
         this.lastRoundFailed = lastRoundHadError;
 
@@ -4070,6 +4097,49 @@ export class Agent {
         if (cd.warn) this.ui.warn(cd.warn);
         continue;
       }
+      // Package 13 Phase B (Completion Gate Ordering):
+      // When the active failure came strictly from a browser_*/computer_* UI tool
+      // (e.g. CDP Session not found) and live UI verification is still incomplete,
+      // route to uiGate BEFORE Advisory Mode so the model retries live UI proof
+      // instead of receiving a bogus "issue an edit or write" redirect on healthy code.
+      if (
+        this.supervisorGuards &&
+        this.mode !== "plan" &&
+        turnToolCalls > 0 &&
+        detectedUi.surface !== "none" &&
+        (lastRoundErrorWasUiTool || uiOnlyFailureActive)
+      ) {
+        const hasComputerTool = this.tools.has("computer_window");
+        const hasBrowserTool = this.tools.has("browser_navigate");
+        if (!this.uiGate.isSatisfied(detectedUi.surface, hasComputerTool, hasBrowserTool)) {
+          if (uiVerifyNudges < 2) {
+            uiVerifyNudges++;
+            this.history.push({
+              role: "user",
+              content:
+                this.uiGate.buildMissingStepsNotice(
+                  detectedUi.surface,
+                  detectedUi.entryFile,
+                  hasComputerTool,
+                  hasBrowserTool,
+                ) +
+                "\nNote: the previous browser/UI verification tool call failed — retry live UI verification directly instead of editing healthy code unless the UI itself has a bug." +
+                langTail(this.history),
+            });
+            this.ui.warn(
+              `⚠ live ${detectedUi.surface} E2E verification incomplete (${detectedUi.entryFile}) — automation enforced (${uiVerifyNudges}/2)`,
+            );
+            continue;
+          }
+          // Bounded at 2 nudges: if browser/UI verification cannot complete, end honestly as unverified.
+          this.ui.warn(
+            `⚠ live ${detectedUi.surface} E2E verification failed after 2 nudges — turn ended unverified.`,
+          );
+          this.turnOutcome = "unverified";
+          return;
+        }
+      }
+
       // Advisory mode interceptor (both protocols):
       // When a previous tool run produced errors or test failures, and the model
       // turns into advisory mode by explaining the problem in plain text without
