@@ -64,10 +64,54 @@ export const INSTALL_CMD_RE =
 const TEST_SUMMARY_LINE_RE =
   /\b(?:\d+\s+passed(?:,\s*\d+\s+failed)?|\d+\s+failed|\d+\s+errors?|Ran\s+\d+\s+tests?|Tests:\s+\d+|\d+\s+passing)\b/i;
 
+/** Strip leading Python/pytest deprecation warning boilerplate when building a
+ *  compact preview head so real failure tracebacks / FAILED lines stay visible
+ *  instead of being pushed out by e.g. `PytestDeprecationWarning` (80m RCA). */
+const LEADING_WARNING_LINE_RE =
+  /^(?:stdout:|stderr:|.*(?:PytestDeprecationWarning|DeprecationWarning|PendingDeprecationWarning|UserWarning|FutureWarning):.*|The event loop scope for asynchronous fixtures.*|Future versions of pytest-asyncio.*|Set the default fixture loop scope.*|Valid fixture loop scopes.*|warnings\.warn\(.*\)|.*asyncio_default_fixture_loop_scope.*)$/i;
+
+function previewHeadClean(s: string): string {
+  const lines = s.split(/\r?\n/);
+  let firstReal = 0;
+  let sawWarning = false;
+  while (firstReal < lines.length) {
+    const trimmed = lines[firstReal].trim();
+    if (!trimmed) { firstReal++; continue; }
+    // Allow leading `stdout:` / `stderr:` wrapper lines before a warning block
+    if (!sawWarning && /^(?:stdout|stderr):$/i.test(trimmed)) {
+      firstReal++;
+      continue;
+    }
+    if (/(?:PytestDeprecationWarning|DeprecationWarning|PendingDeprecationWarning|asyncio_default_fixture_loop_scope)/i.test(trimmed)) {
+      sawWarning = true;
+      firstReal++;
+      continue;
+    }
+    if (sawWarning && LEADING_WARNING_LINE_RE.test(trimmed)) {
+      firstReal++;
+      continue;
+    }
+    break;
+  }
+  if (sawWarning && firstReal < lines.length) {
+    const body = lines.slice(firstReal).join("\n").trimStart();
+    if (body.length >= 20) return body.slice(0, 350);
+  }
+  return s.slice(0, 350);
+}
+
 export function buildBashOutputPreview(output: string): string {
   const s = String(output ?? "");
-  if (s.length <= 600) return s;
-  const head = s.slice(0, 350);
+  if (s.length <= 600) {
+    // Even on short outputs, surface real errors ahead of pytest deprecation boilerplate
+    const cleaned = previewHeadClean(s);
+    if (cleaned !== s.slice(0, 350) && /(?:FAILED|Error:|AssertionError|Traceback)/i.test(s)) {
+      const idx = s.indexOf(cleaned.slice(0, 40));
+      if (idx > 0) return s.slice(idx);
+    }
+    return s;
+  }
+  const head = previewHeadClean(s);
   const tail = s.slice(-250);
   const kept = head + "\n" + tail;
   if (!TEST_SUMMARY_LINE_RE.test(kept)) {

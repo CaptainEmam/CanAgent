@@ -1315,16 +1315,20 @@ export class Agent {
       const pendingEntry = entries.find((e) => e.status === "pending");
       const curNextLow = String(s.nextStep || "").toLowerCase();
       const wasAllVerified = curNextLow === "all planned files verified";
+      const isGenericSetupStep = /^(?:explore workspace|create project structure|set ?up|initialize|start writing|install\b|building project \(\d+ files? created\))/i.test(curNextLow);
       const finishedMentioned = entries.some(
         (e) =>
           e.status !== "pending" &&
           (curNextLow.includes(e.key) || curNextLow.includes(e.key.split("/").pop() || "\0")),
       );
-      if (pendingEntry && (finishedMentioned || wasAllVerified || !curNextLow)) {
+      if (pendingEntry && (finishedMentioned || wasAllVerified || isGenericSetupStep || !curNextLow)) {
         const nextLabel = `Create ${pendingEntry.path}`;
         if (s.nextStep !== nextLabel) s.nextStep = nextLabel;
-      } else if (!pendingEntry && !s.openIssue && (finishedMentioned || wasAllVerified || !curNextLow)) {
-        const nextLabel = "Run verification tests";
+      } else if (!pendingEntry && !s.openIssue && (finishedMentioned || wasAllVerified || (isGenericSetupStep && entries.length >= 2) || !curNextLow)) {
+        const hasTestFile = entries.some((e) => this.isTestFileKey(e.key));
+        const nextLabel = hasTestFile || wasAllVerified || finishedMentioned || !curNextLow
+          ? "Run verification tests"
+          : `Building project (${entries.length} files created)`;
         if (s.nextStep !== nextLabel) s.nextStep = nextLabel;
       }
     }
@@ -4782,7 +4786,13 @@ export class Agent {
         this.ui.toolStarted("plan", call.args);
         this.ui.toolDone("plan", call.args, false);
         this.ui.taskPlanUpdated?.({ ...s });
-        putResult("task state updated (objective and next step recorded).");
+        const planEntriesNow = parseCanonicalPlanFiles(s.files || "", getCwd());
+        const folderOnlyPlan = Boolean(rawFilesInput) && planEntriesNow.length === 0 && /\/(?:\s*:|\s|$)/.test(rawFilesInput);
+        putResult(
+          folderOnlyPlan
+            ? "task state updated (objective and next step recorded). Tip: list concrete planned file paths (backend, tests, frontend) instead of only a folder placeholder so progress tracking stays accurate."
+            : "task state updated (objective and next step recorded).",
+        );
         return;
       }
 

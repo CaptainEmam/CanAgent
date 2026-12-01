@@ -196,12 +196,135 @@ function attachDynamicAnchor(base: ChatMessage[], note: string): void {
   base.splice(base[0]?.role === "system" ? 1 : 0, 0, { role: "user", content: note });
 }
 
+export const OLD_PYRUN_COMPRESS_THRESHOLD = 2000;
+export const OLD_READ_DEDUP_THRESHOLD = 600;
+export const OLD_BASH_OUTPUT_COMPRESS_THRESHOLD = 2500;
+
+function readCallKey(args: Record<string, unknown> | undefined): string | null {
+  if (!args || typeof args.path !== "string" || !args.path.trim()) return null;
+  const p = args.path.replace(/\\/g, "/").replace(/^\.\//, "").trim().toLowerCase();
+  const off = args.offset !== undefined && args.offset !== null ? String(args.offset) : "";
+  const lim = args.limit !== undefined && args.limit !== null ? String(args.limit) : "";
+  return `${p}|${off}|${lim}`;
+}
+
+/** Package 11 (80m Long-Session RCA — 5.46M input tokens / 98s rounds):
+ *  Non-destructive wire-time context hygiene for long sessions (e.g. 65K ctx):
+ *   1) Superseded `read` deduplication: when the exact same (path, offset, limit)
+ *      was read again later, compress earlier `>600`-char read results outside the
+ *      recent tail (last 6 messages) to a 1-line pointer — cuts 10× repeated file
+ *      reads without losing the latest copy or mutating `history`.
+ *   2) Old oversized `pyrun` code payloads (`>2KB`, outside last 6 messages):
+ *      compress inline code strings (e.g. 16× repeated 3KB scripts) just like
+ *      `compressOldWriteCalls`.
+ *   3) Old oversized `bash`/`pyrun` outputs (`>2.5KB`, older than last 10 msgs):
+ *      preserve head (350 chars) + tail (450 chars) so error summary & exit code
+ *      stay visible while reclaiming thousands of stale pytest traceback tokens. */
+export function compressOldContextBloat(msgs: ChatMessage[]): ChatMessage[] {
+  if (msgs.length <= 6) return msgs;
+  const recentCutoff = msgs.length - 6;
+  const bashOutCutoff = Math.max(0, msgs.length - 10);
+
+  // Pass 1: find the LATEST assistant index for each (path, offset, limit) read
+  const latestReadByKey = new Map<string, number>();
+  const toolKindByCallId = new Map<string, { name: string; readKey: string | null; pathLabel: string; asstIdx: number }>();
+
+  for (let i = 0; i < msgs.length; i++) {
+    const m = msgs[i];
+    if (m.role !== "assistant" || !m.toolCalls?.length) continue;
+    for (const tc of m.toolCalls) {
+      const rk = tc.name === "read" ? readCallKey(tc.args) : null;
+      if (rk) latestReadByKey.set(rk, i);
+      if (tc.id) {
+        toolKindByCallId.set(tc.id, {
+          name: tc.name,
+          readKey: rk,
+          pathLabel: typeof tc.args?.path === "string" ? tc.args.path : "file",
+          asstIdx: i,
+        });
+      }
+    }
+  }
+
+  let changed = false;
+  const out = msgs.slice();
+
+  for (let i = 0; i < recentCutoff; i++) {
+    const m = out[i];
+
+    // Rule 2: compress old oversized `pyrun` call arguments (>2KB)
+    if (m.role === "assistant" && m.toolCalls?.length) {
+      const hasBigPyrun = m.toolCalls.some(
+        (tc) => tc.name === "pyrun" && typeof tc.args?.code === "string" && tc.args.code.length > OLD_PYRUN_COMPRESS_THRESHOLD,
+      );
+      if (hasBigPyrun) {
+        const nextCalls = m.toolCalls.map((tc) => {
+          if (tc.name !== "pyrun" || typeof tc.args?.code !== "string" || tc.args.code.length <= OLD_PYRUN_COMPRESS_THRESHOLD) {
+            return tc;
+          }
+          const raw = tc.args.code;
+          const lines = raw.split(/\r?\n/).length;
+          const kb = (raw.length / 1024).toFixed(1);
+          return {
+            ...tc,
+            args: {
+              ...tc.args,
+              code: `[older pyrun script (${lines} lines, ${kb} KB) — omitted from older turn to save context]`,
+            },
+          };
+        });
+        out[i] = { ...m, toolCalls: nextCalls };
+        changed = true;
+      }
+      continue;
+    }
+
+    // Rule 1 & Rule 3: compress superseded `read` results & stale huge `bash`/`pyrun` outputs
+    if (m.role === "tool" && typeof m.content === "string") {
+      const info = m.tool_call_id ? toolKindByCallId.get(m.tool_call_id) : undefined;
+      if (
+        info &&
+        info.name === "read" &&
+        info.readKey &&
+        (latestReadByKey.get(info.readKey) ?? -1) > info.asstIdx &&
+        m.content.length > OLD_READ_DEDUP_THRESHOLD
+      ) {
+        out[i] = {
+          ...m,
+          content: `[superseded read of ${info.pathLabel} (${m.content.length} chars) — a newer read of this same file appears later in the conversation]`,
+        };
+        changed = true;
+        continue;
+      }
+      const isBashOrPyrunResult =
+        (info && (info.name === "bash" || info.name === "pyrun")) ||
+        m.content.startsWith('<mresult tool="bash">') ||
+        m.content.startsWith('<mresult tool="pyrun">');
+      if (i < bashOutCutoff && isBashOrPyrunResult && m.content.length > OLD_BASH_OUTPUT_COMPRESS_THRESHOLD) {
+        const head = m.content.slice(0, 350);
+        const tail = m.content.slice(-450);
+        const omitted = m.content.length - head.length - tail.length;
+        if (omitted > 400) {
+          out[i] = {
+            ...m,
+            content: `${head}\n…(${omitted} chars omitted from older command output)…\n${tail}`,
+          };
+          changed = true;
+        }
+      }
+    }
+  }
+
+  return changed ? out : msgs;
+}
+
 /** Build the per-round prompt window: emergency-window tier, fitToBudget
- *  compaction (with wire-time compression of old oversized `write` payloads),
+ *  compaction (with wire-time compression of old oversized `write` payloads,
+ *  superseded `read` duplicates, and stale oversized `bash`/`pyrun` bloat),
  *  then KV-cache-safe dynamic anchor attachment. */
 export async function buildRoundBase(opts: RoundBaseOpts): Promise<ChatMessage[]> {
   const { history, emergencyWindow, turnToolCalls, sessionFiles, taskState, anchor, tokenBudget, fitToBudget } = opts;
-  const projectedHistory = compressOldWriteCalls(history);
+  const projectedHistory = compressOldContextBloat(compressOldWriteCalls(history));
   const base = (() => {
     if (!emergencyWindow) return null;
     const sys = projectedHistory.filter((m) => m.role === "system");
