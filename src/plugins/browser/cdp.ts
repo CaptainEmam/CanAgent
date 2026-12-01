@@ -1177,26 +1177,29 @@ export class CdpBrowser {
       }
       let label = "";
       if (inter) {
-        // F12: SENSITIVE FIELDS — pre-filled values (passwords, 2FA codes,
-        // API tokens in dev forms) NEVER enter the snapshot, in EITHER mode:
-        // the field is identified by placeholder/aria-label/name only. The
-        // model FILLS fields via browser_type; it never needs to READ them.
-        const sensitive = t === "INPUT" || t === "TEXTAREA";
-        label = ownText(i) || (sensitive ? "" : valueOf(i)) || a["aria-label"] || a.placeholder || (sensitive ? "" : a.value) || a.name || a.href || "";
-        label = label.replace(/\s+/g, " ").trim().slice(0, 90);
-        let refLine = `${"  ".repeat(depth)}[${refCounter}] ${t.toLowerCase()}${label ? ` "${label}"` : ""}`;
-        if (a.href && t === "A") refLine += ` → ${a.href.slice(0, 80)}`;
-        if (a.type && t === "INPUT") refLine += ` (${a.type})`;
+        // Package 15 Phase A: NEVER print a phantom [ref=N] marker for hidden/
+        // unlaid-out elements lacking centers.get(i) or past the 400-ref cap —
+        // 100% of printed [N] markers must be valid clickable entries in `refs`.
         const c = centers.get(i);
         if (c && refs.size < 400) {
+          // F12: SENSITIVE FIELDS — pre-filled values (passwords, 2FA codes,
+          // API tokens in dev forms) NEVER enter the snapshot, in EITHER mode:
+          // the field is identified by placeholder/aria-label/name only. The
+          // model FILLS fields via browser_type; it never needs to READ them.
+          const sensitive = t === "INPUT" || t === "TEXTAREA";
+          label = ownText(i) || (sensitive ? "" : valueOf(i)) || a["aria-label"] || a.placeholder || (sensitive ? "" : a.value) || a.name || a.href || "";
+          label = label.replace(/\s+/g, " ").trim().slice(0, 90);
+          let refLine = `${"  ".repeat(depth)}[${refCounter}] ${t.toLowerCase()}${label ? ` "${label}"` : ""}`;
+          if (a.href && t === "A") refLine += ` → ${a.href.slice(0, 80)}`;
+          if (a.type && t === "INPUT") refLine += ` (${a.type})`;
           refs.set(refCounter, {
             x: Math.round(c.x), y: Math.round(c.y),
             label: label || t.toLowerCase(),
             href: t === "A" && a.href ? a.href : undefined,
           });
+          lines.push(refLine);
+          refCounter++;
         }
-        lines.push(refLine);
-        refCounter++;
       } else {
         const text = ownText(i);
         const name = t === "#DOCUMENT" ? "document" : t.toLowerCase();
