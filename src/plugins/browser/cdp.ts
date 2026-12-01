@@ -1137,6 +1137,19 @@ export class CdpBrowser {
       if (t && t.startsWith("#")) return false;
       return false;
     };
+    // Package 16 Phase A: elements absent from layout (`!sizes.has(idx)`) when
+    // layout data exists (`sizes.size > 0`) are `display: none` — skip them and
+    // their entire hidden subtrees in BOTH `ownText()` and `render()` so hidden
+    // modals never leak phantom text into `browser_snapshot`.
+    const hasLayout = sizes.size > 0;
+    const isHiddenElement = (idx: number): boolean => {
+      const t = tag(idx);
+      if (t === "#DOCUMENT" || t === "HTML" || t === "BODY" || t === "HEAD" || t === "#TEXT") return false;
+      const sz = sizes.get(idx);
+      if (sz && (sz.w === 0 || sz.h === 0)) return true;
+      if (hasLayout && !sz) return true;
+      return false;
+    };
     // F12: input value extraction (old `inputVal`) is GONE — field values are
     // never read into the snapshot; browser_type fills fields without reading.
     const ownText = (i: number): string => {
@@ -1149,6 +1162,7 @@ export class CdpBrowser {
           if (v) parts.push(v);
           return;
         }
+        if (depth > 0 && isHiddenElement(n)) return;
         for (const c of childrenOf(n)) walk(c, depth + 1);
       };
       walk(i, 0);
@@ -1164,10 +1178,8 @@ export class CdpBrowser {
       if (truncated || lines.length >= SNAPSHOT_LINE_CAP) { truncated = true; return; }
       const t = tag(i);
       if (t === "#TEXT") return; // text rides on its parent's line
-      // zero-size = invisible (display:none, collapsed containers) — pure
-      // noise that buried the real results on search pages
-      const sz = sizes.get(i);
-      if (sz && (sz.w === 0 || sz.h === 0)) return;
+      // zero-size or display:none (absent from layout) = invisible — skip subtree
+      if (isHiddenElement(i)) return;
       if (t === "#DOCUMENT" || t === "HTML" || t === "HEAD") {
         for (const c of childrenOf(i)) render(c, depth, skipChildren);
         return;
