@@ -2358,6 +2358,7 @@ export class Agent {
     let uiVerifyNudges = 0;
     let taskPlanNudges = 0;
     let unverifiedEditStreak = 0;
+    let budgetWarningSent = false;
     let detectedUi: DetectedUiApp = { surface: "none", entryFile: "" };
     let reviewCalledThisTurn = false;
     let reviewNudgedThisTurn = false;
@@ -3864,6 +3865,26 @@ export class Agent {
               if (sv.warn) this.ui.warn(sv.warn);
             }
           }
+        }
+
+        // Package 15 Phase C (Main Loop Budget Pacing): one-shot warning when
+        // exactly 6 tool iterations remain so the model wraps up checks, runs
+        // review if needed, and delivers its final summary before max-iterations.
+        if (
+          this.supervisorGuards &&
+          this.mode !== "plan" &&
+          !budgetWarningSent &&
+          !freeRound &&
+          guards.budget(this.cfg.maxIterations) - (step + 1) === 6
+        ) {
+          budgetWarningSent = true;
+          this.history.push({
+            role: "user",
+            content:
+              "[BUDGET WARNING: 6 tool iterations remaining — wrap up remaining checks, run review if needed, and deliver your final summary.]" +
+              langTail(this.history),
+          });
+          this.ui.warn("⚠ 6 tool iterations remaining — budget pacing warning sent");
         }
 
         continue;
