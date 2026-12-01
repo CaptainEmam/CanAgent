@@ -35,8 +35,14 @@ export function normalizePlanPath(raw: string, workspace?: string): string {
     .replace(/^\d+[.)]\s+/, "")
     // Markdown task checkboxes ([ ], [x], [✓])
     .replace(/^\[[^\]]*\]\s*/, "")
-    // Surrounding markdown emphasis / backticks / quotes
-    .replace(/^(?:\*\*|__|[*`"'])+|(?:\*\*|__|[*`"'])+$/g, "")
+    // Surrounding backticks / quotes / single-star italics
+    .replace(/^[`"']+|[`"']+$/g, "")
+    // Symmetric Markdown bold ONLY (**...** or __...__) — preserves Python dunder
+    // filenames like __init__.py and __main__.py (Package 12 Phase B)
+    .replace(/^\*\*(.+)\*\*$/, "$1")
+    .replace(/^__(.+)__$/, "$1")
+    .replace(/^\*(.+)\*$/, "$1")
+    .replace(/^[`"']+|[`"']+$/g, "")
     .trim()
     .replace(/\\/g, "/");
   if (!s || /^[-*•.,:;_\s]+$/.test(s)) return "";
@@ -164,48 +170,90 @@ function canonicalizeStatus(rest: string, checkboxDone: boolean): string {
   return "pending";
 }
 
-/** Parse ANY model's `plan.files` (string or string[]) into clean, deduplicated PlanFileEntry[]. */
+/** Parse ANY model's `plan.files` (string or string[]) into clean, deduplicated PlanFileEntry[].
+ *  Package 12 Phase B: supports indented multi-level directory trees via a path
+ *  stack (e.g. `app/` -> `  models/` -> `    __init__.py: pending`) while
+ *  preserving flat (unindented) plans identically and keying `byKey` strictly
+ *  by normalized full path so same-basename files in different folders never merge. */
 export function parseCanonicalPlanFiles(rawFiles: unknown, workspace?: string): PlanFileEntry[] {
   let text = "";
   if (Array.isArray(rawFiles)) {
-    text = rawFiles.map((x) => String(x ?? "").trim()).filter(Boolean).join("\n");
+    text = rawFiles.map((x) => String(x ?? "")).filter((x) => x.trim()).join("\n");
   } else if (typeof rawFiles === "string") {
     text = rawFiles;
   }
   if (!text.trim()) return [];
 
-  const rawChunks = text.split(/[;\n]+/).map((c) => c.trim()).filter(Boolean);
-  const expanded: string[] = [];
-  for (const ch of rawChunks) {
-    expanded.push(...expandCommaEntries(ch, workspace));
-  }
-
+  // Split by newlines FIRST to preserve per-line indentation for nested trees,
+  // then split semicolons and commas inside each line (legacy flat compatibility).
+  const rawLines = text.split(/\r?\n/);
+  const dirStack: Array<{ indent: number; dir: string }> = [];
   const entries: PlanFileEntry[] = [];
   const byKey = new Map<string, number>();
 
-  for (const chunk of expanded) {
-    // Detect markdown checkbox completion before stripping decorations
-    const strippedLead = chunk
-      .replace(/^[│├└─┬┼┌┐┘┴\s]+/, "")
-      .replace(/^[-*•+]+\s+/, "")
-      .replace(/^\d+[.)]\s+/, "");
-    const cbMatch = /^\[([xX✓✔])\]\s*/.exec(strippedLead);
-    const checkboxDone = Boolean(cbMatch);
-    const withoutCb = strippedLead.replace(/^\[[^\]]*\]\s*/, "").trim();
-    if (!withoutCb || /^[-*•.,:;_\s]+$/.test(withoutCb)) continue;
+  for (const rawLine of rawLines) {
+    if (!rawLine.trim()) continue;
+    const expandedTabs = rawLine.replace(/\t/g, "  ");
+    const indent = (/^(\s*)/.exec(expandedTabs)?.[1] ?? "").length;
+    const semiChunks = rawLine.split(";").map((c) => c.trim()).filter(Boolean);
 
-    const { rawPath, rest } = splitPathAndRest(withoutCb);
-    const cleanPath = normalizePlanPath(rawPath, workspace);
-    if (!isLikelyFilePath(cleanPath, rest)) continue;
+    for (const semi of semiChunks) {
+      const expanded = expandCommaEntries(semi, workspace);
+      for (const chunk of expanded) {
+        // Detect markdown checkbox completion before stripping decorations
+        const strippedLead = chunk
+          .replace(/^[│├└─┬┼┌┐┘┴\s]+/, "")
+          .replace(/^[-*•+]+\s+/, "")
+          .replace(/^\d+[.)]\s+/, "");
+        const cbMatch = /^\[([xX✓✔])\]\s*/.exec(strippedLead);
+        const checkboxDone = Boolean(cbMatch);
+        const withoutCb = strippedLead.replace(/^\[[^\]]*\]\s*/, "").trim();
+        if (!withoutCb || /^[-*•.,:;_\s]+$/.test(withoutCb)) continue;
 
-    const status = canonicalizeStatus(rest, checkboxDone);
-    const key = cleanPath.toLowerCase();
-    const item: PlanFileEntry = { path: cleanPath, key, status };
-    if (byKey.has(key)) {
-      entries[byKey.get(key)!] = item;
-    } else {
-      byKey.set(key, entries.length);
-      entries.push(item);
+        const { rawPath, rest } = splitPathAndRest(withoutCb);
+        let cleanPath = normalizePlanPath(rawPath, workspace);
+        if (!cleanPath) continue;
+
+        // Pop any directory stack entries at the same or deeper indentation
+        while (dirStack.length > 0 && dirStack[dirStack.length - 1].indent >= indent) {
+          dirStack.pop();
+        }
+
+        // Directory header line (ends with `/`) → push onto path stack
+        if (cleanPath.endsWith("/")) {
+          const cleanDir = cleanPath.replace(/\/+$/, "");
+          if (cleanDir) {
+            const parent = dirStack.length > 0 ? dirStack[dirStack.length - 1].dir : "";
+            const fullDir =
+              parent && !cleanDir.toLowerCase().startsWith(parent.toLowerCase() + "/")
+                ? `${parent}/${cleanDir}`
+                : cleanDir;
+            dirStack.push({ indent, dir: fullDir });
+          }
+          continue;
+        }
+
+        if (!isLikelyFilePath(cleanPath, rest)) continue;
+
+        // If indented under a directory on the stack, join with parent full path
+        if (dirStack.length > 0) {
+          const parent = dirStack[dirStack.length - 1].dir;
+          if (parent && !cleanPath.toLowerCase().startsWith(parent.toLowerCase() + "/")) {
+            cleanPath = `${parent}/${cleanPath}`;
+          }
+        }
+
+        const status = canonicalizeStatus(rest, checkboxDone);
+        // Full-path deduplication key (never merges same-basename files in different folders)
+        const key = cleanPath.toLowerCase();
+        const item: PlanFileEntry = { path: cleanPath, key, status };
+        if (byKey.has(key)) {
+          entries[byKey.get(key)!] = item;
+        } else {
+          byKey.set(key, entries.length);
+          entries.push(item);
+        }
+      }
     }
   }
   return entries;
