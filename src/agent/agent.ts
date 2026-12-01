@@ -28,7 +28,7 @@ import {
 } from "./taskplan";
 import { commitSnapshot, lastSnapshotHash } from "../snapshot";
 import { estimateMessagesTokens, estimateTokens } from "../tokens";
-import { createSubagent, createReviewerSubagent, runParallelWorkers, type ParallelWorkerTask } from "./subagent";
+import { createSubagent, createReviewerSubagent, hasExplicitReviewerVerdict, runParallelWorkers, type ParallelWorkerTask } from "./subagent";
 // F1: workflow subagents must ride the SAME permission gates as this loop —
 // the engine module has no path back into agent.ts (no cycle; it lazily
 // imports toolparse only), so the gate flows outward through configure().
@@ -2360,6 +2360,7 @@ export class Agent {
     let detectedUi: DetectedUiApp = { surface: "none", entryFile: "" };
     let reviewCalledThisTurn = false;
     let reviewNudgedThisTurn = false;
+    let reviewerIncompleteThisTurn = false;
     let verifiedExecutionSuccess = false;
     // COLLAPSE RECOVERY (item 3, bench 0 / A-2): per-turn ladder budget —
     // attempt 1 re-issues with a [system harness notice], attempt 2 re-issues
@@ -3767,7 +3768,8 @@ export class Agent {
           const isReviewerIncomplete = (output: string): boolean =>
             /\bREVIEW\s+INCOMPLETE\b/i.test(output) ||
             /<tool_call\b|<function=[a-z_]|<mtool\b/i.test(output) ||
-            /\[reviewer\s+(?:budget\s+exhausted|aborted)\]/i.test(output);
+            /\[reviewer\s+(?:budget\s+exhausted|aborted)\]/i.test(output) ||
+            !hasExplicitReviewerVerdict(output);
           const reviewerFlagged = roundCalls.some(
             (c, i) =>
               c.name === "review" &&
@@ -3781,6 +3783,7 @@ export class Agent {
               isReviewerIncomplete(roundOutputs[i]),
           );
           if (reviewerFlagged) {
+            reviewerIncompleteThisTurn = false;
             this.verification.onReviewerIssuesFound();
             hadPriorFailure = true;
             this.lastRoundFailed = true;
@@ -3792,10 +3795,12 @@ export class Agent {
               this.ui.taskPlanUpdated?.({ ...this.taskState });
             }
           } else if (reviewerIncomplete) {
-            // FAIL-CLOSED REVIEWER (Session 2 RCA 2026-11-30): never treat
-            // REVIEW INCOMPLETE or leaked <tool_call> XML as an automatic PASS!
+            // FAIL-CLOSED REVIEWER (Session 2 RCA 2026-11-30 + Package 14B): never treat
+            // REVIEW INCOMPLETE, mechanical fallback, or narration stubs as PASS!
+            reviewerIncompleteThisTurn = true;
             this.ui.warn("⚠ Reviewer did not produce a valid PASS/ISSUES verdict (REVIEW INCOMPLETE — not treated as PASS)");
           } else {
+            reviewerIncompleteThisTurn = false;
             this.verification.onReviewerPass();
             if (this.taskState?.openIssue?.startsWith("[Reviewer]")) {
               this.taskState.openIssue = "";
@@ -4412,6 +4417,9 @@ export class Agent {
 
       // Honest outcome: a plain reply that concludes WITHOUT the mandated
       // verification (nudges exhausted) is NOT a cleanly completed task.
+      if (this.supervisorGuards && this.mode !== "plan" && reviewerIncompleteThisTurn && this.turnOutcome === "completed") {
+        this.turnOutcome = "unverified";
+      }
       if (this.supervisorGuards && this.mode !== "plan" && turnToolCalls > 0 && this.filesWrittenTurn.size > 0 && !verifiedExecutionSuccess) {
         // Same current-turn scoping as the barrier above — a stale task from
         // session history must never downgrade THIS turn's honest outcome.

@@ -17,6 +17,8 @@ import { resolveExplorer } from "./roles";
 import { createWorktree, diffWorktree } from "../worktree";
 import { execFile } from "node:child_process";
 import crypto from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
 import type { Config } from "../config";
 import type { ToolContext } from "../types";
 
@@ -281,6 +283,56 @@ export function isCorruptReviewerOutput(text: string): boolean {
   return false;
 }
 
+/** Package 14 Phase B: true ONLY when Reviewer output contains an explicit
+ *  `PASS` or `ISSUES FOUND` verdict outside any leaked tool-call XML.
+ *  Prevents narration stubs ("Now let me read the remaining sections...")
+ *  from leaking as valid review summaries or being silently treated as PASS. */
+export function hasExplicitReviewerVerdict(text: string): boolean {
+  const s = String(text ?? "").trim();
+  if (!s || isCorruptReviewerOutput(s)) return false;
+  const stripped = s
+    .replace(/<tool_call[\s\S]*?(?:<\/tool_call>|$)/gi, "")
+    .replace(/<mtool[\s\S]*?(?:<\/mtool>|$)/gi, "")
+    .replace(/<function=[\s\S]*?(?:<\/function>|$)/gi, "")
+    .trim();
+  if (!stripped) return false;
+  return /\b(?:PASS|ISSUES?\s+FOUND)\b/i.test(stripped);
+}
+
+/** Deterministic mechanical fallback when the Reviewer LLM fails to produce
+ *  an explicit PASS/ISSUES FOUND verdict. Strictly Fail-Closed: ALWAYS emits
+ *  `REVIEW INCOMPLETE` with real disk facts and NEVER claims `PASS`. */
+function buildMechanicalFallbackReport(cwd: string, changedFiles: string[]): string {
+  const checked = changedFiles.slice(0, 25);
+  const facts: string[] = [];
+  for (const rel of checked) {
+    const abs = path.isAbsolute(rel) ? rel : path.resolve(cwd, rel);
+    try {
+      if (!fs.existsSync(abs)) {
+        facts.push(`${rel} (missing on disk)`);
+        continue;
+      }
+      const stat = fs.statSync(abs);
+      if (!stat.isFile()) {
+        facts.push(`${rel} (not a regular file)`);
+        continue;
+      }
+      const raw = fs.readFileSync(abs, "utf8");
+      const lines = raw.length === 0 ? 0 : raw.replace(/\r\n/g, "\n").replace(/\n$/, "").split("\n").length;
+      facts.push(`${rel} (present, ${lines} lines)`);
+    } catch {
+      facts.push(`${rel} (unreadable)`);
+    }
+  }
+  const detail = facts.length
+    ? `Changed files mechanical check (${checked.length}): ${facts.join("; ")}.`
+    : "No changed file list provided for mechanical check.";
+  return (
+    "REVIEW INCOMPLETE (mechanical fallback — no LLM verdict produced; do NOT treat as PASS): " +
+    `${detail} Automated review could not finish; manual or re-run verification required.`
+  ).slice(0, SUMMARY_CAP);
+}
+
 export function createReviewerSubagent(opts: ReviewerOpts): { run(): Promise<SubagentResult>; provider: LLMProvider } {
   const maxRounds = opts.maxRounds ?? 8;
   const revTools = TOOLS.filter((t) => (REVIEW_TOOLS_LIST as readonly string[]).includes(t.spec.name));
@@ -307,13 +359,22 @@ export function createReviewerSubagent(opts: ReviewerOpts): { run(): Promise<Sub
     if (!tool) {
       return `ERROR: reviewer subagent is read-only — "${name}" is not available. Use only: ${revNames}.`;
     }
+    // Package 14 Phase B: Reviewer reads changed files without wasting rounds
+    // bouncing off the 250-line ast_read refusal when no explicit slice was passed.
+    const effectiveArgs =
+      name === "read" &&
+      args.offset === undefined &&
+      args.limit === undefined &&
+      args.allow_full === undefined
+        ? { ...args, allow_full: true }
+        : args;
     const ctx: ToolContext = {
       cwd: opts.cwd,
       approve: opts.approve ?? (async () => true),
       signal: opts.signal,
     };
     try {
-      const r = await tool.run(args, ctx);
+      const r = await tool.run(effectiveArgs, ctx);
       return (r.output || "(empty result)").slice(0, TOOL_RESULT_CAP);
     } catch (err) {
       return `ERROR: ${err instanceof Error ? err.message : String(err)}`.slice(0, TOOL_RESULT_CAP);
@@ -362,35 +423,46 @@ export function createReviewerSubagent(opts: ReviewerOpts): { run(): Promise<Sub
         }
         lastContent = content;
         if (!calls.length) {
-          if (isCorruptReviewerOutput(content)) {
-            // FAIL-CLOSED REVIEWER (RCA 2026-11-30): never fabricate "PASS" or
-            // return raw `<tool_call>` XML when thinking consumed the budget or
-            // the model leaked unexecuted tool markup. Retry once with thinking
-            // suppressed; if still empty/corrupt, report honest REVIEW INCOMPLETE.
+          if (isCorruptReviewerOutput(content) || !hasExplicitReviewerVerdict(content)) {
+            // FAIL-CLOSED REVIEWER (RCA 2026-11-30 + Package 14B): never fabricate
+            // "PASS" or accept raw `<tool_call>` XML or a narration stub without an
+            // explicit PASS / ISSUES FOUND verdict. Retry once with thinking
+            // suppressed; if still no verdict, return deterministic mechanical fallback.
             if (emptyRetries < 1 && !opts.signal?.aborted) {
               emptyRetries++;
               api.provider.suppressThinkingForNextRequest?.();
               messages.push({
                 role: "user",
                 content:
-                  "Your previous response was empty or contained unexecuted tool markup (no valid review verdict). " +
-                  "Reply in PLAIN TEXT ONLY (no XML/tool tags) with your crisp verdict NOW: PASS (no issues) or ISSUES FOUND with exact file:line findings.",
+                  "Your previous response lacked an explicit review verdict (or was empty / contained unexecuted tool markup). " +
+                  "Reply in PLAIN TEXT ONLY (no XML/tool tags) starting with `PASS:` (no issues) or `ISSUES FOUND:` with exact file:line findings.",
               });
               continue;
             }
             return {
-              summary: "REVIEW INCOMPLETE: Reviewer returned empty output or unexecuted tool markup (no verdict produced — do NOT treat as PASS).",
+              summary: buildMechanicalFallbackReport(opts.cwd, changed),
               rounds: rounds + 1,
               aborted: false,
             };
           }
           return { summary: content.slice(0, SUMMARY_CAP), rounds: rounds + 1, aborted: false };
         }
+        // Package 14 Phase B (Budget Pacing): warn at round `maxRounds - 2` (2 left)
+        // and `maxRounds - 1` (1 left / final tool round) so Reviewer synthesizes in time.
+        const remaining = maxRounds - (rounds + 1);
+        const pacingNote =
+          remaining === 2
+            ? "\n\n[BUDGET WARNING: 2 tool rounds left — finish reading now and deliver your final PASS or ISSUES FOUND verdict.]"
+            : remaining === 1
+              ? "\n\n[FINAL TOOL ROUND: 1 round left — output plain-text PASS or ISSUES FOUND verdict next (no more tools).]"
+              : "";
         if (native) {
           messages.push({ role: "assistant", content, toolCalls: calls.map((c) => ({ id: c.id ?? `r${rounds}-${c.name}`, name: c.name, args: c.args })) });
-          for (const c of calls) {
+          for (let ci = 0; ci < calls.length; ci++) {
+            const c = calls[ci];
             const out = await execCall(c.name, c.args);
-            messages.push({ role: "tool", content: out, tool_call_id: c.id ?? `r${rounds}-${c.name}` });
+            const suffix = ci === calls.length - 1 ? pacingNote : "";
+            messages.push({ role: "tool", content: out + suffix, tool_call_id: c.id ?? `r${rounds}-${c.name}` });
           }
         } else {
           const results = [];
@@ -399,7 +471,7 @@ export function createReviewerSubagent(opts: ReviewerOpts): { run(): Promise<Sub
             results.push(`<mresult tool="${c.name}">\n${out}\n</mresult>`);
           }
           messages.push({ role: "assistant", content });
-          messages.push({ role: "user", content: results.join("\n\n") });
+          messages.push({ role: "user", content: results.join("\n\n") + pacingNote });
         }
       }
       // Final synthesis round: if the Reviewer spent all tool rounds reading
@@ -422,24 +494,24 @@ export function createReviewerSubagent(opts: ReviewerOpts): { run(): Promise<Sub
               messages.push({
                 role: "user",
                 content:
-                  "Your previous synthesis leaked unexecuted tool markup or was empty. Output ONLY plain text starting with `PASS:` or `ISSUES FOUND:` — zero XML/tool tags.",
+                  "Your previous synthesis lacked an explicit PASS or ISSUES FOUND verdict (or leaked tool markup). Output ONLY plain text starting with `PASS:` or `ISSUES FOUND:` — zero XML/tool tags.",
               });
             }
             const synth = native
               ? await api.provider.chatTools(messages, [], opts.signal)
               : await api.provider.chatAuto(messages, () => { }, opts.signal);
             const finalVerdict = (synth?.content ?? "").trim();
-            if (finalVerdict && !isCorruptReviewerOutput(finalVerdict)) {
+            if (finalVerdict && !isCorruptReviewerOutput(finalVerdict) && hasExplicitReviewerVerdict(finalVerdict)) {
               return { summary: finalVerdict.slice(0, SUMMARY_CAP), rounds, aborted: false };
             }
-          } catch { /* fall through to honest incomplete */ break; }
+          } catch { /* fall through to honest mechanical fallback */ break; }
         }
       }
-      const safeLast = lastContent && !isCorruptReviewerOutput(lastContent) ? lastContent.slice(0, SUMMARY_CAP) : "";
+      const safeLast = lastContent && hasExplicitReviewerVerdict(lastContent) ? lastContent.slice(0, SUMMARY_CAP) : "";
       return {
         summary: safeLast
           ? safeLast + "\n[reviewer budget exhausted]"
-          : "REVIEW INCOMPLETE: Reviewer exhausted tool budget without producing a valid PASS / ISSUES FOUND verdict (do NOT treat as PASS).",
+          : buildMechanicalFallbackReport(opts.cwd, changed),
         rounds,
         aborted: false,
       };
