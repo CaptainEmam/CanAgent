@@ -495,9 +495,10 @@ export function createReviewerSubagent(opts: ReviewerOpts): { run(): Promise<Sub
         // Package 14 Phase B (Budget Pacing): warn at round `maxRounds - 2` (2 left)
         // and `maxRounds - 1` (1 left / final tool round) so Reviewer synthesizes in time.
         const remaining = maxRounds - (rounds + 1);
-        // Package 18 Phase A: suppress thinking before the final loop round so
-        // the Reviewer delivers its verdict instead of burning 140s inside `<think>`.
-        if (remaining === 1) {
+        // Package 18 Phase A + Package 19 Phase A: suppress thinking before the
+        // final two loop rounds (remaining === 2 and remaining === 1) so the
+        // Reviewer delivers its verdict instead of burning 140s+ inside `<think>`.
+        if (remaining >= 1 && remaining <= 2) {
           api.provider.suppressThinkingForNextRequest?.();
         }
         const pacingNote =
