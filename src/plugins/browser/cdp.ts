@@ -1079,7 +1079,8 @@ export class CdpBrowser {
           /** Edge's real payload: no childIndexes (derive from parentIndex);
            *  it ships these instead: */
           isClickable?: boolean[];
-          inputValue?: number[];
+          inputValue?: number[] | { index?: number[]; value?: number[] };
+          textValue?: number[] | { index?: number[]; value?: number[] };
         };
         layout: { nodeIndex: number[]; bounds: number[][] };
       }>;
@@ -1154,8 +1155,36 @@ export class CdpBrowser {
       if (hasLayout && !sz) return true;
       return false;
     };
-    // F12: input value extraction (old `inputVal`) is GONE — field values are
-    // never read into the snapshot; browser_type fills fields without reading.
+    // Package 20 Phase A: extract live DOM values for non-sensitive <input> and
+    // <textarea> fields from CDP RareStringData (`nodes.inputValue` / `nodes.textValue`)
+    // so the agent sees what it already typed, while preserving F12 protection on
+    // passwords, hidden fields, secrets, API keys, and tokens.
+    const liveValues = new Map<number, string>();
+    const loadRareStrings = (field: number[] | { index?: number[]; value?: number[] } | undefined): void => {
+      if (!field) return;
+      if (Array.isArray(field)) {
+        for (let idx = 0; idx < field.length; idx++) {
+          const si = field[idx];
+          if (typeof si === "number" && si >= 0 && S[si]) liveValues.set(idx, S[si]);
+        }
+      } else if (Array.isArray(field.index) && Array.isArray(field.value)) {
+        for (let k = 0; k < field.index.length && k < field.value.length; k++) {
+          const ni = field.index[k];
+          const si = field.value[k];
+          if (typeof si === "number" && si >= 0 && S[si]) liveValues.set(ni, S[si]);
+        }
+      }
+    };
+    loadRareStrings(N.textValue);
+    loadRareStrings(N.inputValue);
+    const SENSITIVE_FIELD_RE =
+      /password|passwd|secret|token|api[_-]?key|auth[_-]?key|\botp\b|\b2fa\b|\btotp\b|\bcvv\b|\bcvc\b|\bssn\b/i;
+    const isSensitiveField = (a: Record<string, string>): boolean => {
+      const tp = (a.type ?? "").toLowerCase();
+      if (tp === "password" || tp === "hidden") return true;
+      const meta = [a.name, a.id, a.placeholder, a["aria-label"], a.autocomplete].filter(Boolean).join(" ");
+      return SENSITIVE_FIELD_RE.test(meta);
+    };
     const ownText = (i: number): string => {
       const parts: string[] = [];
       const walk = (n: number, depth: number) => {
@@ -1213,6 +1242,14 @@ export class CdpBrowser {
           let refLine = `${"  ".repeat(depth)}[${refCounter}] ${t.toLowerCase()}${label ? ` "${label}"` : ""}`;
           if (a.href && t === "A") refLine += ` → ${a.href.slice(0, 80)}`;
           if (a.type && t === "INPUT") refLine += ` (${a.type})`;
+          if ((t === "INPUT" || t === "TEXTAREA") && !isSensitiveField(a)) {
+            const tp = (a.type ?? "").toLowerCase();
+            if (tp !== "submit" && tp !== "button" && tp !== "reset" && tp !== "checkbox" && tp !== "radio" && tp !== "file") {
+              const rawVal = liveValues.get(i) ?? "";
+              const cleanVal = rawVal.replace(/\s+/g, " ").trim().slice(0, 80);
+              if (cleanVal) refLine += ` value=${JSON.stringify(cleanVal)}`;
+            }
+          }
           refs.set(refCounter, {
             x: Math.round(c.x), y: Math.round(c.y),
             label: label || t.toLowerCase(),
