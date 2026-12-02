@@ -3953,10 +3953,11 @@ export class Agent {
           lastRoundHadError = vres.cleared.lastRoundHadError;
           if (this.supervisorGuards && vres.success) verifiedExecutionSuccess = true;
 
-          // Package 17 Phase C: once tests have passed (verifiedExecutionSuccess),
-          // routine healthy browser UI rounds (navigate/snapshot/click/type/scroll/key)
-          // skip heavy <think> chains for the next round; immediately re-enable full
-          // thinking on any tool error or `[DOM HEALTH] ISSUES DETECTED`.
+          // Package 17 Phase C + Package 21 Phase C: once tests have passed
+          // (verifiedExecutionSuccess), routine healthy browser UI rounds AND
+          // pure post-GREEN `plan` rounds skip heavy <think> chains for the next
+          // round; immediately re-enable full thinking on any tool error,
+          // diagnostic/pytest round, or `[DOM HEALTH] ISSUES DETECTED`.
           if (this.supervisorGuards && this.mode !== "plan" && verifiedExecutionSuccess) {
             const isRoutineBrowserRound =
               roundCalls.length > 0 &&
@@ -3969,10 +3970,17 @@ export class Agent {
                   c.name === "browser_scroll" ||
                   c.name === "browser_key",
               );
+            const isRoutinePlanRound =
+              roundCalls.length > 0 && roundCalls.every((c) => c.name === "plan");
             const hasDomHealthIssues = roundOutputs.some(
               (o) => typeof o === "string" && /\[DOM HEALTH\]\s*ISSUES DETECTED/i.test(o),
             );
-            if (isRoutineBrowserRound && !roundHasFailure && !hasDomHealthIssues && !this.collapseLadderArmed) {
+            if (
+              (isRoutineBrowserRound || isRoutinePlanRound) &&
+              !roundHasFailure &&
+              !hasDomHealthIssues &&
+              !this.collapseLadderArmed
+            ) {
               this.provider.suppressThinkingForNextRequest?.();
             }
           }

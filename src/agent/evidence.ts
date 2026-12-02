@@ -77,8 +77,9 @@ function previewHeadClean(s: string): string {
   while (firstReal < lines.length) {
     const trimmed = lines[firstReal].trim();
     if (!trimmed) { firstReal++; continue; }
-    // Allow leading `stdout:` / `stderr:` wrapper lines before a warning block
-    if (!sawWarning && /^(?:stdout|stderr):$/i.test(trimmed)) {
+    // Package 21 Phase C: allow leading `<mresult ...>` wrapper tag as well as
+    // `stdout:` / `stderr:` lines before a warning block
+    if (!sawWarning && (/^<mresult\b[^>]*>$/i.test(trimmed) || /^(?:stdout|stderr):$/i.test(trimmed))) {
       firstReal++;
       continue;
     }
