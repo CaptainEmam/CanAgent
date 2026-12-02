@@ -416,30 +416,63 @@ export function createReviewerSubagent(opts: ReviewerOpts): { run(): Promise<Sub
       ];
       let rounds = 0;
       let lastContent = "";
-      let emptyRetries = 0;
+      let consecutiveNonVerdict = 0;
+      let lengthCutOccurred = false;
       for (; rounds < maxRounds; rounds++) {
         if (opts.signal?.aborted) {
           return { summary: (lastContent || "review aborted").slice(0, SUMMARY_CAP) + "\n[reviewer aborted]", rounds, aborted: true };
         }
         opts.onStatus?.(`reviewer round ${rounds + 1}/${maxRounds}`);
         let content = "";
+        let finishReason: string | null | undefined;
         let calls: Array<{ name: string; args: Record<string, unknown>; id?: string }> = [];
         if (native) {
           const choice = await api.provider.chatTools(messages, revSchemas, opts.signal);
+          finishReason = choice?.finishReason;
           ({ content, calls } = parseSubagentCalls(choice, true, revToolSet));
         } else {
           const choice = await api.provider.chatAuto(messages, () => { }, opts.signal);
+          finishReason = choice?.finishReason;
           ({ content, calls } = parseSubagentCalls(choice, false, revToolSet));
         }
         lastContent = content;
         if (!calls.length) {
           if (isCorruptReviewerOutput(content) || !hasExplicitReviewerVerdict(content)) {
+            consecutiveNonVerdict++;
+            // Package 18 Phase A: dedicated recovery for generation-cap cuts inside
+            // `<think>` (`finishReason === "length"`): suppress thinking and retry
+            // once per streak (reset whenever real tool inspection succeeds), or
+            // hand off to tool-less final synthesis if cut on the final loop round.
+            // If an immediate retry with thinking ALREADY suppressed still fails
+            // (`consecutiveNonVerdict > 1`), fail closed to REVIEW INCOMPLETE.
+            if (finishReason === "length" && !opts.signal?.aborted) {
+              lengthCutOccurred = true;
+              if (consecutiveNonVerdict <= 1) {
+                if (rounds < maxRounds - 1) {
+                  api.provider.suppressThinkingForNextRequest?.();
+                  messages.push({
+                    role: "user",
+                    content:
+                      "Your previous response hit the output length limit while thinking. " +
+                      "Reply concisely in PLAIN TEXT ONLY (no XML/tool tags) starting with `PASS:` (no issues) or `ISSUES FOUND:` with exact file:line findings.",
+                  });
+                  continue;
+                }
+                // Final loop round cut by length → hand off to tool-less synthesis
+                // (which arms thinking suppression itself).
+                break;
+              }
+              return {
+                summary: buildMechanicalFallbackReport(opts.cwd, changed),
+                rounds: rounds + 1,
+                aborted: false,
+              };
+            }
             // FAIL-CLOSED REVIEWER (RCA 2026-11-30 + Package 14B): never fabricate
             // "PASS" or accept raw `<tool_call>` XML or a narration stub without an
             // explicit PASS / ISSUES FOUND verdict. Retry once with thinking
             // suppressed; if still no verdict, return deterministic mechanical fallback.
-            if (emptyRetries < 1 && !opts.signal?.aborted) {
-              emptyRetries++;
+            if (consecutiveNonVerdict <= 1 && !opts.signal?.aborted) {
               api.provider.suppressThinkingForNextRequest?.();
               messages.push({
                 role: "user",
@@ -457,9 +490,16 @@ export function createReviewerSubagent(opts: ReviewerOpts): { run(): Promise<Sub
           }
           return { summary: content.slice(0, SUMMARY_CAP), rounds: rounds + 1, aborted: false };
         }
+        // Successful tool calls reset the consecutive non-verdict failure streak
+        consecutiveNonVerdict = 0;
         // Package 14 Phase B (Budget Pacing): warn at round `maxRounds - 2` (2 left)
         // and `maxRounds - 1` (1 left / final tool round) so Reviewer synthesizes in time.
         const remaining = maxRounds - (rounds + 1);
+        // Package 18 Phase A: suppress thinking before the final loop round so
+        // the Reviewer delivers its verdict instead of burning 140s inside `<think>`.
+        if (remaining === 1) {
+          api.provider.suppressThinkingForNextRequest?.();
+        }
         const pacingNote =
           remaining === 2
             ? "\n\n[BUDGET WARNING: 2 tool rounds left — finish reading now and deliver your final PASS or ISSUES FOUND verdict.]"
@@ -492,6 +532,12 @@ export function createReviewerSubagent(opts: ReviewerOpts): { run(): Promise<Sub
         for (let synthAttempt = 0; synthAttempt < 2; synthAttempt++) {
           try {
             opts.onStatus?.("reviewer final verdict");
+            // Package 18 Phase A: suppress thinking immediately on synthAttempt 0
+            // for multi-round reviews (maxRounds >= 2) or after any length-cut
+            // (and always on retry synthAttempt 1).
+            if (synthAttempt > 0 || maxRounds >= 2 || lengthCutOccurred) {
+              api.provider.suppressThinkingForNextRequest?.();
+            }
             if (synthAttempt === 0) {
               messages.push({
                 role: "user",
@@ -500,7 +546,6 @@ export function createReviewerSubagent(opts: ReviewerOpts): { run(): Promise<Sub
                   "PASS (no issues) or ISSUES FOUND with exact file:line findings based on everything you inspected.",
               });
             } else {
-              api.provider.suppressThinkingForNextRequest?.();
               messages.push({
                 role: "user",
                 content:
