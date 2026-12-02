@@ -1410,9 +1410,29 @@ export class Agent {
   private markTaskTestFailure(roundOutputs: string[], roundCalls: ParsedToolCall[] = []): void {
     const s = this.taskState;
     const joined = roundOutputs.join("\n");
-    const summaryMatch =
-      /([1-9]\d*\s+failed(?:,\s*\d+\s+passed)?|[1-9]\d*\s+errors?|Failed:\s*[1-9]\d*|FAILED\s*\([^)\n]{1,60}\))/i.exec(joined) ||
-      /(AssertionError[^\n]{0,120}|ModuleNotFoundError[^\n]{0,120}|ImportError[^\n]{0,120}|SyntaxError[^\n]{0,120})/i.exec(joined);
+    // Package 18 Phase B: scan line-by-line (never matching `\s+` across `\n`)
+    // and ignore assertion/status lines so HTTP status codes (`assert ... == 201\nFAILED`)
+    // are never misreported as `Tests failed: 201 FAILED`.
+    const extractFailureSummary = (): string => {
+      const lines = joined.split(/\r?\n/);
+      for (const line of lines) {
+        if (/\b(?:assert|status_code)\b|\bstatus\s*=/i.test(line)) continue;
+        const mPytestBanner =
+          /^\s*=+[^\n]*?\b([1-9]\d*[ \t]+(?:failed(?:,[ \t]*\d+[ \t]+passed)?|errors?))\b/i.exec(line);
+        if (mPytestBanner) return mPytestBanner[1];
+        const mSummary =
+          /\b([1-9]\d*[ \t]+failed,[ \t]*\d+[ \t]+passed|[1-9]\d*[ \t]+(?:failed|errors?)(?=[ \t]+in\b|[ \t]*,)|Failed:[ \t]*[1-9]\d*|FAILED[ \t]*\([^)\n]{1,60}\))/i.exec(
+            line,
+          );
+        if (mSummary) return mSummary[1];
+      }
+      const mErr =
+        /(AssertionError[^\n]{0,120}|ModuleNotFoundError[^\n]{0,120}|ImportError[^\n]{0,120}|SyntaxError[^\n]{0,120})/i.exec(
+          joined,
+        );
+      return mErr ? mErr[1] : "";
+    };
+    const rawSummary = extractFailureSummary();
     const failedFiles: string[] = [];
     for (const m of joined.matchAll(/FAILED\s+([^\s:]+?\.py)\b/g)) {
       const norm = normalizePlanPath(m[1], getCwd()).toLowerCase();
@@ -1450,7 +1470,7 @@ export class Agent {
       }
       if (changed) s.files = formatCanonicalPlanFiles(entries);
     }
-    const cleanSummary = summaryMatch ? summaryMatch[1].replace(/\s+/g, " ").trim() : "";
+    const cleanSummary = rawSummary ? rawSummary.replace(/\s+/g, " ").trim() : "";
     const nextIssue = cleanSummary ? `Tests failed: ${cleanSummary}` : "Verification failed";
     if (s.openIssue !== nextIssue) {
       s.openIssue = nextIssue;
