@@ -135,8 +135,8 @@ async function main() {
       );
     }
 
-    // ── 3) Full turn: 15 progressive distinct failures (file:line + Exception changes each round)
-    //       SURVIVE past round 12 and succeed cleanly on round 16!
+    // ── 3) Full turn: 8 progressive distinct failures (file:line + Exception changes each round)
+    //       SURVIVE past same-error ceiling (6) and succeed cleanly on round 9 under Package 22-B cap (10)!
     {
       const ui = mkUi();
       const agent = new Agent({ ...baseCfg }, ui);
@@ -146,7 +146,7 @@ async function main() {
         spec: realBash.spec,
         run: async () => {
           callNo++;
-          if (callNo <= 15) {
+          if (callNo <= 8) {
             const exc = callNo % 2 === 0 ? "ImportError" : "TypeError";
             return {
               output: `stdout:\napp/api/mod_${callNo}.py:${10 + callNo}: in <module>\nE   ${exc}: step ${callNo}\n1 failed in 0.2s\nexit code: 1 (FAILED)`,
@@ -160,7 +160,7 @@ async function main() {
       agent.provider = {
         chatTools: async () => {
           r++;
-          if (r <= 16) {
+          if (r <= 9) {
             return {
               content: "",
               toolCalls: [{ id: `pb${r}`, name: "bash", args: { command: `python -m pytest tests/test_step_${r}.py` } }],
@@ -170,8 +170,8 @@ async function main() {
         },
       };
 
-      await agent.run("Refactor 15 files and pass tests");
-      assert(callNo === 16, `pkg12a-3a: progressive distinct errors survived past 12 and reached round 16 (got ${callNo})`);
+      await agent.run("Refactor 8 files and pass tests");
+      assert(callNo === 9, `pkg12a-3a: progressive distinct errors survived past 6 and reached round 9 (got ${callNo})`);
       assert(agent.turnOutcome === "completed", `pkg12a-3b: turn completed cleanly once tests passed (got ${agent.turnOutcome})`);
     }
 

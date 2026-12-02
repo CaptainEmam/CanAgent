@@ -192,7 +192,7 @@ export const PERSISTENT_FAILURE_FEEDBACK =
   "STOP EDITING. You have now failed MANY consecutive rounds on the same error — your hypothesis loop is not working.\n" +
   "Diagnose FIRST with ONE focused check that prints the FULL untruncated error:\n" +
   "- Import/Startup/Runtime errors: reproduce the single failing import or function call directly so the exact file, line, and exception print cleanly.\n" +
-  "- Test failures: run ONLY the single failing test (`pytest -x --tb=long -q <test>`) and read the FIRST traceback frames completely.\n" +
+  "- Test failures: run ONLY the single failing test (`pytest -x --tb=short -W ignore::DeprecationWarning -q <test>`) and read the FIRST traceback frames completely.\n" +
   "- Environment/Dependency errors (missing native DLLs, version quirks): do NOT keep installing unrelated or conflicting packages — adapt using libraries that already work in this environment.\n" +
   "Then state the exact failing file:line:symbol in one line, and make ONE targeted change on THAT spot.";
 
@@ -212,13 +212,32 @@ export interface RoundFailureVerdict {
   repeat: boolean;
 }
 
-/** Package 12 Phase A (Progressive Failures): extract a canonical
- *  `file:line|ExceptionType` fingerprint from round tool outputs so
- *  RoundFailureGuard can distinguish genuine forward refactor progress
- *  (e.g. auth.py:5|ImportError -> projects.py:14|ImportError -> tasks.py:57|ImportError)
- *  from being stuck on the exact same error. */
+/** Package 12 Phase A + Package 22 Phase B (Progressive Failures): extract a
+ *  canonical `file:line|ExceptionType` (or pytest `nodeid|ExceptionType`)
+ *  fingerprint from round tool outputs so RoundFailureGuard can distinguish
+ *  genuine forward refactor progress from being stuck on the same error.
+ *  Package 22-B: strips `=== warnings summary ===` and deprecation warning
+ *  boilerplate first (so e.g. `app/main.py:13` warnings never poison `loc`),
+ *  and prioritizes pytest `FAILED`/`ERROR <nodeid> - <Exception>` summary lines
+ *  so `--tb=short` and `--tb=long` produce the exact same fingerprint. */
 export function extractErrorFingerprint(outputs: string[]): string {
-  const joined = outputs.join("\n");
+  const rawJoined = outputs.join("\n");
+  if (!rawJoined.trim()) return "";
+
+  // Strip `=== warnings summary ===` blocks and standalone deprecation warning lines
+  const withoutWarningsSection = rawJoined.replace(
+    /^={3,}\s*warnings summary\s*={3,}[\s\S]*?(?=^={3,}\s*(?:short test summary info|FAILURES|ERRORS|\d+\s+(?:failed|passed|errors?))|\nexit code:|$)/gim,
+    "",
+  );
+  const joined = withoutWarningsSection
+    .split(/\r?\n/)
+    .filter(
+      (ln) =>
+        !/(?:PytestDeprecationWarning|DeprecationWarning|PendingDeprecationWarning|UserWarning|FutureWarning)\b/i.test(
+          ln,
+        ),
+    )
+    .join("\n");
   if (!joined.trim()) return "";
 
   const normLoc = (rawFile: string, line: string): string => {
@@ -227,6 +246,38 @@ export function extractErrorFingerprint(outputs: string[]): string {
     const short = segs.slice(-2).join("/") || clean;
     return `${short}:${line}`;
   };
+
+  const pickException = (text: string): string => {
+    const excMatches = [...text.matchAll(/\b([A-Z][A-Za-z0-9_]*(?:Error|Exception|Warning|Greenlet))\b\s*(?::|\(|$|\s)/gm)];
+    for (let i = excMatches.length - 1; i >= 0; i--) {
+      const candidate = excMatches[i][1];
+      if (/DeprecationWarning|UserWarning|FutureWarning|PendingDeprecationWarning/i.test(candidate)) continue;
+      return candidate;
+    }
+    return "";
+  };
+
+  // 0) Priority: pytest `FAILED`/`ERROR <nodeid> - <detail>` summary line
+  //    (ensures exact parity between --tb=short and --tb=long on the same test).
+  const shortSummaryIdx = joined.search(/^={3,}\s*short test summary info\s*={3,}/im);
+  const summarySlice = shortSummaryIdx >= 0 ? joined.slice(shortSummaryIdx) : joined;
+  const pytestSummaryMatch = /^(?:FAILED|ERROR)\s+([^\s:]+::[^\s]+)(?:\s+-\s+([^\r\n]+))?/m.exec(summarySlice);
+  if (pytestSummaryMatch) {
+    const nodeLoc = pytestSummaryMatch[1].replace(/\\/g, "/");
+    const detail = pytestSummaryMatch[2] ?? "";
+    let exc = pickException(detail);
+    if (!exc && /\bassert\b/i.test(detail)) exc = "AssertionError";
+    if (!exc) {
+      // Fall back to `E   ...Error` lines in the cleaned traceback (ignores library internals)
+      const eLines = joined
+        .split(/\r?\n/)
+        .filter((l) => /^E\s+/.test(l))
+        .join("\n");
+      exc = pickException(eLines) || pickException(joined);
+    }
+    if (!exc) exc = "TestFailed";
+    return `${nodeLoc}|${exc}`;
+  }
 
   // 1) Extract deepest workspace file:line location
   let loc = "";
@@ -252,22 +303,19 @@ export function extractErrorFingerprint(outputs: string[]): string {
     }
   }
   if (!loc) {
-    const failedNode = /FAILED\s+([^\s:]+(?:::[^\s]+)+)/.exec(joined);
+    const failedNode = /(?:FAILED|ERROR)\s+([^\s:]+(?:::[^\s]+)+)/.exec(joined);
     if (failedNode) loc = failedNode[1].replace(/\\/g, "/");
   }
 
-  // 2) Extract concrete Exception / Error type (prefer the last real exception line)
-  let exc = "";
-  const excMatches = [...joined.matchAll(/\b([A-Z][A-Za-z0-9_]*(?:Error|Exception|Warning|Greenlet))\b\s*(?::|\(|$)/gm)];
-  for (let i = excMatches.length - 1; i >= 0; i--) {
-    const candidate = excMatches[i][1];
-    if (/DeprecationWarning|UserWarning|FutureWarning|PendingDeprecationWarning/i.test(candidate)) continue;
-    exc = candidate;
-    break;
-  }
+  // 2) Extract concrete Exception / Error type (prefer `E   ...` lines, then last real exception)
+  const eLines = joined
+    .split(/\r?\n/)
+    .filter((l) => /^E\s+/.test(l))
+    .join("\n");
+  let exc = pickException(eLines) || pickException(joined);
   if (!exc) {
     if (/\b\d+\s+skipped\b/i.test(joined) && !/\b[1-9]\d*\s+passed\b/i.test(joined)) exc = "AllSkipped";
-    else if (/\bFAILED\b/.test(joined)) exc = "TestFailed";
+    else if (/\b(?:FAILED|ERROR)\b/.test(joined)) exc = "TestFailed";
   }
 
   if (loc && exc) return `${loc}|${exc}`;
@@ -300,15 +348,33 @@ export class RoundFailureGuard {
   /** Transition for ONE finished round. `sig` = the round's call signature
    *  (name+args joined), `allFailed` = every output of the round failed,
    *  `verified` = the round contained a PASSING verification-class command,
-   *  `errorFingerprint` = optional `file:line|ExceptionType` (Package 12 Phase A):
-   *  distinct consecutive fingerprints indicate forward multi-file refactor
-   *  progress (resetting same-error streak while enforcing a hard 20-round
-   *  progressive ceiling); identical or missing fingerprints keep the strict
-   *  12-round stuck stop. */
-  observe(sig: string, allFailed: boolean, verified = false, errorFingerprint = ""): RoundFailureVerdict {
+   *  `errorFingerprint` = optional `file:line|ExceptionType` (Package 12-A + 22-B):
+   *  - In Red Phase (`redPhase = true`, default): strict ceilings — diagnostic
+   *    feedback at 4, same-error stop at 6, progressive total ceiling at 10.
+   *  - Outside Red Phase (`redPhase = false`, e.g. pure edit-churn or ad-hoc
+   *    terminal commands before tests run): preserves general ceilings (diag 6,
+   *    same-error 12, total 20) so ChurnBreaker's 6-fail redirect & 12-fail R5
+   *    freeze stay reachable.
+   *  `resetTotal` = false when a narrow single-test passed while other test
+   *  files remain failed (resets only same-error streak, preserves totalFailStreak). */
+  observe(
+    sig: string,
+    allFailed: boolean,
+    verified = false,
+    errorFingerprint = "",
+    resetTotal = true,
+    redPhase = true,
+  ): RoundFailureVerdict {
     const events: GuardEvent[] = [];
     if (verified && !allFailed) {
-      this.reset();
+      if (resetTotal) {
+        this.reset();
+      } else {
+        this.failStreak = 0;
+        this.lastErrorFp = "";
+        this.repeatFails = 0;
+        this.lastSig = "";
+      }
       this.lastWasRepeat = false;
       return { stop: false, events, repeat: false };
     }
@@ -326,16 +392,25 @@ export class RoundFailureGuard {
     }
     // mixed round (neither verified nor allFailed): HOLD — no increment, no
     // reset (edits "succeeding" is not progress while the suite stays red).
-    if (this.failStreak >= 12) {
-      events.push({ type: "warn", text: "⚠ 12 consecutive all-failing rounds — stopped." });
+    const sameCap = redPhase ? 6 : 12;
+    const totalCap = redPhase ? 10 : 20;
+    const diagStart = redPhase ? 4 : 6;
+    const totalDiagStart = redPhase ? 4 : 10;
+    if (this.failStreak >= sameCap) {
+      events.push({ type: "warn", text: `⚠ ${sameCap} consecutive all-failing rounds — stopped.` });
       return { stop: true, events, repeat: this.lastWasRepeat };
     }
-    if (this.totalFailStreak >= 20) {
-      events.push({ type: "warn", text: "⚠ 20 consecutive failing rounds (progressive ceiling reached) — stopped." });
+    if (this.totalFailStreak >= totalCap) {
+      events.push({ type: "warn", text: `⚠ ${totalCap} consecutive failing rounds (progressive ceiling reached) — stopped.` });
       return { stop: true, events, repeat: this.lastWasRepeat };
     }
-    const persistentBasis = this.failStreak >= 6 ? this.failStreak : (this.totalFailStreak >= 10 ? this.totalFailStreak : 0);
-    if (persistentBasis >= 6 && persistentBasis - this.lastPersistentAt >= 4) {
+    const persistentBasis =
+      this.failStreak >= diagStart
+        ? this.failStreak
+        : this.totalFailStreak >= totalDiagStart
+          ? this.totalFailStreak
+          : 0;
+    if (persistentBasis >= diagStart && persistentBasis - this.lastPersistentAt >= 4) {
       this.lastPersistentAt = persistentBasis;
       events.push({ type: "inject", text: PERSISTENT_FAILURE_FEEDBACK });
       events.push({ type: "warn", text: "⚠ " + persistentBasis + " consecutive failing rounds — diagnostic-first feedback sent" });

@@ -1174,7 +1174,7 @@ export class Agent {
    *  protocol itself remained valid (RCA 2026-11-30: never mislabel a
    *  debugging/verification stall as `protocol-collapsed`). */
   private lockStalled(): void {
-    if (this.lastGreenVerificationStep >= 0 && this.editsAfterLastGreen === 0) {
+    if (this.lastGreenVerificationStep >= 0 && this.editsAfterLastGreen === 0 && this.failedTestFilesTurn.size === 0) {
       this.turnOutcome = "completed";
       this.ui.warn(
         "⚠ failure guard stopped the turn — but the work was VERIFIED GREEN on disk (no changes after the passing run). Reported as completed.",
@@ -3209,8 +3209,42 @@ export class Agent {
             !roundOutputs[i].startsWith("NO TEST FRAMEWORK DETECTED") &&
             verificationOutputOk(roundOutputs[i]),
         );
+        const isNarrowVerifyCall = roundCalls.some(
+          (c) =>
+            c.name === "bash" &&
+            typeof c.args.command === "string" &&
+            /(?:::|\s-k\s)/.test(c.args.command),
+        );
+        const failedVerifyCall = roundCalls.some(
+          (c, i) =>
+            isVerifyCall(c) &&
+            roundOutputs[i] !== undefined &&
+            !roundOutputs[i].startsWith("NO TEST FRAMEWORK DETECTED") &&
+            !roundOutputs[i].includes("already ran successfully") &&
+            !isNonFailureRefusal(roundOutputs[i]) &&
+            !verificationOutputOk(roundOutputs[i]),
+        );
+        // Package 22 Phase B: apply strict Red-Phase ceilings (diag=4, same=6, total=10)
+        // whenever verification/tests are actively failing, while preserving general
+        // non-test ceilings (12/20) so ChurnBreaker's 6-edit redirect & 12-edit R5
+        // freeze remain reachable on pure edit-churn rounds.
+        const inRedPhaseForGuard =
+          failedVerifyCall ||
+          this.failedTestFilesTurn.size > 0 ||
+          this.redPhaseThinkingCtrl.debugState.inRedPhase;
+        // Package 22 Phase B: a narrow single-test pass (`::` or `-k`) while other
+        // test files remain failed in this turn resets only the same-error streak,
+        // NEVER `totalFailStreak`.
+        const resetTotalFailStreak = !(isNarrowVerifyCall && this.failedTestFilesTurn.size > 0);
         const errorFp = allFailed ? extractErrorFingerprint(roundOutputs) : "";
-        const rfVerdict = guards.roundFailure.observe(sig, allFailed, verifiedThisRound, errorFp);
+        const rfVerdict = guards.roundFailure.observe(
+          sig,
+          allFailed,
+          verifiedThisRound,
+          errorFp,
+          resetTotalFailStreak,
+          inRedPhaseForGuard,
+        );
         for (const ev of rfVerdict.events) {
           if (ev.type === "inject") {
             let text = ev.text;
@@ -3348,6 +3382,7 @@ export class Agent {
           !verificationOutputOk(roundOutputs[i]),
       );
       if (redVerifyThisRound) {
+        this.lastGreenVerificationStep = -1; // Package 22-B: disk is actively RED — never upgrade stall to completed
         guards.armRed(); // R7: lone-red rounds arm too (guard-sim S3b)
         this.markTaskTestFailure(roundOutputs, roundCalls);
       } else if (roundHasFailure) {
@@ -3433,9 +3468,13 @@ export class Agent {
             }
             this.verifiedFiles.add(f);
           }
-          // reality-anchor: a PASSING verification re-bases the disk state
-          this.lastGreenVerificationStep = this.roundCounter;
-          this.editsAfterLastGreen = 0;
+          // reality-anchor: a PASSING verification re-bases the disk state ONLY when
+          // no other failed test files remain open (Package 22-B: narrow pass while
+          // other tests stay red must not mark the whole workspace green).
+          if (this.failedTestFilesTurn.size === 0) {
+            this.lastGreenVerificationStep = this.roundCounter;
+            this.editsAfterLastGreen = 0;
+          }
           // a green verification proves the current state — the reflection
           // gate's whole purpose is served; open it without a deposit.
           this.reflectionPending = false;
@@ -5968,21 +6007,59 @@ export class Agent {
     // we keep BOTH the head (first errors) and the tail (final counts), and
     // allow a much larger budget.
     if (testMode && output.length > 12_000) {
-      const mid = output.length - 10_000;
-      // The middle holds the failing test NAMES + `E   ...` assertion lines —
-      // cutting it blind once forced an 8-round ImportError whack-a-mole
-      // (session 06/11). Preserve the error-shaped middle lines.
-      const midErrorLines = output
-        .slice(3_000, output.length - 7_000)
-        .split("\n")
-        .filter((l) => /\bFAILED\b|^E\s+|Error|assert|Traceback|short test summary/i.test(l))
-        .slice(0, 25)
-        .join("\n");
+      // Package 22 Phase B: strip repetitive pytest warning boilerplate FIRST so
+      // real setup errors and workspace project frames aren't pushed out of the
+      // 12k window by PytestDeprecationWarning / warnings summary floods.
+      const strippedWarnSection = output.replace(
+        /^={3,}\s*warnings summary\s*={3,}[\s\S]*?(?=^={3,}\s*(?:short test summary info|FAILURES|ERRORS|\d+\s+(?:failed|passed|errors?))|\nexit code:|$)/gim,
+        "\n…[warnings summary stripped]…\n",
+      );
+      const cleanedLines = strippedWarnSection
+        .split(/\r?\n/)
+        .filter(
+          (l) =>
+            !/(?:PytestDeprecationWarning|DeprecationWarning|PendingDeprecationWarning|asyncio_default_fixture_loop_scope|Valid fixture loop scopes|Future versions of pytest-asyncio|Set the default fixture loop scope)/i.test(
+              l,
+            ),
+        );
+      output = cleanedLines.join("\n");
+    }
+    if (testMode && output.length > 12_000) {
+      const headLen = 3_000;
+      const tailLen = 6_000;
+      const mid = output.length - (headLen + tailLen);
+      // Package 22 Phase B: preserve middle `ERROR at setup of ...`, `FAILED`,
+      // `E   ...`, AND non-library workspace project frames (`tests/...`, `app/...`)
+      // together with their immediate next source line (e.g. `user_user = regular_user`)
+      // so the root cause of a fixture/test failure is NEVER amputated.
+      const midSliceLines = output.slice(headLen, output.length - tailLen).split("\n");
+      const preserved: string[] = [];
+      for (let i = 0; i < midSliceLines.length && preserved.length < 40; i++) {
+        const l = midSliceLines[i];
+        const isErrLine =
+          /ERROR at setup of|={3,}\s*(?:ERRORS|FAILURES)\s*={3,}|_{3,}\s*ERROR\b|\bFAILED\b|^E\s+|Error|Exception|assert|Traceback|short test summary/i.test(
+            l,
+          );
+        const isWorkspaceFrame =
+          /(?:^|[\s(])(?:[A-Za-z0-9_./\\-]+\.(?:py|ts|tsx|js|jsx|go|rs|java|cs|cpp|c)):(\d+)(?::|\b)/.test(l) &&
+          !/site-packages|dist-packages|node_modules|[\\/]lib[\\/]/i.test(l);
+        if (isErrLine || isWorkspaceFrame) {
+          preserved.push(l);
+          if (isWorkspaceFrame && i + 1 < midSliceLines.length && preserved.length < 40) {
+            const nextLine = midSliceLines[i + 1];
+            if (nextLine.trim() && !/site-packages|dist-packages/i.test(nextLine)) {
+              preserved.push(nextLine);
+              i++;
+            }
+          }
+        }
+      }
+      const midErrorLines = preserved.join("\n");
       output =
-        output.slice(0, 3_000) +
+        output.slice(0, headLen) +
         `\n…[${mid.toLocaleString ? mid.toLocaleString("en") : String(mid)} chars of the middle cut]…\n` +
-        (midErrorLines ? `ERROR lines from the middle:\n${midErrorLines}\n` : "") +
-        output.slice(-7_000) +
+        (midErrorLines ? `ERROR / project frames from the middle:\n${midErrorLines}\n` : "") +
+        output.slice(-tailLen) +
         `\n…[rerun with a narrower filter (-x / one test) for full detail]…`;
     } else if (!testMode && output.length > 12_000) {
       // DEEP RCA (session2 forensics: 36 of 70 rounds were re-reads): the old

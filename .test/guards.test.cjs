@@ -142,35 +142,36 @@ const OK_OUT = "stdout:\nhello\nexit code: 0 (success)";
   rf2.observe("sigA", true);
   rv = rf2.observe("sigB", true); // args changed → different signature
   assert(!rv.stop && !rv.events.length, "roundfail: different signature restarts (args changed → identical-call guards stay silent)");
-  assert(rf2.observe("sigB", true).events.length === 0, "roundfail: new sig 2nd failure silent");
+  assert(!rf2.observe("sigB", true).events.some((e) => e.text === REPEAT_FEEDBACK), "roundfail: new sig 2nd failure does not trigger REPEAT_FEEDBACK");
 
   // (p) RoundFailureGuard — PERSISTENT ladder (all-failing rounds, changing args)
+  // Package 22-B ceilings: diagnostic feedback at 4, same-error stop at 6.
   const rf3 = new RoundFailureGuard();
-  for (let i = 0; i < 5; i++) rf3.observe("sig" + i, true);
-  rv = rf3.observe("sig5", true); // 6th consecutive all-failing round
-  assert(!rv.stop && rv.events.some((e) => e.type === "inject" && e.text === PERSISTENT_FAILURE_FEEDBACK), "roundfail: 6th all-failing → PERSISTENT feedback");
-  rv = rf3.observe("sig6", true); // 7th — sent ONCE
+  for (let i = 0; i < 3; i++) rf3.observe("sig" + i, true);
+  rv = rf3.observe("sig3", true); // 4th consecutive all-failing round
+  assert(!rv.stop && rv.events.some((e) => e.type === "inject" && e.text === PERSISTENT_FAILURE_FEEDBACK), "roundfail: 4th all-failing → PERSISTENT feedback");
+  rv = rf3.observe("sig4", true); // 5th — sent ONCE
   assert(!rv.events.some((e) => e.text === PERSISTENT_FAILURE_FEEDBACK), "roundfail: persistent feedback sent exactly once");
-  for (let i = 7; i < 12; i++) rv = rf3.observe("sig" + i, true);
-  assert(rv.stop && rv.events.some((e) => e.text.includes("12 consecutive")), "roundfail: 12th all-failing → STOP");
+  rv = rf3.observe("sig5", true); // 6th — STOP
+  assert(rv.stop && rv.events.some((e) => e.text.includes("6 consecutive")), "roundfail: 6th all-failing → STOP");
 
   // (q) RoundFailureGuard — VERIFIED success resets BOTH counters and re-arms persistent
   rv = rf3.observe("sigX", false, true);
   assert(!rv.stop && !rv.events.length, "roundfail: verified round silent");
   rv = rf3.observe("sigY", true);
-  assert(!rv.events.some((e) => e.text === PERSISTENT_FAILURE_FEEDBACK), "roundfail: persistent re-armed after success (needs 6 fresh failures)");
+  assert(!rv.events.some((e) => e.text === PERSISTENT_FAILURE_FEEDBACK), "roundfail: persistent re-armed after success (needs 4 fresh failures)");
   assert(rf3.observe("sigY", true).events.length === 0, "roundfail: repeat counter restarted at 1");
 
   // (q2) RoundFailureGuard — MIXED round (edit "succeeds" + red pytest) HOLDS
   // the streak instead of resetting it (session 06/11: the red-test loop
   // never reached the threshold because every round reset it).
   const rf4 = new RoundFailureGuard();
-  for (let i = 0; i < 5; i++) rf4.observe("failSig" + i, true); // 5 failing rounds
+  for (let i = 0; i < 3; i++) rf4.observe("failSig" + i, true); // 3 failing rounds
   rv = rf4.observe("mixedSig", false); // mixed: edit ok + bash failed, NOT verified
   assert(!rv.stop && !rv.events.length, "roundfail: mixed round silent (held)");
   rv = rf4.observe("failSigX", true);
   assert(rv.events.some((e) => e.type === "inject" && e.text === PERSISTENT_FAILURE_FEEDBACK),
-    "roundfail: mixed round did NOT reset the streak (5 failures + hold + 1 = 6 → PERSISTENT fires)");
+    "roundfail: mixed round did NOT reset the streak (3 failures + hold + 1 = 4 → PERSISTENT fires)");
   // unverified successful bash (a diagnostic) also only HOLDS, never resets
   rf4.reset();
   rf4.observe("f0", true);
@@ -179,12 +180,11 @@ const OK_OUT = "stdout:\nhello\nexit code: 0 (success)";
   assert(!rv.events.length, "roundfail: passing diagnostic holds silently");
   assert(rf4.observe("f2", true).events.length === 0, "roundfail: streak held at 3 after diagnostic (not reset)");
 
-  // (q3) RoundFailureGuard — PROGRESSIVE FAILURES (Package 12 Phase A TDD):
+  // (q3) RoundFailureGuard — PROGRESSIVE FAILURES (Package 12-A + Package 22-B):
   // When consecutive failures carry DISTINCT `file:line + Exception Type`
-  // fingerprints (real multi-file refactor progress: auth.py:5 -> projects.py:14
-  // -> tasks.py:57 -> test_auth.py:12), do NOT kill the agent at round 12 —
-  // allow up to the 20-round progressive ceiling. Same fingerprint repeating
-  // still stops strictly at 12.
+  // fingerprints (real multi-file refactor progress), survive past the 6-round
+  // same-error stop up to the 10-round progressive ceiling. Same fingerprint
+  // repeating still stops strictly at 6.
   {
     assert(typeof extractErrorFingerprint === "function", "progressive: extractErrorFingerprint is exported");
     if (typeof extractErrorFingerprint === "function") {
@@ -203,28 +203,28 @@ const OK_OUT = "stdout:\nhello\nexit code: 0 (success)";
     }
 
     const rfProg = new RoundFailureGuard();
-    const steps = Array.from({ length: 20 }, (_, i) => `app/api/mod_${i}.py:${10 + i}|${i % 2 === 0 ? "ImportError" : "AssertionError"}`);
-    let stoppedBefore20 = false;
-    let rv12 = null;
-    let rv19 = null;
-    let rv20 = null;
-    for (let i = 0; i < 20; i++) {
+    const steps = Array.from({ length: 10 }, (_, i) => `app/api/mod_${i}.py:${10 + i}|${i % 2 === 0 ? "ImportError" : "AssertionError"}`);
+    let stoppedBefore10 = false;
+    let rv6 = null;
+    let rv9 = null;
+    let rv10 = null;
+    for (let i = 0; i < 10; i++) {
       const v = rfProg.observe("progSig_" + i, true, false, steps[i]);
-      if (i === 11) rv12 = v;
-      if (i === 18) rv19 = v;
-      if (i === 19) rv20 = v;
-      if (i < 19 && v.stop) stoppedBefore20 = true;
+      if (i === 5) rv6 = v;
+      if (i === 8) rv9 = v;
+      if (i === 9) rv10 = v;
+      if (i < 9 && v.stop) stoppedBefore10 = true;
     }
-    assert(rv12 && !rv12.stop, "progressive: 12th round with distinct file:line+Exception does NOT stop");
-    assert(!stoppedBefore20 && rv19 && !rv19.stop, "progressive: distinct progressive failures survive through round 19");
-    assert(rv20 && rv20.stop === true, "progressive: stops cleanly at the 20-round progressive ceiling");
+    assert(rv6 && !rv6.stop, "progressive: 6th round with distinct file:line+Exception does NOT stop");
+    assert(!stoppedBefore10 && rv9 && !rv9.stop, "progressive: distinct progressive failures survive through round 9");
+    assert(rv10 && rv10.stop === true, "progressive: stops cleanly at the 10-round progressive ceiling");
 
     const rfStuck = new RoundFailureGuard();
-    let rvStuck12 = null;
-    for (let i = 0; i < 12; i++) {
-      rvStuck12 = rfStuck.observe("stuckSig_" + i, true, false, "app/api/tasks.py:57|ImportError");
+    let rvStuck6 = null;
+    for (let i = 0; i < 6; i++) {
+      rvStuck6 = rfStuck.observe("stuckSig_" + i, true, false, "app/api/tasks.py:57|ImportError");
     }
-    assert(rvStuck12 && rvStuck12.stop === true, "progressive: SAME file:line+Exception repeating still stops strictly at 12");
+    assert(rvStuck6 && rvStuck6.stop === true, "progressive: SAME file:line+Exception repeating still stops strictly at 6");
   }
 
   // (r) ChurnBreaker — 3 same-file failures → pause once; 6 → redirect
