@@ -1219,6 +1219,10 @@ export class Agent {
   /** Immutable summary of the user's primary task for this session — prevents
    *  a mid-session `plan` call on a sub-bug from erasing the real objective. */
   private primaryObjective = "";
+  /** Package 21 Phase B: consecutive `plan` calls that produced zero state change. */
+  private consecutivePlanNoOps = 0;
+  private lastPlanStateSnap = "";
+  private planSameStateCalls = 0;
 
   /** The [TASK STATE] anchor injected into every request ("" when unset). */
   private taskStateAnchor(): string {
@@ -2431,6 +2435,9 @@ export class Agent {
     this.lastRoundFailed = false;
     this.planGateBlocks = 0;
     this.planGateOpen = false;
+    this.consecutivePlanNoOps = 0;
+    this.lastPlanStateSnap = "";
+    this.planSameStateCalls = 0;
     this.reflectionPending = false;
     this.reflectionBlocks = 0;
     this.suppressThinkingRounds = 0;
@@ -5089,6 +5096,16 @@ export class Agent {
       // re-injected as [TASK STATE] into every later request. Missing fields
       // keep their previous value; open_issue accepts empty (issue closed).
       if (call.name === "plan") {
+        // Package 21 Phase B: snapshot taskState BEFORE applying `plan` so we can
+        // detect zero-change no-ops and break infinite `plan` loops deterministically.
+        const beforePlanSnap = this.taskState
+          ? JSON.stringify([
+              this.taskState.objective,
+              this.taskState.files,
+              this.taskState.nextStep,
+              this.taskState.openIssue,
+            ])
+          : "";
         const s = (this.taskState ??= { objective: "", files: "", nextStep: "", openIssue: "" });
         const grab = (k: string, cap: number) =>
           typeof call.args[k] === "string" ? (call.args[k] as string).trim().slice(0, cap) : "";
@@ -5222,6 +5239,50 @@ export class Agent {
         if (typeof call.args.open_issue === "string") {
           s.openIssue = normalizeOpenIssueText(grab("open_issue", 300));
         }
+        const afterPlanSnap = JSON.stringify([s.objective, s.files, s.nextStep, s.openIssue]);
+        const planUnchanged = Boolean(beforePlanSnap) && beforePlanSnap === afterPlanSnap;
+        if (planUnchanged) {
+          this.consecutivePlanNoOps++;
+          this.planSameStateCalls = this.lastPlanStateSnap === afterPlanSnap ? this.planSameStateCalls + 1 : 1;
+          this.lastPlanStateSnap = afterPlanSnap;
+          if (this.consecutivePlanNoOps >= 3 || this.planSameStateCalls >= 3) {
+            // Circuit breaker tripped — do NOT advance `lastToolRound` so churn/paralysis guards stay armed.
+            this.ui.toolError("plan", "PLAN LOOP BLOCKED: repeated plan call without state change");
+            this.ui.toolStatus(
+              `skip: plan loop blocked (${Math.max(this.consecutivePlanNoOps, this.planSameStateCalls)}× unchanged)`,
+            );
+            putResult(
+              "ERROR: PLAN LOOP BLOCKED — you called `plan` repeatedly with zero change to task state. " +
+                "STOP calling `plan`. Either run verification tests, create/fix the remaining files, or deliver your final response now.",
+            );
+            return;
+          }
+          this.lastToolRound = this.roundCounter;
+          this.ui.toolStarted("plan", call.args);
+          this.ui.toolDone("plan", call.args, false);
+          const downgradeDetail =
+            downgradedFiles.length > 0
+              ? ` ${downgradedFiles.length} file(s) were kept unverified (cannot be marked done without passing verification): ` +
+                downgradedFiles
+                  .slice(0, 8)
+                  .map((d) => `${d.path} (kept ${d.kept})`)
+                  .join(", ") +
+                (downgradedFiles.length > 8 ? ` (+${downgradedFiles.length - 8} more)` : "") +
+                "."
+              : "";
+          const nextNote = rejectedNextStep
+            ? " Contradictory completion next_step was rejected while planned files remain unverified."
+            : "";
+          putResult(
+            `PLAN NO-OP: task state is UNCHANGED.${downgradeDetail}${nextNote} ` +
+              "Do NOT call `plan` again with identical state — execute the next real tool call (write/edit/verify) or deliver your final response.",
+          );
+          return;
+        }
+        // Genuine task-state change -> reset no-op streak and track current state snapshot
+        this.consecutivePlanNoOps = 0;
+        this.lastPlanStateSnap = afterPlanSnap;
+        this.planSameStateCalls = 1;
         this.lastToolRound = this.roundCounter; // plan updates are real tool execution
         this.ui.toolStarted("plan", call.args);
         this.ui.toolDone("plan", call.args, false);
@@ -5706,6 +5767,18 @@ export class Agent {
         ? { ...(result.meta ?? {}), outputPreview: buildBashOutputPreview(__out) }
         : result.meta;
       ui.toolDone(call.name, call.args, result.truncated === true, uiMeta);
+      // Package 21 Phase B: any real code/verification action resets the `plan` no-op streak
+      if (
+        call.name === "write" ||
+        call.name === "edit" ||
+        call.name === "bash" ||
+        call.name === "run_tests" ||
+        call.name === "pyrun"
+      ) {
+        this.consecutivePlanNoOps = 0;
+        this.lastPlanStateSnap = "";
+        this.planSameStateCalls = 0;
+      }
       // book a successful execution for the turn-level redundancy guard
       if (!ledgerFailed(result.output)) { // Phase 2: ledger dialect in evidence.ts
         this.successSig.set(turnSig, (this.successSig.get(turnSig) ?? 0) + 1);
