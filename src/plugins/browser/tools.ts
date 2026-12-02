@@ -235,6 +235,7 @@ export function makeBrowserTools(opts: BrowserToolOpts): Tool[] {
         text: "text to type, or option value/label when select=true (optional when file_path is set)",
         ref: "[ref=N] of the target input/select/file element (optional)",
         submit: "true to press Enter after typing (optional)",
+        append: "true to append to existing input value instead of clearing the field first (optional; default false)",
         select: "true to choose a matching <option> inside the <select> at [ref=N] (optional)",
         file_path: "workspace-relative or absolute path inside the workspace to upload into an <input type=\"file\"> at [ref=N] (optional)",
       },
@@ -288,6 +289,7 @@ export function makeBrowserTools(opts: BrowserToolOpts): Tool[] {
         return { output: `selected "${String(chosen).slice(3)}" on [${n}] — run browser_snapshot to observe.` };
       }
 
+      const append = args.append === true || args.append === "true";
       await withPageSession(opts, async (b, sessionId) => {
         if (hasRef) {
           const r = refs.get(n)!;
@@ -298,6 +300,15 @@ export function makeBrowserTools(opts: BrowserToolOpts): Tool[] {
           await b.eval(
             sessionId,
             "(()=>{const i=document.querySelector('input:not([type=hidden]):not([type=submit]):not([type=button]),textarea,[contenteditable=\"true\"]');if(i)i.focus();})()",
+          );
+        }
+        // Package 18 Phase C: clear pre-filled inputs (e.g. <input type="number" value="1">)
+        // before typing by default so typing "3" produces "3" instead of "13".
+        // Pass append=true to keep existing text and append at the cursor.
+        if (!append) {
+          await b.eval(
+            sessionId,
+            "(()=>{const el=document.activeElement;if(!el)return;if(el instanceof HTMLInputElement||el instanceof HTMLTextAreaElement){const proto=el instanceof HTMLTextAreaElement?HTMLTextAreaElement.prototype:HTMLInputElement.prototype;const desc=Object.getOwnPropertyDescriptor(proto,'value');if(desc&&desc.set)desc.set.call(el,'');else el.value='';el.dispatchEvent(new Event('input',{bubbles:true}));}else if(el.isContentEditable){document.execCommand('selectAll',false);document.execCommand('delete',false);}})()",
           );
         }
         await b.insertText(sessionId, text);
