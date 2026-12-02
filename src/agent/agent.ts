@@ -3464,6 +3464,43 @@ export class Agent {
           if (this.reviewerIssueOpen && this.failedTestFilesTurn.size === 0) {
             this.reviewerIssueOpen = false;
           }
+          // Package 21 Phase A: on a clean broad test suite (`ranBroadSuite`) with
+          // zero failing test files and no open reviewer issue, promote ALL `created`/`edited`
+          // files in `taskState.files` (e.g. created in a prior turn before "Retry from where
+          // it stopped") — NOT just `this.filesWrittenTurn`. Preserves `pending`, `test-RED`,
+          // unexecuted scripts, and pending UI E2E entry-file protections.
+          if (
+            ranBroadSuite &&
+            this.failedTestFilesTurn.size === 0 &&
+            !this.reviewerIssueOpen &&
+            this.taskState?.files
+          ) {
+            const markedRel = new Set(filesToMarkDone.map((p) => this.relPlanKey(p)));
+            const planEntriesBroad = parseCanonicalPlanFiles(this.taskState.files, getCwd());
+            const planBaseCounts = new Map<string, number>();
+            for (const pe of planEntriesBroad) {
+              const b = pe.key.split("/").pop() || "";
+              if (b) planBaseCounts.set(b, (planBaseCounts.get(b) ?? 0) + 1);
+            }
+            for (const pe of planEntriesBroad) {
+              if (pe.status !== "created" && pe.status !== "edited") continue;
+              if (uiE2EPending && uiEntryKey && (pe.key === uiEntryKey || pe.key.endsWith("/" + uiEntryKey))) {
+                continue;
+              }
+              if (this.isScriptFileKey(pe.key) && !wasExecutedAndPassed(pe.key)) continue;
+              if (hasFailedKey(pe.key)) continue;
+              if (!markedRel.has(pe.key)) {
+                filesToMarkDone.push(pe.path);
+                markedRel.add(pe.key);
+              }
+              for (const [sp] of this.sessionFiles.entries()) {
+                if (matchesPlanEntry(pe.key, this.relPlanKey(sp), planBaseCounts)) {
+                  this.verifiedFiles.add(sp);
+                }
+              }
+              this.verifiedFiles.add(normPath(path.resolve(getCwd(), pe.path)));
+            }
+          }
           // Package 8 + 10: clear stale test-failure openIssue as soon as
           // unit/verification tests turn green — even while Tier-2 UI E2E is still pending.
           // Defer taskPlanUpdated until after markTaskFilesDone so we emit ONE clean event.
@@ -5059,6 +5096,7 @@ export class Agent {
         const rawFilesInput = Array.isArray(call.args.files)
           ? (call.args.files as unknown[]).map((x) => String(x ?? "").trim()).filter(Boolean).join("\n").slice(0, 2400)
           : grab("files", 2400);
+        const downgradedFiles: Array<{ path: string; kept: string }> = [];
         if (rawFilesInput) {
           const parsed = parseCanonicalPlanFiles(rawFilesInput, getCwd());
           if (parsed.length) {
@@ -5104,6 +5142,7 @@ export class Agent {
                 } else if (isTerminalDoneStatus(e.status) && !hit.verified && !isSkippedOrRemovedStatus(e.status)) {
                   // Written, not yet verified by tests → keep honest `created`/`edited`
                   e.status = hit.st;
+                  downgradedFiles.push({ path: e.path, kept: hit.st });
                 }
               } else if (isSkippedOrRemovedStatus(e.status)) {
                 // Package 14 Phase A (Integrity Guard): allow explicit `skipped`/`removed`
@@ -5111,6 +5150,7 @@ export class Agent {
                 // user explicitly named in their request.
                 if (isExplicitlyRequestedFile(e.key)) {
                   e.status = "pending";
+                  downgradedFiles.push({ path: e.path, kept: "pending" });
                 }
               } else if (
                 e.status === "created" ||
@@ -5119,6 +5159,7 @@ export class Agent {
               ) {
                 // Model claimed completion before any write/edit landed on disk → clamp to pending
                 e.status = "pending";
+                downgradedFiles.push({ path: e.path, kept: "pending" });
               }
             }
             // Merge with existing active project files when this `plan` call is
@@ -5159,7 +5200,25 @@ export class Agent {
             s.files = rawFilesInput.replace(/(?:^|\n)\s*[-*•]+\s*$/g, "").trim();
           }
         }
-        if (grab("next_step", 300)) s.nextStep = grab("next_step", 300);
+        const planEntriesNow = parseCanonicalPlanFiles(s.files || "", getCwd());
+        const incompleteNow = planEntriesNow.filter((e) => !isTerminalDoneStatus(e.status));
+        // Package 21 Phase A (next_step Honesty): reject contradictory completion claims
+        // (e.g. "Task complete 22 out of 22 tests pass") while planned files remain incomplete.
+        const CLAIMS_COMPLETE_NEXT_RE =
+          /\b(?:task\s+complet(?:e|ed)|all\s+(?:planned\s+)?files?\s+(?:verified|done|complete)|all\s+\d+\s+(?:out\s+of\s+\d+\s+)?tests?\s+pass(?:ed|ing)?|project\s+complet(?:e|ed)|work\s+complet(?:e|ed)|100%\s+(?:done|complete|verified))\b/i;
+        const reqNextStep = grab("next_step", 300);
+        let rejectedNextStep = false;
+        if (reqNextStep) {
+          if (incompleteNow.length > 0 && CLAIMS_COMPLETE_NEXT_RE.test(reqNextStep)) {
+            rejectedNextStep = true;
+            if (!s.nextStep || CLAIMS_COMPLETE_NEXT_RE.test(s.nextStep)) {
+              const pendingOne = incompleteNow.find((e) => e.status === "pending");
+              s.nextStep = pendingOne ? `Create ${pendingOne.path}` : "Run verification tests";
+            }
+          } else {
+            s.nextStep = reqNextStep;
+          }
+        }
         if (typeof call.args.open_issue === "string") {
           s.openIssue = normalizeOpenIssueText(grab("open_issue", 300));
         }
@@ -5167,13 +5226,32 @@ export class Agent {
         this.ui.toolStarted("plan", call.args);
         this.ui.toolDone("plan", call.args, false);
         this.ui.taskPlanUpdated?.({ ...s });
-        const planEntriesNow = parseCanonicalPlanFiles(s.files || "", getCwd());
         const folderOnlyPlan = Boolean(rawFilesInput) && planEntriesNow.length === 0 && /\/(?:\s*:|\s|$)/.test(rawFilesInput);
-        putResult(
-          folderOnlyPlan
-            ? "task state updated (objective and next step recorded). Tip: list concrete planned file paths (backend, tests, frontend) instead of only a folder placeholder so progress tracking stays accurate."
-            : "task state updated (objective and next step recorded).",
-        );
+        if (downgradedFiles.length > 0) {
+          const listed = downgradedFiles
+            .slice(0, 8)
+            .map((d) => `${d.path} (kept ${d.kept})`)
+            .join(", ");
+          const more = downgradedFiles.length > 8 ? ` (+${downgradedFiles.length - 8} more)` : "";
+          const nextNote = rejectedNextStep
+            ? " Contradictory completion next_step was rejected while planned files remain unverified."
+            : "";
+          putResult(
+            `task state updated, EXCEPT ${downgradedFiles.length} file(s) were kept unverified (cannot be marked done without passing verification): ${listed}${more}.${nextNote} ` +
+              "Run verification tests (or create missing pending files) instead of repeating plan.",
+          );
+        } else if (rejectedNextStep) {
+          putResult(
+            `task state updated, EXCEPT next_step completion claim was rejected because ${incompleteNow.length} planned file(s) remain unverified. ` +
+              "Run verification tests (or create missing pending files) before marking the task complete.",
+          );
+        } else {
+          putResult(
+            folderOnlyPlan
+              ? "task state updated (objective and next step recorded). Tip: list concrete planned file paths (backend, tests, frontend) instead of only a folder placeholder so progress tracking stays accurate."
+              : "task state updated (objective and next step recorded).",
+          );
+        }
         return;
       }
 
