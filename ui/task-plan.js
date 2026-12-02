@@ -206,13 +206,17 @@
     }
 
     const total = items.length;
-    // Honest progress (P1, RCA 2026-11-30): `done` counts ONLY genuinely
-    // verified items (`state === "done"`), never merely written (`created`/
-    // `edited`) files. `written` tracks files written OR verified separately.
+    // Honest progress (P1, RCA 2026-11-30 + Package 22-C): `done` counts ONLY
+    // genuinely verified items (`state === "done"`). `written` counts ALL files
+    // written on disk — including `error` (`test-RED`) files — while `red` tracks
+    // failing files separately so red tests never falsely reduce `written`.
     const done = items.filter((it) => it.state === "done").length;
-    const written = items.filter((it) => it.state === "done" || it.state === "written").length;
+    const red = items.filter((it) => it.state === "error").length;
+    const written = items.filter(
+      (it) => it.state === "done" || it.state === "written" || it.state === "error",
+    ).length;
     const openIssueIsError = Boolean(openIssue) && isRealIssueText(openIssue);
-    const hasError = items.some((it) => it.state === "error") || openIssueIsError;
+    const hasError = red > 0 || openIssueIsError;
     const isDone = total > 0 && done === total && !hasError;
     const pct = total > 0 ? Math.round((done / total) * 100) : 0;
 
@@ -225,11 +229,26 @@
       total,
       done,
       written,
+      red,
       pct,
       hasError,
       isDone,
     };
   }
 
-  return { parseTaskPlan, classifyStatus, stripWorkspacePrefix };
+  /** Format the Task Plan popover counter (e.g. `0 / 30 · 30 written · 2 red`). */
+  function formatTaskPlanCount(vm, lang) {
+    const isAr = String(lang || "").toLowerCase().startsWith("ar");
+    if (!vm || !vm.total) return vm && vm.isDone ? "✓" : "…";
+    const parts = [`${vm.done} / ${vm.total}`];
+    if (vm.done === 0 && vm.written > 0) {
+      parts.push(isAr ? `${vm.written} مكتوب` : `${vm.written} written`);
+    }
+    if (vm.red > 0) {
+      parts.push(isAr ? `${vm.red} أحمر` : `${vm.red} red`);
+    }
+    return parts.join(" · ");
+  }
+
+  return { parseTaskPlan, classifyStatus, stripWorkspacePrefix, formatTaskPlanCount };
 });

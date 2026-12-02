@@ -22,6 +22,41 @@
   const FAIL_OUTPUT_RE = /(?:===+\s*(?:FAILURES|ERRORS)\s*===+|\bFAILED\s*\(|\bFAILED\b|\bAssertionError\b|Traceback \(most recent call last\):|\b[1-9]\d*\s+failed\b|\b[1-9]\d*\s+errors?\b)/;
   const SUMMARY_RE = /(\d+ passed(?:, \d+ failed)?|\d+ failed|\d+ errors?|Ran \d+ tests?(?:\s+in\s+[\d.]+s)?)/;
 
+  /** Package 22 Phase C: extract combined pytest summary counts (`failed`, `passed`,
+   *  `error(s)`) even when separated by `N warnings` (e.g. `38 passed, 53 warnings,
+   *  1 error in 9.40s` -> `38 passed, 1 error`), and prevent contradictory bare
+   *  `Failed verification: N passed` banners when exitOk is false. */
+  function extractTestSummary(out, ok) {
+    const text = String(out || "");
+    const lines = text.split(/\r?\n/);
+    for (let i = lines.length - 1; i >= 0; i--) {
+      const ln = lines[i];
+      if (!/\b\d+\s+(?:failed|passed|errors?)\b/i.test(ln)) continue;
+      if (/\b(?:assert|status_code)\b/i.test(ln)) continue;
+      const tokens = [];
+      const re = /\b(\d+\s+(?:failed|passed|errors?))\b/gi;
+      let m;
+      while ((m = re.exec(ln)) !== null) {
+        tokens.push(m[1].replace(/\s+/g, " ").toLowerCase());
+      }
+      if (tokens.length > 0) {
+        const joined = tokens.join(", ");
+        if (!ok && !/\b(?:failed|errors?)\b/i.test(joined)) {
+          return joined + ", failed";
+        }
+        return joined;
+      }
+    }
+    const raw = (SUMMARY_RE.exec(text) || [""])[0];
+    if (raw) {
+      if (!ok && /^\d+\s+passed$/i.test(raw.trim())) {
+        return raw.trim() + ", failed";
+      }
+      return raw;
+    }
+    return "";
+  }
+
   /** Inspect real curl/HTTP tool stdout so a dead server (000) or 4xx/5xx
    *  response NEVER passes as verified even if curl exited 0 without -f. */
   function evalLocalHttpOutput(out) {
@@ -224,7 +259,7 @@
         this.verifications.push({
           cmd: args && args.path ? `run_tests ${args.path}` : "run_tests",
           exitOk: ok,
-          summary: (SUMMARY_RE.exec(out) || [""])[0] || failFallback || (out.match(/exit code: \d+[^\n]*/) || [""])[0].trim() || (ok ? "tests passed" : "tests failed"),
+          summary: extractTestSummary(out, ok) || failFallback || (out.match(/exit code: \d+[^\n]*/) || [""])[0].trim() || (ok ? "tests passed" : "tests failed"),
           seq: ev.seq ?? 0,
         });
         if (!ok) this.lastFailPreview = out;
@@ -252,7 +287,7 @@
         this.verifications.push({
           cmd: cmd.length > 90 ? cmd.slice(0, 90) + "…" : cmd,
           exitOk: ok,
-          summary: (SUMMARY_RE.exec(out) || [""])[0] || failFallback || (out.match(/exit code: \d+[^\n]*/) || [""])[0].trim(),
+          summary: extractTestSummary(out, ok) || failFallback || (out.match(/exit code: \d+[^\n]*/) || [""])[0].trim(),
           seq: ev.seq ?? 0,
         });
         if (!ok) this.lastFailPreview = out; // the REAL failure output (tail)

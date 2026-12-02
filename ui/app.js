@@ -6159,8 +6159,8 @@ function renderTopRightTaskPlan(state, opts) {
   trig.classList.toggle("done", vm.isDone);
   const countStr = vm.total > 0 ? `${vm.done} / ${vm.total}` : (vm.isDone ? "✓" : "…");
   const popCountStr =
-    vm.total > 0 && vm.done === 0 && vm.written > 0
-      ? (isAr ? `${vm.done} / ${vm.total} · ${vm.written} مكتوب` : `${vm.done} / ${vm.total} · ${vm.written} written`)
+    typeof window.CanTaskPlan.formatTaskPlanCount === "function"
+      ? window.CanTaskPlan.formatTaskPlanCount(vm, isAr ? "ar" : "en")
       : countStr;
   if ($("tp-trig-label")) $("tp-trig-label").textContent = isAr ? "خطة المهمة" : "Task Plan";
   if ($("tp-trig-count")) $("tp-trig-count").textContent = countStr;
