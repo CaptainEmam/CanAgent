@@ -37,6 +37,8 @@ export interface AdaptiveRoundFacts {
   executedTools: boolean;
   /** الجولة انتهت بحالة فشل (أدوات بأخطاء / اختبار أحمر / بروتوكول مكسور)؟ */
   roundHasFailure: boolean;
+  /** Package 17 Phase C: تحقق أخضر صريح (مثل نجاح pytest) يصفر failureSeen اللاصق. */
+  verifiedGreen?: boolean;
 }
 
 export interface AdaptiveDecision {
@@ -51,9 +53,10 @@ export function nextThinkingDecision(
   facts: AdaptiveRoundFacts,
 ): AdaptiveDecision {
   const failureNow = facts.roundHasFailure === true;
+  const greenReset = facts.verifiedGreen === true && !failureNow;
   const state: AdaptiveState = {
     mechanicalStreak: facts.executedTools && !failureNow ? prev.mechanicalStreak + 1 : 0,
-    failureSeen: prev.failureSeen || failureNow,
+    failureSeen: greenReset ? false : prev.failureSeen || failureNow,
   };
   const suppressNext = !state.failureSeen && state.mechanicalStreak >= 1;
   return { suppressNext, state };

@@ -3524,7 +3524,11 @@ export class Agent {
       // arming (a collapse round continues before this feed, so the two never
       // collide on the same round).
       if (this.adaptiveOn) {
-        const suppressNext = this.adaptiveCtrl.observeRound({ executedTools: toolsExecuted, roundHasFailure });
+        const suppressNext = this.adaptiveCtrl.observeRound({
+          executedTools: toolsExecuted,
+          roundHasFailure,
+          verifiedGreen: verifiedGreenThisRound,
+        });
         if (suppressNext && !this.collapseLadderArmed) this.provider.suppressThinkingForNextRequest?.();
       }
       const roundHasSyntaxError = roundOutputs.some((o) => o.includes("syntax check FAILED"));
@@ -3884,6 +3888,30 @@ export class Agent {
           hadPriorFailure = vres.cleared.hadPriorFailure;
           lastRoundHadError = vres.cleared.lastRoundHadError;
           if (this.supervisorGuards && vres.success) verifiedExecutionSuccess = true;
+
+          // Package 17 Phase C: once tests have passed (verifiedExecutionSuccess),
+          // routine healthy browser UI rounds (navigate/snapshot/click/type/scroll/key)
+          // skip heavy <think> chains for the next round; immediately re-enable full
+          // thinking on any tool error or `[DOM HEALTH] ISSUES DETECTED`.
+          if (this.supervisorGuards && this.mode !== "plan" && verifiedExecutionSuccess) {
+            const isRoutineBrowserRound =
+              roundCalls.length > 0 &&
+              roundCalls.every(
+                (c) =>
+                  c.name === "browser_navigate" ||
+                  c.name === "browser_snapshot" ||
+                  c.name === "browser_click" ||
+                  c.name === "browser_type" ||
+                  c.name === "browser_scroll" ||
+                  c.name === "browser_key",
+              );
+            const hasDomHealthIssues = roundOutputs.some(
+              (o) => typeof o === "string" && /\[DOM HEALTH\]\s*ISSUES DETECTED/i.test(o),
+            );
+            if (isRoutineBrowserRound && !roundHasFailure && !hasDomHealthIssues && !this.collapseLadderArmed) {
+              this.provider.suppressThinkingForNextRequest?.();
+            }
+          }
 
           // READ-SPIRAL GUARD (non-blocking advisory, 2026-11-25): nudges the
           // model out of prolonged read/grep spirals or post-green over-reading.
