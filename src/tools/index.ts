@@ -372,15 +372,23 @@ export function lintWindowsCommandWith(avail: (name: string) => boolean, command
   }
   // strip double-quoted regions first so legitimate quoted text never trips
   const stripped = command.replace(/"(?:[^"\\]|\\.)*"/g, '""');
+  // Package 19 Phase B: Windows cmd.exe `for /f [opts] %a in ('cmd') do ...`
+  // uses native single quotes around the command to execute — unwrap ONLY the
+  // `in ('...')` command-set quotes before the POSIX single-quote check while
+  // keeping all other single-quoted arguments and inner POSIX checks active.
+  const strippedNoForF = stripped.replace(
+    /(\bfor\s+\/f\b[^(\n]*\bin\s*\(\s*)'([^'\n]*)'(\s*\))/gi,
+    "$1$2$3",
+  );
   // (1) unconditional syntax checks — cmd.exe breaks on these no matter what
-  const syntax: Array<[RegExp, string]> = [
-    [/\$\((?:[^()]*|\([^()]*\))*\)/, "command substitution $(...)"],
-    [/\$\{[^}]*\}/, "parameter expansion ${...}"],
-    [/`[^`\n]*`/, "backtick command substitution"],
-    [/'[^'\n]*'/, "single-quoted argument (cmd.exe takes double quotes only)"],
+  const syntax: Array<[RegExp, string, string]> = [
+    [/\$\((?:[^()]*|\([^()]*\))*\)/, "command substitution $(...)", stripped],
+    [/\$\{[^}]*\}/, "parameter expansion ${...}", stripped],
+    [/`[^`\n]*`/, "backtick command substitution", stripped],
+    [/'[^'\n]*'/, "single-quoted argument (cmd.exe takes double quotes only)", strippedNoForF],
   ];
-  for (const [re, why] of syntax) {
-    if (re.test(stripped)) return reject(why);
+  for (const [re, why, target] of syntax) {
+    if (re.test(target)) return reject(why);
   }
   // (2) binary checks — rejected only when the binary is genuinely absent
   const lead = /^\s*(ls|cat|rm|mv|cp|touch|which|uname)\b/.exec(stripped);
