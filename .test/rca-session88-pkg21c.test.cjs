@@ -224,8 +224,8 @@ const baseCfg = {
         `pkg21c [regression]: after failing pytest, round 3 diagnostic edit keeps thinking ENABLED (suppressed=${suppressedOnRound[3]})`,
       );
       assert(
-        suppressedOnRound[4] === false,
-        `pkg21c [regression]: before GREEN pytest finishes, round 4 keeps thinking ENABLED (suppressed=${suppressedOnRound[4]})`,
+        suppressedOnRound[4] === true,
+        `pkg21c [pkg22a red-phase]: after round 3 diagnostic edit, round 4 suppresses thinking while still in Red Phase (suppressed=${suppressedOnRound[4]})`,
       );
       assert(
         suppressedOnRound[6] === true,

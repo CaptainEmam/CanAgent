@@ -81,3 +81,75 @@ export class AdaptiveThinkingController {
     return { ...this.state };
   }
 }
+
+/* ── Package 22 Phase A: Red-Phase Thinking Suppression (Option 1) ───────────
+ * During Red Phase (failing tests/verifications), grant exactly ONE diagnostic
+ * round with thinking ENABLED for each distinct undiagnosed error fingerprint,
+ * then suppress thinking on all subsequent Red-Phase rounds (`read`/`edit`/
+ * repeated same-error `pytest`) until either:
+ *   1) a NEW undiagnosed error fingerprint appears -> re-enables thinking for
+ *      1 diagnostic round immediately; or
+ *   2) tests pass (`verifiedGreen: true`) -> clears Red Phase immediately so
+ *      Post-GREEN thinking returns to normal.
+ * Standalone (zero runtime imports — preserves loop.test.cjs contract). ── */
+export interface RedPhaseThinkingFacts {
+  /** A verification/test command failed this round. */
+  redVerify: boolean;
+  /** A verification/test command passed cleanly this round (exiting Red Phase). */
+  verifiedGreen: boolean;
+  /** Optional canonical error fingerprint for distinguishing new errors. */
+  errorFingerprint?: string;
+}
+
+export interface RedPhaseThinkingState {
+  inRedPhase: boolean;
+  diagnosticBudget: number;
+  diagnosedFingerprints: string[];
+}
+
+export class RedPhaseThinkingController {
+  private inRedPhase = false;
+  private diagnosticBudget = 0;
+  private readonly diagnosed = new Set<string>();
+
+  observeRound(facts: RedPhaseThinkingFacts): boolean {
+    if (facts.verifiedGreen && !facts.redVerify) {
+      this.reset();
+      return false;
+    }
+    if (facts.redVerify) {
+      const rawFp = String(facts.errorFingerprint || "").trim().toLowerCase();
+      const fp = rawFp || "__generic_red__";
+      const isNewError = !this.inRedPhase || (rawFp !== "" && !this.diagnosed.has(fp));
+      this.inRedPhase = true;
+      if (isNewError) {
+        this.diagnosed.add(fp);
+        this.diagnosticBudget = 1;
+        return false;
+      }
+      this.diagnosticBudget = 0;
+      return true;
+    }
+    if (!this.inRedPhase) {
+      return false;
+    }
+    if (this.diagnosticBudget > 0) {
+      this.diagnosticBudget--;
+    }
+    return this.diagnosticBudget === 0;
+  }
+
+  reset(): void {
+    this.inRedPhase = false;
+    this.diagnosticBudget = 0;
+    this.diagnosed.clear();
+  }
+
+  get debugState(): RedPhaseThinkingState {
+    return {
+      inRedPhase: this.inRedPhase,
+      diagnosticBudget: this.diagnosticBudget,
+      diagnosedFingerprints: [...this.diagnosed],
+    };
+  }
+}

@@ -59,7 +59,7 @@ import {
   INSTALL_CMD_RE,
   buildBashOutputPreview,
 } from "./evidence";
-import { AdaptiveThinkingController } from "./adaptive-thinking";
+import { AdaptiveThinkingController, RedPhaseThinkingController } from "./adaptive-thinking";
 import { rotateGoalAnchor, completedTasksNote, unfinishedTasksNote, compactSystemPrompt, INITIAL_GOAL_STATE, type GoalAnchorState } from "./goal-anchor";
 import {
   extractTaskTokens,
@@ -1115,6 +1115,8 @@ export class Agent {
   // one-shot, the agent arms suppressThinkingForNextRequest. OR semantics —
   // the adaptive path never CLEARS the ladder's arming.
   private readonly adaptiveCtrl = new AdaptiveThinkingController();
+  /** Package 22 Phase A: Red-Phase thinking suppression (1 diagnostic round per distinct error). */
+  private readonly redPhaseThinkingCtrl = new RedPhaseThinkingController();
   private collapseLadderArmed = false;
   // GOAL ANCHOR V2 (معالجة انجراف الهدف — phase 1): armed ONLY behind
   // cfg.goalAnchorV2 (default OFF). Rotates the pinned objective to the
@@ -2429,6 +2431,7 @@ export class Agent {
     // between turns — a previous turn's failureSeen sticky-failed into the
     // next turn's round 1 (thinking armed on the wrong task).
     this.adaptiveCtrl.reset();
+    this.redPhaseThinkingCtrl.reset();
     this.filesWrittenTurn.clear();
     this.turnDiffs = [];
     this.readFileCountTurn.clear();
@@ -3594,6 +3597,21 @@ export class Agent {
           verifiedGreen: verifiedGreenThisRound,
         });
         if (suppressNext && !this.collapseLadderArmed) this.provider.suppressThinkingForNextRequest?.();
+      }
+      // Package 22 Phase A (Red-Phase Thinking Suppression — Option 1):
+      // Grant 1 diagnostic round with thinking ENABLED per distinct error fingerprint,
+      // then suppress thinking for subsequent Red-Phase rounds until a new undiagnosed
+      // error appears or verification returns cleanly GREEN.
+      if (this.supervisorGuards && this.mode !== "plan") {
+        const redErrorFp = redVerifyThisRound ? extractErrorFingerprint(roundOutputs) : "";
+        const suppressRed = this.redPhaseThinkingCtrl.observeRound({
+          redVerify: redVerifyThisRound,
+          verifiedGreen: verifiedGreenThisRound && this.failedTestFilesTurn.size === 0,
+          errorFingerprint: redErrorFp,
+        });
+        if (suppressRed && !this.collapseLadderArmed) {
+          this.provider.suppressThinkingForNextRequest?.();
+        }
       }
       const roundHasSyntaxError = roundOutputs.some((o) => o.includes("syntax check FAILED"));
       const roundIsOverwriteOnly =
