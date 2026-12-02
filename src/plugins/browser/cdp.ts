@@ -1310,6 +1310,12 @@ export class CdpBrowser {
     const consoleErrors = this.getConsoleErrors(sessionId);
     const networkErrors = this.getNetworkErrors(sessionId);
     const dialogs = this.getDialogs(sessionId);
+    // Package 20 Phase B: drain captured transient errors/dialogs once reported
+    // by `captureDomHealth` so a single handled alert or 409 Conflict never
+    // poisons all subsequent snapshots in the same session.
+    this.consoleErrors.set(sessionId, []);
+    this.networkErrors.set(sessionId, []);
+    this.dialogs.set(sessionId, []);
     const fallback: DomHealthReport = {
       consoleErrors,
       networkErrors,
