@@ -1,0 +1,59 @@
+# CanAgent — Windows Desktop Packaging Configuration (electron-builder)
+appId: com.captainemam.canagent
+productName: CanAgent
+copyright: Copyright © 2026 CaptainEmam (CanAgent)
+
+# Keep resources unpacked on disk so the spawned server process
+# (ELECTRON_RUN_AS_NODE=1), native modules (@lydell/node-pty),
+# tree-sitter WASM grammars, ui/, plugins/, and skills/ resolve identically.
+asar: false
+
+directories:
+  buildResources: build
+  output: release
+
+files:
+  - dist/**/*
+  - electron/**/*
+  - ui/**/*
+  - plugins/**/*
+  - skills/**/*
+  - canagent.config.example.json
+  - LICENSE
+  - NOTICE
+  - THIRD-PARTY-NOTICES.md
+  - package.json
+  - "!plugins/.canagent/**"
+  - "!plugins/.test/**"
+  - "!**/*.map"
+  - "!**/*.ts"
+  - "!node_modules/electron/**"
+  - "!node_modules/electron-builder/**"
+  - "!node_modules/app-builder-*/**"
+  - "!node_modules/builder-util*/**"
+  - "!node_modules/7zip-bin/**"
+  - "!node_modules/typescript/**"
+  - "!node_modules/@types/**"
+  - "!node_modules/@xterm/**"
+
+win:
+  icon: build/icon.ico
+  target:
+    - target: nsis
+      arch:
+        - x64
+    - target: portable
+      arch:
+        - x64
+
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: CanAgent
+  artifactName: CanAgent-Setup-${version}.${ext}
+
+portable:
+  artifactName: CanAgent-Portable-${version}.${ext}

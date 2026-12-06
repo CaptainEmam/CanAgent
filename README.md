@@ -57,7 +57,19 @@ Most coding agents either lock you into a single cloud provider or collapse into
 
 ---
 
-## Quick Start
+## Download Desktop App (Windows)
+
+Pre-built Windows binaries are compiled transparently from source on **GitHub Actions** and published on the [Releases page](https://github.com/CaptainEmam/CanAgent/releases):
+
+- **`CanAgent-Setup-<version>.exe`** — Standard Windows installer (Start Menu & Desktop shortcuts, custom install path).
+- **`CanAgent-Portable-<version>.exe`** — Single-file portable executable (no installation required).
+- **`SHA256SUMS.txt`** — Verify integrity locally with `Get-FileHash <file>.exe -Algorithm SHA256`.
+
+> **Note on Windows SmartScreen:** Open-source binaries are not commercially EV code-signed yet. On first launch, click **More info → Run anyway** (or verify the SHA-256 hash against the GitHub Actions release build, or build from source below).
+
+---
+
+## Quick Start (From Source)
 
 ### Prerequisites
 - **Node.js >= 22** (or use the self-contained Windows launcher `canagent.cmd`)

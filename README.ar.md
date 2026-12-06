@@ -29,7 +29,19 @@
 
 ---
 
-## 🚀 التشغيل السريع
+## 📦 تحميل تطبيق سطح المكتب (Windows `.exe`)
+
+يمكنك تحميل نسخ الويندوز المبنية تلقائيًا وشفافًا من الكود عبر **GitHub Actions** من صفحة [الإصدارات (Releases)](https://github.com/CaptainEmam/CanAgent/releases):
+
+* **`CanAgent-Setup-<version>.exe`** — مثبّت ويندوز كامل مع اختصار على سطح المكتب.
+* **`CanAgent-Portable-<version>.exe`** — نسخة محمولة تعمل مباشرة بدون تثبيت.
+* **`SHA256SUMS.txt`** — للتحقق من سلامة الملف عبر `Get-FileHash`.
+
+> **ملاحظة:** لأن التطبيق مفتوح المصدر وغير موقّع تجاريًا بعد، قد يعرض Windows SmartScreen تنبيهًا عند أول تشغيل — اضغط **More info → Run anyway** (أو شغّله من الكود المصدري أدناه).
+
+---
+
+## 🚀 التشغيل السريع (من الكود المصدري)
 
 ```bash
 git clone https://github.com/CaptainEmam/CanAgent.git

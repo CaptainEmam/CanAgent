@@ -364,6 +364,8 @@ function projectRoot(): string {
 }
 
 export function configPath(): string {
+  const overrideDir = process.env.CANAGENT_CONFIG_DIR?.trim();
+  if (overrideDir) return path.join(overrideDir, "canagent.config.json");
   return path.join(projectRoot(), "canagent.config.json");
 }
 
@@ -373,13 +375,18 @@ export function loadConfig(): Config {
   try {
     raw = JSON.parse(fs.readFileSync(file, "utf8"));
   } catch (e) {
-    // DEEP AUDIT P2-4: a JSON typo used to fall through SILENTLY — the agent
-    // booted on pure defaults (localhost:1234 / qwen2.5-coder) and the user
-    // only saw "cannot reach". Make the failure loud.
-    console.error(
-      `[config] FAILED to parse ${file}: ${e instanceof Error ? e.message : String(e)} — ` +
-        "running on DEFAULTS until the JSON is fixed.",
-    );
+    const isFirstPackagedBoot =
+      Boolean(process.env.CANAGENT_CONFIG_DIR?.trim()) &&
+      (e as NodeJS.ErrnoException)?.code === "ENOENT";
+    if (!isFirstPackagedBoot) {
+      // DEEP AUDIT P2-4: a JSON typo used to fall through SILENTLY — the agent
+      // booted on pure defaults (localhost:1234 / qwen2.5-coder) and the user
+      // only saw "cannot reach". Make the failure loud.
+      console.error(
+        `[config] FAILED to parse ${file}: ${e instanceof Error ? e.message : String(e)} — ` +
+          "running on DEFAULTS until the JSON is fixed.",
+      );
+    }
   }
   // DEEP AUDIT P2-4: hand-edited numeric fields as strings ("4096") were
   // serialized verbatim into the wire body. Coerce the known numerics.
@@ -614,6 +621,7 @@ export function saveConfigPartial(patch: Partial<Config>): void {
     );
   }
   const body = JSON.stringify({ ...current, ...sealedPatch }, null, 2) + "\n";
+  try { fs.mkdirSync(path.dirname(file), { recursive: true }); } catch { /* best-effort */ }
   const tmp = `${file}.${process.pid}.${Date.now()}.tmp`;
   try {
     fs.writeFileSync(tmp, body, "utf8");

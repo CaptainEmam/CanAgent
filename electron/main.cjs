@@ -7,6 +7,7 @@ const { spawn } = require("node:child_process");
 const crypto = require("node:crypto");
 const path = require("node:path");
 const fs = require("node:fs");
+const os = require("node:os");
 const SERVER_TOKEN = crypto.randomBytes(24).toString("hex");
 
 // The agent UI streams SSE to its own local server — a system proxy must
@@ -36,7 +37,13 @@ if (!gotTheLock) {
   });
 }
 
-const LOG_FILE = path.join(__dirname, "..", ".app.log");
+const USER_DATA_DIR = app.isPackaged ? app.getPath("userData") : null;
+if (USER_DATA_DIR) {
+  try { fs.mkdirSync(USER_DATA_DIR, { recursive: true }); } catch {}
+}
+const LOG_FILE = USER_DATA_DIR
+  ? path.join(USER_DATA_DIR, "app.log")
+  : path.join(__dirname, "..", ".app.log");
 
 /* NATIVE CONTEXT MENU (2026-11-05 user request, SCOPED): the renderer only
  * sends ctx-menu when the right-click lands in the chat flow or the composer
@@ -103,17 +110,25 @@ function choosePort() {
 const chosenPort = choosePort();
 let mainWindow = null;
 
+const BUNDLED_WIN_NODE = path.join(__dirname, "..", ".tools", "node-v22.17.0-win-x64", "node.exe");
 const NODE_EXE =
-  process.platform === "win32"
-    ? path.join(__dirname, "..", ".tools", "node-v22.17.0-win-x64", "node.exe")
-    : process.execPath; // linux/mac fallback: run as-node
+  !app.isPackaged && process.platform === "win32" && fs.existsSync(BUNDLED_WIN_NODE)
+    ? BUNDLED_WIN_NODE
+    : process.execPath; // packaged app & linux/mac: Electron runs server via ELECTRON_RUN_AS_NODE=1
 const SERVER_JS = path.join(__dirname, "..", "dist", "server", "server.js");
+const SERVER_CWD = app.isPackaged ? os.homedir() : path.join(__dirname, "..");
 
 function startServer() {
   return new Promise((resolve, reject) => {
+    const childEnv = {
+      ...process.env,
+      ELECTRON_RUN_AS_NODE: "1",
+      CANAGENT_SERVER_TOKEN: SERVER_TOKEN,
+    };
+    if (USER_DATA_DIR) childEnv.CANAGENT_CONFIG_DIR = USER_DATA_DIR;
     serverChild = spawn(NODE_EXE, [SERVER_JS, "--port", String(chosenPort)], {
-      cwd: path.join(__dirname, ".."),
-      env: { ...process.env, ELECTRON_RUN_AS_NODE: "1", CANAGENT_SERVER_TOKEN: SERVER_TOKEN },
+      cwd: SERVER_CWD,
+      env: childEnv,
       stdio: ["ignore", "pipe", "pipe"],
       windowsHide: true,
     });

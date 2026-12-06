@@ -1,0 +1,90 @@
+name: Release Windows Binaries
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing or new Release tag to attach Windows .exe binaries to (e.g. v0.1.0)"
+        required: true
+        default: "v0.1.0"
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows-release:
+    name: Build Windows Setup & Portable (.exe)
+    runs-on: windows-latest
+    timeout-minutes: 25
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v5
+        with:
+          node-version: "22"
+
+      - name: Install project dependencies
+        run: npm install --no-audit --no-fund
+
+      - name: Strict TypeScript typecheck
+        run: npm run typecheck
+
+      - name: Build project
+        run: npm run build
+
+      - name: Audit licenses and third-party notices (zero GPL)
+        run: npm run audit:licenses
+
+      - name: Install Electron & electron-builder (CI packaging only)
+        run: npm install --no-save --no-audit --no-fund "electron@^35.0.0" "electron-builder@^26.0.0"
+
+      - name: Package Windows Setup.exe and Portable.exe
+        shell: pwsh
+        run: |
+          $electronVer = node -p "require('./node_modules/electron/package.json').version"
+          Write-Host "Packaging CanAgent with Electron $electronVer"
+          npx electron-builder --win --x64 --config electron-builder.yml --publish never "-c.electronVersion=$electronVer"
+
+      - name: Verify packaged artifacts and generate SHA256SUMS.txt
+        shell: pwsh
+        run: |
+          $setup = Get-ChildItem -Path release -Filter "CanAgent-Setup-*.exe" | Select-Object -First 1
+          $portable = Get-ChildItem -Path release -Filter "CanAgent-Portable-*.exe" | Select-Object -First 1
+          if (-not $setup -or -not $portable) {
+            Get-ChildItem -Path release -ErrorAction SilentlyContinue
+            throw "Expected both CanAgent-Setup-*.exe and CanAgent-Portable-*.exe in release/"
+          }
+          $lines = @()
+          foreach ($f in @($setup, $portable)) {
+            $h = (Get-FileHash -Path $f.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            $lines += "$h  $($f.Name)"
+            Write-Host ("Built: {0} ({1:N1} MB) SHA256={2}" -f $f.Name, ($f.Length / 1MB), $h)
+          }
+          Set-Content -Path "release/SHA256SUMS.txt" -Value ($lines -join "`n") -Encoding utf8 -NoNewline
+
+      - name: Attach Windows binaries and SHA256SUMS.txt to GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $tag = "${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}"
+          Write-Host "Target Release tag: $tag"
+          $assets = @(
+            (Get-ChildItem -Path release -Filter "CanAgent-Setup-*.exe" | Select-Object -First 1).FullName,
+            (Get-ChildItem -Path release -Filter "CanAgent-Portable-*.exe" | Select-Object -First 1).FullName,
+            (Resolve-Path "release/SHA256SUMS.txt").Path
+          )
+          gh release view $tag *> $null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $tag @assets --clobber
+          } else {
+            gh release create $tag @assets --title "CanAgent $tag" --generate-notes
+          }
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
