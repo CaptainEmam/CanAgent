@@ -29,7 +29,8 @@ const ROOT = path.resolve(__dirname, "..");
   const res = runAudit(ROOT);
   assert(res.ok && res.errors.length === 0, `b3-1: real repo passes license audit (errors=${JSON.stringify(res.errors)})`);
   const lic = fs.readFileSync(path.join(ROOT, "LICENSE"), "utf8");
-  assert(/Apache License/i.test(lic) && /Version 2\.0/i.test(lic) && /THIRD-PARTY-NOTICES\.md/.test(lic), "b3-1: root LICENSE is Apache-2.0 and links notices");
+  const notice = fs.readFileSync(path.join(ROOT, "NOTICE"), "utf8");
+  assert(/Apache License/i.test(lic) && /Version 2\.0/i.test(lic) && /THIRD-PARTY-NOTICES\.md/.test(notice), "b3-1: root LICENSE is Apache-2.0 and NOTICE links THIRD-PARTY-NOTICES.md");
   const inv = fs.readFileSync(path.join(ROOT, "THIRD-PARTY-INVENTORY.md"), "utf8");
   assert(inv.includes("`jszip`") && inv.includes("MIT (elected from MIT OR GPL-3.0-or-later)"), "b3-1: inventory documents jszip MIT election");
 }

@@ -144,11 +144,16 @@ async function resolveMutableInCwd(ctx: ToolContext, p: string): Promise<string>
     );
   }
   // symlink/junction escape: resolve what ALREADY EXISTS (the file itself may
-  // be new — its parent directory is what can alias outside)
+  // be new — its parent directory is what can alias outside). Resolve root
+  // with realpath too so Windows 8.3 short paths (e.g. C:\Users\RUNNER~1\...
+  // vs C:\Users\runneradmin\... on GitHub Actions) compare canonically.
   try {
+    const rootAbs = path.resolve(ctx.cwd);
+    let rootReal = rootAbs;
+    try { rootReal = await fsp.realpath(rootAbs); } catch { /* fallback to rootAbs */ }
     const realDir = await fsp.realpath(path.dirname(abs));
     const realAbs = path.join(realDir, path.basename(abs));
-    const rel = path.relative(path.resolve(ctx.cwd), realAbs);
+    const rel = path.relative(rootReal, realAbs);
     if (rel.startsWith("..") || path.isAbsolute(rel)) {
       throw new ToolError(
         `Access denied: "${p}" resolves through a link to ${realAbs} — outside the project root.`,

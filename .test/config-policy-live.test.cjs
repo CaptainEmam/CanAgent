@@ -17,7 +17,19 @@ const assert = (cond, msg) => { if (cond) { pass++; console.log("PASS  " + msg);
 
 const ROOT = path.join(__dirname, "..");
 const CONFIG_FILE = path.join(ROOT, "canagent.config.json");
-const CONFIG_BACKUP = fs.readFileSync(CONFIG_FILE, "utf8");
+const HAD_CONFIG = fs.existsSync(CONFIG_FILE);
+const CONFIG_BACKUP = HAD_CONFIG ? fs.readFileSync(CONFIG_FILE, "utf8") : null;
+const restoreConfig = () => {
+  if (HAD_CONFIG && CONFIG_BACKUP !== null) fs.writeFileSync(CONFIG_FILE, CONFIG_BACKUP, "utf8");
+  else fs.rmSync(CONFIG_FILE, { force: true });
+};
+if (!HAD_CONFIG) {
+  fs.writeFileSync(
+    CONFIG_FILE,
+    JSON.stringify({ baseURL: "http://localhost:8080/v1", apiKey: "", model: "mock-model" }, null, 2) + "\n",
+    "utf8",
+  );
+}
 
 function boot() {
   const child = spawn(process.execPath, [path.join(ROOT, "dist", "server", "server.js"), "--port", "0"], {
@@ -100,13 +112,13 @@ async function post(base, auth, body) {
     assert(st2.hasApiKey === true, "migration: a fresh boot RESOLVES the sealed key (hasApiKey true — nothing to re-enter)");
     b2.child.kill();
   } finally {
-    fs.writeFileSync(CONFIG_FILE, CONFIG_BACKUP, "utf8"); // restore the user's config
+    restoreConfig(); // restore or remove temporary clean-clone config
   }
 
   console.log(`\nconfig-policy-live: ${pass} passed, ${fail} failed`);
   process.exit(fail ? 1 : 0);
 })().catch((e) => {
-  try { fs.writeFileSync(CONFIG_FILE, CONFIG_BACKUP, "utf8"); } catch { /* restore best-effort */ }
+  try { restoreConfig(); } catch { /* restore best-effort */ }
   console.error("FATAL", e && e.message);
   process.exit(1);
 });
