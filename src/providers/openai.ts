@@ -136,7 +136,14 @@ export function recordUsageDelta(delta: {
  *  but not imported." 45× in reasoning_content until burning all 4096 tokens, or
  *  emitted thousands of `..??..??..` garbage tokens). Breaking the stream early
  *  saves 60–90s per stuck round and lets the agent rotate immediately. */
+/** Unicode variation selectors, zero-width/format chars, and combining marks
+ *  never legitimately repeat 20+ times consecutively (catches quantized model
+ *  emoji/Arabic `\uFE0F` degeneration loops). */
+const INVISIBLE_STUTTER_RE = /([\uFE00-\uFE0F\u200B-\u200F\u0300-\u036F])\1{19,}/;
+const STUTTER_TRIM_RE = /(?:([.?…!_=\-*#~]{1,6})\1{10,}|([\uFE00-\uFE0F\u200B-\u200F\u0300-\u036F])\2{9,})[\s\S]*$/;
+
 export function hasStreamRepetitionLoop(text: string): boolean {
+  if (text.length >= 40 && INVISIBLE_STUTTER_RE.test(text.slice(-300))) return true;
   if (text.length < 160) return false;
   const shortTail = text.slice(-650);
   // 1. Degenerate punctuation/symbol stutter (e.g. `..??..??..` × 25+)
@@ -189,6 +196,7 @@ export function hasStreamRepetitionLoop(text: string): boolean {
  *  code lines, so here a loop is (a) the degenerate punctuation stutter, or
  *  (b) an identical LINE of ≥25 chars repeated ≥3× consecutively. */
 export function hasContentRepetitionLoop(text: string): boolean {
+  if (text.length >= 40 && INVISIBLE_STUTTER_RE.test(text.slice(-300))) return true;
   if (text.length < 200) return false;
   const tail = text.slice(-900);
   if (/([.?…!_=\-*#~]{1,6})\1{24,}/.test(tail)) return true;
@@ -217,6 +225,7 @@ function hasOpenToolBlock(text: string): boolean {
 function trimReasoningLoopTail(text: string): string {
   const cleaned = text
     .replace(/([.?…!_=\-*#~]{1,6})\1{10,}[\s\S]*$/, "$1")
+    .replace(/([\uFE00-\uFE0F\u200B-\u200F\u0300-\u036F])\1{9,}[\s\S]*$/, "")
     .replace(/(\S[\s\S]{19,140}?)\1{2,}[\s\S]*$/, "$1");
   // Also deduplicate repeated paragraphs (≥50 chars) left from long-block loop breaks
   const seen = new Set<string>();
@@ -1122,7 +1131,7 @@ export class OpenAIProvider implements LLMProvider {
             if (hasContentRepetitionLoop(content) && !hasOpenToolBlock(content)) {
               const openIdx = content.lastIndexOf("<mtool>");
               const cut = openIdx !== -1 ? content.slice(0, openIdx) : content;
-              const m = /([.?…!_=\-*#~]{1,6})\1{10,}[\s\S]*$/.exec(cut);
+              const m = STUTTER_TRIM_RE.exec(cut);
               content = m && m.index !== undefined ? cut.slice(0, m.index) : cut;
               finishReason = acc.size > 0 || /<\/mtool>\s*$/.test(content) ? "stop" : "length";
               loopAborted = true;
@@ -1417,7 +1426,7 @@ export class OpenAIProvider implements LLMProvider {
           if (hasContentRepetitionLoop(content) && !hasOpenToolBlock(content)) {
             const openIdx = content.lastIndexOf("<mtool>");
             const cut = openIdx !== -1 ? content.slice(0, openIdx) : content;
-            const m = /([.?…!_=\-*#~]{1,6})\1{10,}[\s\S]*$/.exec(cut);
+            const m = STUTTER_TRIM_RE.exec(cut);
             content = m && m.index !== undefined ? cut.slice(0, m.index) : cut;
             finishReason = content.includes("</mtool>") ? "stop" : "length";
             loopAborted = true;

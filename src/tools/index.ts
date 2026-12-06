@@ -34,7 +34,7 @@ const PROTECTED_CONFIG = /(?:^|[\\/])canagent\.config\.json$/i;
 /* TOOLBOX AUDIT (production audit, 2026-11-14; expanded 2026-11-24): ALL
  * .env-like files (.env, .env.local, prod.env, staging.env) and secrets.*
  * files hold credentials — values REDACTED on read, key names stay visible. */
-const PROTECTED_SECRETS = /(?:^|[\\/])(?:[\w.-]*\.env(?:\.[\w-]+)?|secrets?\.(?:ya?ml|json|toml|ini|txt))$/i;
+export const PROTECTED_SECRETS = /(?:^|[\\/])(?:[\w.-]*\.env(?:\.[\w-]+)?|secrets?\.(?:ya?ml|json|toml|ini|txt))$/i;
 
 /** Live provider API keys & private keys that must NEVER be hardcoded into
  *  source files or git commit messages (Secret-Write Guard, Defense-in-Depth). */
@@ -386,6 +386,8 @@ export function lintWindowsCommandWith(avail: (name: string) => boolean, command
     [/\$\{[^}]*\}/, "parameter expansion ${...}", stripped],
     [/`[^`\n]*`/, "backtick command substitution", stripped],
     [/'[^'\n]*'/, "single-quoted argument (cmd.exe takes double quotes only)", strippedNoForF],
+    [/(?:^|[\s&|])(?:\d?>>?|&>)\s*\/dev\/null\b/, "/dev/null redirection (use NUL in cmd.exe)", stripped],
+    [/(?:^|&&|\|\|)\s*find\s+[^&|\n]*\s-(?:name|iname|type|maxdepth|mindepth)\b/, "Unix find with POSIX flags (-name/-type/-maxdepth — use native glob/walk or cmd dir /s /b)", stripped],
   ];
   for (const [re, why, target] of syntax) {
     if (re.test(target)) return reject(why);
@@ -1397,6 +1399,24 @@ const writeTool: Tool = {
           `. Your file was NOT modified.`,
       );
     }
+    // HARNESS PLACEHOLDER POLLUTION GUARD (Deep RCA #1):
+    // When older write payloads are compressed in prompt history, models can
+    // mimic the "[saved N lines ... omitted from older turn ...]" stub and emit
+    // it verbatim as the content of a new file. Refuse immediately before disk I/O.
+    const trimmedContent = args.content.trim();
+    const isHarnessPlaceholder =
+      trimmedContent.length > 0 &&
+      trimmedContent.length <= 1400 &&
+      /^\[(?:saved\s+\d+\s+lines|older\s+pyrun\s+script|superseded\s+read\s+of|omitted\s+from\s+older\s+turn)\b/i.test(
+        trimmedContent,
+      ) &&
+      /(?:omitted from older turn|newer read of this same file appears later)/i.test(trimmedContent);
+    if (isHarnessPlaceholder) {
+      throw new ToolError(
+        `WRITE REJECTED — "content" is a context-compression placeholder ("${trimmedContent.slice(0, 90)}…"), NOT real source code. ` +
+          `Your file was NOT written. Provide the complete, real file contents for "${str(args, "path")}".`,
+      );
+    }
     // READ-OUTPUT POLLUTION GUARD (2026-11-13): the model pastes WHOLE read
     // results into write content — the numbered `   N: ` prefixes and the
     // `[file: N lines total]` metadata line are read decorations, never file
@@ -2029,53 +2049,36 @@ function warmLintTools(): Promise<void> {
 async function postWriteLint(abs: string, cwd: string): Promise<string | null> {
   const ext = path.extname(abs).toLowerCase();
   await warmLintTools();
-  if (ext === ".py" && lintToolCache.get("ruff") === true) {
-    const out = await new Promise<string | null>((res) => {
-      execFile(
-        "ruff",
-        ["check", "--select", "E9,F63,F7,F82,F821", "--quiet", abs],
-        { timeout: 8000, windowsHide: true, cwd, maxBuffer: 64 * 1024 },
-        (err, stdout, stderr) => {
-          const text = String(stdout || stderr || "").trim();
-          res(err && text ? text.slice(0, 500) : null);
-        },
-      );
-    });
-    if (out)
-      return `NOTE: saved, but ruff (error-only rules) flagged this file:\n${out}\nFix these NOW with edit — undefined names and syntax slips are exactly what breaks the next test run. IGNORE if you are mid-way through split writes.`;
-    return null;
-  }
   if (ext === ".py") {
-    // FALLBACK (2026-11-13): no ruff → real python compile() over the SAVED
-    // file (in-memory, no .pyc side effects), so a broken edit is named
-    // file+line immediately instead of surfacing at the next test run.
-    const py = await detectPython(cwd);
-    if (py) {
-      pythonSeenAvailable = true;
+    // Deep RCA Phase 2: run BOTH ruff (if installed) and zero-execution Python
+    // AST/import check so stdlib submodule typos (`tkinter.filedield`) and broken
+    // local workspace `from` imports are caught the exact round the file is saved.
+    const notes: string[] = [];
+    if (lintToolCache.get("ruff") === true) {
       const out = await new Promise<string | null>((res) => {
         execFile(
-          py.exe,
-          [
-            ...(py.args ?? []),
-            "-c",
-            "import sys; src=open(sys.argv[1],encoding='utf-8-sig',errors='replace').read(); compile(src, sys.argv[1], 'exec')",
-            abs,
-          ],
-          { timeout: 10000, windowsHide: true, maxBuffer: 64 * 1024 },
-          (err, _stdout, stderr) => {
-            if (!err) { res(null); return; }
-            const text = String(stderr || err.message);
-            const at = /File "([^"]+)", line (\d+)/.exec(text);
-            const why = /(?:SyntaxError|IndentationError|ValueError)[^\n]*/.exec(text)?.[0] ?? "compile failed";
-            res(at ? `line ${at[2]}: ${why}` : text.trim().slice(0, 300));
+          "ruff",
+          ["check", "--select", "E9,F63,F7,F82,F821", "--quiet", abs],
+          { timeout: 8000, windowsHide: true, cwd, maxBuffer: 64 * 1024 },
+          (err, stdout, stderr) => {
+            const text = String(stdout || stderr || "").trim();
+            res(err && text ? text.slice(0, 500) : null);
           },
         );
       });
-      if (out)
-        return `NOTE: saved, but python py-compile FAILED (${out}). Fix with edit NOW — this file cannot import until it parses. IGNORE if you are mid-way through split writes.`;
-      return null;
+      if (out) {
+        notes.push(
+          `NOTE: saved, but ruff (error-only rules) flagged this file:\n${out}\nFix these NOW with edit — undefined names and syntax slips are exactly what breaks the next test run. IGNORE if you are mid-way through split writes.`,
+        );
+      }
     }
-    return null; // no ruff, no python — nothing to check with
+    const py = await detectPython(cwd);
+    if (py) {
+      pythonSeenAvailable = true;
+      const pyNote = await formatPostEditPyDiagnostic(abs, cwd, py);
+      if (pyNote) notes.push(pyNote);
+    }
+    return notes.length ? notes.join("\n") : null;
   }
   if (ext === ".json") {
     // JSON is always checkable in-process (2026-11-13): a broken config file
@@ -2163,38 +2166,62 @@ const runTestsTool: Tool = {
       };
     }
     const wantFull = args.full === true || (typeof args.full === "string" && args.full.trim().toLowerCase() === "true");
-    let rel =
-      typeof args.path === "string" && !wantFull
-        ? pickRelatedTests(String(args.path), ctx.cwd, (abs) => fs.existsSync(abs))
-        : [];
-    // the passed path IS itself a test file or test directory → target it directly
-    if (rel.length === 0 && typeof args.path === "string" && !wantFull) {
-      const rawPath = String(args.path).trim();
+    const rawPath = typeof args.path === "string" ? args.path.trim() : "";
+    const isLargeSuite =
+      fw.id === "python-runtests" ||
+      (() => {
+        try {
+          const tdir = path.join(ctx.cwd, "tests");
+          return fs.existsSync(tdir) && fs.statSync(tdir).isDirectory() && fs.readdirSync(tdir).length > 25;
+        } catch {
+          return false;
+        }
+      })();
+    let rel: string[] = [];
+    if (rawPath) {
       const normPath = rawPath.replace(/\\/g, "/");
       const absTarget = path.resolve(ctx.cwd, rawPath);
       const insideCwd = !path.relative(path.resolve(ctx.cwd), absTarget).startsWith("..");
-      if (insideCwd && fs.existsSync(absTarget)) {
+      const existsOnDisk = insideCwd && fs.existsSync(absTarget);
+      const isDottedRuntestsLabel =
+        fw.id === "python-runtests" &&
+        /^[A-Za-z_][A-Za-z0-9_.]*$/.test(rawPath) &&
+        (fs.existsSync(path.join(ctx.cwd, "tests", ...rawPath.split("."))) ||
+          fs.existsSync(path.join(ctx.cwd, "tests", ...rawPath.split(".")) + ".py"));
+      if (!existsOnDisk && !isDottedRuntestsLabel) {
+        throw new ToolError(
+          `Test path not found: "${rawPath}". Refusing silent fallback to the full test suite — inspect the workspace layout with list/glob first and pass an existing test file, test directory, or source file.`,
+        );
+      }
+      if (existsOnDisk) {
         const isDirectTestFile =
           /(?:^|[/\\])(?:test_[^/\\]+\.py|[^/\\]+_test\.py|tests?\.py|[^/\\]+\.(?:test|spec)\.[cm]?[jt]sx?)$/i.test(normPath);
         const isTestDir =
           /(?:^|[/\\])tests?(?:[/\\]|$)/i.test(normPath) &&
           (() => { try { return fs.statSync(absTarget).isDirectory(); } catch { return false; } })();
         if (isDirectTestFile || isTestDir) {
+          // Explicit test file/dir ALWAYS targets that path (even when full: true is also passed)
           rel = [path.relative(path.resolve(ctx.cwd), absTarget).replace(/\\/g, "/")];
+        } else if (!wantFull) {
+          rel = pickRelatedTests(rawPath, ctx.cwd, (abs) => fs.existsSync(abs));
+          if (rel.length === 0 && isLargeSuite) {
+            throw new ToolError(
+              `No conventional test file matched source path "${rawPath}" in this large test suite. ` +
+                "Pass the specific test file, test directory (e.g. tests/<module>), or dotted test label instead of running the entire repository test suite.",
+            );
+          }
         }
-      } else if (fw.id === "python-runtests" && /^[A-Za-z_][A-Za-z0-9_.]*$/.test(rawPath)) {
-        // Dotted test label for tests/runtests.py (e.g. "admin_checks" or "forms_tests.widget_tests")
-        const asRel = path.join("tests", ...rawPath.split("."));
-        if (fs.existsSync(path.join(ctx.cwd, asRel)) || fs.existsSync(path.join(ctx.cwd, asRel + ".py"))) {
-          rel = [rawPath];
-        }
+      } else if (isDottedRuntestsLabel) {
+        rel = [rawPath];
       }
     }
     const command = rel.length > 0 ? fw.targetCommand(rel) : fw.fullCommand;
     const header =
       `[run_tests] ${fw.id} (${fw.because})\n` +
       (rel.length > 0
-        ? `targeted: ${rel.join(", ")} — follow with ${fw.fullCommand} (or full: true) before claiming done\n`
+        ? isLargeSuite
+          ? `targeted: ${rel.join(", ")} (large test suite — run related module tests; avoid full-repo runs unless explicitly needed)\n`
+          : `targeted: ${rel.join(", ")} — follow with ${fw.fullCommand} (or full: true) before claiming done\n`
         : "");
     ctx.status?.(`$ ${command}`);
     const r = await bashTool.run({ command, timeout: 300 }, ctx);
@@ -2812,7 +2839,7 @@ export const spawnWorkersTool: Tool = {
   },
 };
 
-import { formatPostEditTsDiagnostic, runFileDiagnostics, runWorkspaceDiagnostics } from "./diagnostics";
+import { formatPostEditPyDiagnostic, formatPostEditTsDiagnostic, runFileDiagnostics, runWorkspaceDiagnostics } from "./diagnostics";
 import { findSymbolsInWorkspace, findReferencesInWorkspace } from "./symbol-nav";
 import { createWorktree, listWorktrees, diffWorktree, mergeWorktree, removeWorktree } from "../worktree";
 import { workflowTools } from "./workflow-tools";

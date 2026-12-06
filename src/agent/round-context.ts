@@ -5,6 +5,8 @@
  * changes: every branch, comment and splice index is the original code.
  * Ownership: this module OWNS prompt-window assembly — new context layers go
  * here, never back into run(). */
+import fs from "node:fs";
+import path from "node:path";
 import type { ChatMessage } from "../providers/openai";
 import { estimateMessagesTokens } from "../tokens";
 
@@ -89,6 +91,54 @@ export function renderSessionFiles(sessionFiles: Map<string, "created" | "edited
   );
 }
 
+const CONTRACT_CODE_EXTS = new Set([".py", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".go", ".rs"]);
+const CONTRACT_TEST_RE = /(?:^|\/)(?:tests?|__tests__|spec)\/|(?:^|\/)(?:test_[^/]+\.py|[^/]+_test\.py|[^/]+\.(?:test|spec)\.[^/]+)$/i;
+export const SESSION_CONTRACT_MAP_MAX_CHARS = 1200;
+
+/** Deep RCA Phase 2: build a compact, live API/symbol map of the non-test source
+ *  files created/edited in this session directly from disk. Rides inside the
+ *  KV-cache-safe tail anchor so the agent NEVER loses track of exact class names,
+ *  method signatures, or exported functions across long runs or compactions. */
+export function buildSessionContractMap(
+  sessionFiles: Map<string, "created" | "edited">,
+  cwd: string,
+): string {
+  if (!sessionFiles || sessionFiles.size === 0 || !cwd) return "";
+  const root = path.resolve(cwd);
+  const candidates = [...sessionFiles.keys()].slice(-12).reverse(); // newest first
+  const lines: string[] = [];
+  let used = 0;
+
+  for (const raw of candidates) {
+    if (lines.length >= 8) break;
+    const abs = path.isAbsolute(raw) ? raw : path.resolve(root, raw);
+    const rel = path.relative(root, abs).replace(/\\/g, "/");
+    if (!rel || rel.startsWith("..") || CONTRACT_TEST_RE.test(rel)) continue;
+    if (!CONTRACT_CODE_EXTS.has(path.extname(rel).toLowerCase())) continue;
+    let src = "";
+    try {
+      const st = fs.statSync(abs);
+      if (!st.isFile() || st.size === 0 || st.size > 128 * 1024) continue;
+      src = fs.readFileSync(abs, "utf8");
+    } catch {
+      continue;
+    }
+    const outline = extractCompactOutline(src);
+    if (!outline) continue;
+    const clipped = outline.length > 260 ? outline.slice(0, 259) + "…" : outline;
+    const entry = `- ${rel}: ${clipped}`;
+    if (used + entry.length + 1 > SESSION_CONTRACT_MAP_MAX_CHARS) break;
+    lines.push(entry);
+    used += entry.length + 1;
+  }
+
+  if (!lines.length) return "";
+  return (
+    "WORKSPACE API CONTRACTS (live definitions on disk — match these exact names/signatures):\n" +
+    lines.join("\n")
+  );
+}
+
 export interface TaskStateLike {
   objective: string;
   files: string;
@@ -114,13 +164,93 @@ export interface RoundBaseOpts {
   fitToBudget: (history: ChatMessage[], budget: number) => Promise<ChatMessage[]>;
 }
 
+/** Extract a compact, language-agnostic API outline (classes, methods, functions,
+ *  exports) from a source file so compressing old `write` tool payloads never
+ *  causes API amnesia (e.g. hallucinating wrong class/function names when
+ *  writing tests or sibling modules later in the session). Returns "" for files
+ *  with no declarations so non-code/flat files keep the minimal stub. */
+export const WRITE_OUTLINE_MAX_CHARS = 480;
+export function extractCompactOutline(source: string): string {
+  if (!source || source.length < 40) return "";
+  const lines = source.split(/\r?\n/);
+  const entries: string[] = [];
+  let curClass: { name: string; methods: string[] } | null = null;
+  const flushClass = () => {
+    if (!curClass) return;
+    const mList = curClass.methods.length ? `(${curClass.methods.slice(0, 12).join(", ")}${curClass.methods.length > 12 ? ", …" : ""})` : "";
+    entries.push(`class ${curClass.name}${mList}`);
+    curClass = null;
+  };
+  for (const rawLine of lines) {
+    // Python top-level class / def and class methods
+    const pyClass = /^class\s+([A-Za-z_][A-Za-z0-9_]*)/.exec(rawLine);
+    if (pyClass) {
+      flushClass();
+      curClass = { name: pyClass[1], methods: [] };
+      continue;
+    }
+    const pyMethod = /^[ \t]{2,8}(?:async\s+)?def\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(([^)]*)\)/.exec(rawLine);
+    if (pyMethod && curClass) {
+      const mName = pyMethod[1];
+      if (!mName.startsWith("_") || mName === "__init__" || mName === "__call__") {
+        const params = pyMethod[2]
+          .split(",")
+          .map((p) => p.trim().split(/[=:]/)[0].trim())
+          .filter((p) => p && p !== "self" && p !== "cls");
+        curClass.methods.push(params.length ? `${mName}(${params.slice(0, 4).join(",")})` : mName);
+      }
+      continue;
+    }
+    const pyDef = /^(?:async\s+)?def\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(([^)]*)\)/.exec(rawLine);
+    if (pyDef) {
+      flushClass();
+      const params = pyDef[2]
+        .split(",")
+        .map((p) => p.trim().split(/[=:]/)[0].trim())
+        .filter(Boolean);
+      entries.push(`def ${pyDef[1]}(${params.slice(0, 5).join(", ")})`);
+      continue;
+    }
+    // JS/TS top-level declarations
+    const jsDecl = /^(?:export\s+(?:default\s+)?)?(?:async\s+)?(?:class|function|interface|type)\s+([A-Za-z_$][A-Za-z0-9_$]*)/.exec(rawLine);
+    if (jsDecl) {
+      flushClass();
+      const kind = /\b(class|function|interface|type)\b/.exec(rawLine)?.[1] ?? "fn";
+      entries.push(`${kind} ${jsDecl[1]}`);
+      continue;
+    }
+    // Go / Rust top-level declarations
+    const goRust = /^(?:pub\s+)?(?:async\s+)?(?:func|fn|struct|enum|trait)\s+(?:\([^)]+\)\s*)?([A-Za-z_][A-Za-z0-9_]*)/.exec(rawLine);
+    if (goRust) {
+      flushClass();
+      entries.push(goRust[0].replace(/\s+/g, " ").trim());
+      continue;
+    }
+  }
+  flushClass();
+  if (!entries.length) return "";
+  let out = "";
+  for (const e of entries) {
+    const next = out ? `${out}; ${e}` : e;
+    if (next.length > WRITE_OUTLINE_MAX_CHARS) {
+      if (!out) out = e.slice(0, WRITE_OUTLINE_MAX_CHARS - 1) + "…";
+      else out += "; …";
+      break;
+    }
+    out = next;
+  }
+  return out;
+}
+
 /** Compress oversized `write` tool-call `args.content` in older assistant
  *  messages (request-time projection only — never mutates history on disk).
  *  Session 88 RCA: 29 KB of created files stayed verbatim in toolCalls across
  *  all 37 subsequent rounds, burning ~290k redundant input tokens. Keep the
  *  latest round (`i >= msgs.length - 2`) verbatim so immediate self-review
  *  still sees exact written code, and only compress writes whose paired tool
- *  result confirmed disk persistence (`Created`/`Overwrote`). */
+ *  result confirmed disk persistence (`Created`/`Overwrote`). Preserve a
+ *  compact AST/signature outline so later tests/modules never hallucinate
+ *  wrong class or method names. */
 export const OLD_WRITE_COMPRESS_THRESHOLD = 2000;
 export function compressOldWriteCalls(msgs: ChatMessage[]): ChatMessage[] {
   if (msgs.length <= 2) return msgs;
@@ -163,12 +293,14 @@ export function compressOldWriteCalls(msgs: ChatMessage[]): ChatMessage[] {
       const lines = raw.split(/\r?\n/).length;
       const kb = (raw.length / 1024).toFixed(1);
       const targetPath = typeof tc.args.path === "string" ? tc.args.path : "file";
+      const outline = extractCompactOutline(raw);
+      const stub = `[saved ${lines} lines (${kb} KB) to ${targetPath} on disk — omitted from older turn to save context; use read to inspect]`;
       msgChanged = true;
       return {
         ...tc,
         args: {
           ...tc.args,
-          content: `[saved ${lines} lines (${kb} KB) to ${targetPath} on disk — omitted from older turn to save context; use read to inspect]`,
+          content: outline ? `${stub}\n[API outline: ${outline}]` : stub,
         },
       };
     });

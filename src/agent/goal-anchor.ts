@@ -24,13 +24,23 @@ export interface GoalAnchorState {
 
 export const INITIAL_GOAL_STATE: GoalAnchorState = { primary: null, completed: [], unfinished: [] };
 
-const RESUME_RE = /^(?:continue|كمل|اكمل|أكمل|تابع)$/i;
+const RESUME_RE =
+  /^(?:continue|resume|proceed|go on|keep going|كمل|اكمل|أكمل|تابع|استمر)(?:[\s.,!?:;-]+(?:from where you stopped\b[\s\S]*|please|now|شغلك|من حيث توقفت[\s\S]*))?$/i;
 const MAX_COMPLETED = 8;
+
+/** Detect short user resume commands AND CanAgent's UI auto-resume prompt
+ *  ("Continue from where you stopped. Do NOT repeat previously failed...") so
+ *  resuming an interrupted task NEVER overwrites `goal.primary` (Deep RCA #6). */
+export function isResumePrompt(userText: string): boolean {
+  const s = userText.trim().replace(/\s+/g, " ");
+  if (!s) return true;
+  return RESUME_RE.test(s);
+}
 
 export function summarizePrompt(userText: string): string | null {
   const s = userText.trim().replace(/\s+/g, " ");
   if (s.length <= 20) return null; // رسائل قصيرة = استئناف/رد، ليست مهمة جديدة
-  if (RESUME_RE.test(userText.trim())) return null;
+  if (isResumePrompt(s)) return null;
   return s.slice(0, 240);
 }
 

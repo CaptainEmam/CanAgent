@@ -230,6 +230,299 @@ export async function formatPostEditTsDiagnostic(abs: string, cwd: string): Prom
   );
 }
 
+/** Deep RCA Phase 2: zero-execution Python static checker (stdlib only).
+ *  Verifies:
+ *   1) Syntax & compile validity (`ast.parse` + `compile`)
+ *   2) Stdlib submodule existence (`import tkinter.filedield` -> ModuleNotFoundError)
+ *   3) Local workspace module & `from <local_mod> import <symbol>` AST verification
+ *      (catches API drift like `from neural_network.datasets import generate_xor_data`
+ *      the same round a file is saved — never executes user code and never
+ *      false-positives on uninstalled 3rd-party packages or `try/except`/`TYPE_CHECKING`). */
+const PY_STATIC_CHECK_SCRIPT = `
+import ast, importlib.util, os, sys
+
+cwd = os.path.abspath(sys.argv[1])
+files = [os.path.abspath(p) for p in sys.argv[2:]]
+stdlib_names = set(getattr(sys, "stdlib_module_names", ()))
+sym_cache = {}
+
+def rel_label(p):
+    try:
+        r = os.path.relpath(p, cwd).replace("\\\\", "/")
+        return r if not r.startswith("..") else p
+    except Exception:
+        return p
+
+def search_roots(file_path):
+    roots = []
+    fdir = os.path.dirname(file_path)
+    for d in (cwd, os.path.join(cwd, "src"), fdir):
+        if d and os.path.isdir(d) and d not in roots:
+            roots.append(d)
+    # Also include intermediate parent dirs between fdir and cwd
+    cur = fdir
+    for _ in range(5):
+        parent = os.path.dirname(cur)
+        if not parent or parent == cur:
+            break
+        if os.path.abspath(parent).startswith(cwd) and parent not in roots:
+            roots.append(parent)
+        cur = parent
+    return roots
+
+def has_local_top(top, roots):
+    for r in roots:
+        if os.path.isfile(os.path.join(r, top + ".py")):
+            return r
+        pkg_dir = os.path.join(r, top)
+        if os.path.isdir(pkg_dir):
+            if os.path.isfile(os.path.join(pkg_dir, "__init__.py")):
+                return r
+            try:
+                if any(f.endswith(".py") for f in os.listdir(pkg_dir)):
+                    return r
+            except OSError:
+                pass
+    return None
+
+def resolve_local_module(mod_name, roots):
+    parts = [p for p in mod_name.split(".") if p]
+    if not parts:
+        return None, None
+    for r in roots:
+        base = os.path.join(r, *parts)
+        if os.path.isfile(base + ".py"):
+            return base + ".py", None
+        if os.path.isdir(base):
+            init_py = os.path.join(base, "__init__.py")
+            if os.path.isfile(init_py):
+                return init_py, base
+            return None, base
+    return None, None
+
+def resolve_relative_module(file_path, level, mod_name):
+    base_dir = os.path.dirname(file_path)
+    for _ in range(max(0, level - 1)):
+        base_dir = os.path.dirname(base_dir)
+    parts = [p for p in (mod_name or "").split(".") if p]
+    target = os.path.join(base_dir, *parts) if parts else base_dir
+    if parts and os.path.isfile(target + ".py"):
+        return target + ".py", None
+    if os.path.isdir(target):
+        init_py = os.path.join(target, "__init__.py")
+        if os.path.isfile(init_py):
+            return init_py, target
+        return None, target
+    return None, None
+
+def collect_ast_symbols(py_path):
+    if py_path in sym_cache:
+        return sym_cache[py_path]
+    try:
+        src = open(py_path, encoding="utf-8-sig", errors="replace").read()
+        tree = ast.parse(src, filename=py_path)
+    except Exception:
+        sym_cache[py_path] = (set(), True)  # parse error -> don't pile symbol errors
+        return sym_cache[py_path]
+    syms = set()
+    dynamic = False
+    def add_target(t):
+        if isinstance(t, ast.Name):
+            syms.add(t.id)
+        elif isinstance(t, (ast.Tuple, ast.List)):
+            for e in t.elts:
+                add_target(e)
+    def scan_body(stmts):
+        nonlocal dynamic
+        for st in stmts:
+            if isinstance(st, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                syms.add(st.name)
+                if st.name == "__getattr__":
+                    dynamic = True
+            elif isinstance(st, ast.Assign):
+                for t in st.targets:
+                    add_target(t)
+            elif isinstance(st, ast.AnnAssign):
+                add_target(st.target)
+            elif isinstance(st, ast.Import):
+                for al in st.names:
+                    syms.add(al.asname or al.name.split(".")[0])
+            elif isinstance(st, ast.ImportFrom):
+                for al in st.names:
+                    if al.name == "*":
+                        dynamic = True
+                    else:
+                        syms.add(al.asname or al.name)
+            elif isinstance(st, (ast.If, ast.With, ast.AsyncWith, ast.Try)):
+                scan_body(getattr(st, "body", []))
+                scan_body(getattr(st, "orelse", []))
+                for h in getattr(st, "handlers", []):
+                    scan_body(getattr(h, "body", []))
+                scan_body(getattr(st, "finalbody", []))
+    scan_body(tree.body)
+    sym_cache[py_path] = (syms, dynamic)
+    return sym_cache[py_path]
+
+def is_type_checking_if(node):
+    t = node.test
+    if isinstance(t, ast.Name) and t.id == "TYPE_CHECKING":
+        return True
+    if isinstance(t, ast.Attribute) and t.attr == "TYPE_CHECKING":
+        return True
+    return False
+
+def iter_unconditional_imports(stmts):
+    for st in stmts:
+        if isinstance(st, (ast.Import, ast.ImportFrom)):
+            yield st
+        elif isinstance(st, ast.Try):
+            # Imports inside try/except are intentionally optional/fallback
+            continue
+        elif isinstance(st, ast.If):
+            if is_type_checking_if(st):
+                continue
+            yield from iter_unconditional_imports(st.body)
+            yield from iter_unconditional_imports(st.orelse)
+        elif isinstance(st, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            yield from iter_unconditional_imports(st.body)
+
+errs = []
+for p in files:
+    label = rel_label(p)
+    try:
+        src = open(p, encoding="utf-8-sig", errors="replace").read()
+        tree = ast.parse(src, filename=p)
+        compile(src, p, "exec")
+    except Exception as e:
+        ln = getattr(e, "lineno", "?")
+        errs.append(f"{label}:{ln}: {type(e).__name__}: {e}")
+        continue
+
+    roots = search_roots(p)
+    for node in iter_unconditional_imports(tree.body):
+        if isinstance(node, ast.Import):
+            for al in node.names:
+                name = al.name
+                parts = name.split(".")
+                top = parts[0]
+                if len(parts) > 1:
+                    if has_local_top(top, roots):
+                        f_hit, d_hit = resolve_local_module(name, roots)
+                        if not f_hit and not d_hit:
+                            errs.append(f"{label}:{node.lineno}: ModuleNotFoundError: local module '{name}' not found")
+                    elif top in stdlib_names:
+                        try:
+                            sp = importlib.util.find_spec(name)
+                        except (ModuleNotFoundError, ImportError, ValueError):
+                            sp = None
+                        if sp is None:
+                            errs.append(f"{label}:{node.lineno}: ModuleNotFoundError: stdlib module '{name}' does not exist")
+        elif isinstance(node, ast.ImportFrom):
+            mod = node.module or ""
+            if node.level > 0:
+                f_hit, d_hit = resolve_relative_module(p, node.level, mod)
+                if not f_hit and not d_hit:
+                    errs.append(f"{label}:{node.lineno}: ModuleNotFoundError: relative import '{'.' * node.level}{mod}' not found")
+                    continue
+                if f_hit:
+                    syms, dynamic = collect_ast_symbols(f_hit)
+                    if not dynamic:
+                        for al in node.names:
+                            if al.name == "*":
+                                continue
+                            sub_ok = d_hit and (
+                                os.path.isfile(os.path.join(d_hit, al.name + ".py")) or
+                                os.path.isdir(os.path.join(d_hit, al.name))
+                            )
+                            if al.name not in syms and not sub_ok:
+                                avail = ", ".join(sorted(s for s in syms if not s.startswith("_"))[:8])
+                                hint = f" (available: {avail})" if avail else ""
+                                errs.append(f"{label}:{node.lineno}: ImportError: cannot import name '{al.name}' from '{'.' * node.level}{mod}'{hint}")
+            elif mod:
+                parts = mod.split(".")
+                top = parts[0]
+                if has_local_top(top, roots):
+                    f_hit, d_hit = resolve_local_module(mod, roots)
+                    if not f_hit and not d_hit:
+                        errs.append(f"{label}:{node.lineno}: ModuleNotFoundError: local module '{mod}' not found")
+                        continue
+                    if f_hit:
+                        syms, dynamic = collect_ast_symbols(f_hit)
+                        if not dynamic:
+                            for al in node.names:
+                                if al.name == "*":
+                                    continue
+                                sub_ok = d_hit and (
+                                    os.path.isfile(os.path.join(d_hit, al.name + ".py")) or
+                                    os.path.isdir(os.path.join(d_hit, al.name))
+                                )
+                                if al.name not in syms and not sub_ok:
+                                    avail = ", ".join(sorted(s for s in syms if not s.startswith("_"))[:8])
+                                    hint = f" (available: {avail})" if avail else ""
+                                    errs.append(f"{label}:{node.lineno}: ImportError: cannot import name '{al.name}' from '{mod}'{hint}")
+                elif top in stdlib_names and len(parts) > 1:
+                    try:
+                        sp = importlib.util.find_spec(mod)
+                    except (ModuleNotFoundError, ImportError, ValueError):
+                        sp = None
+                    if sp is None:
+                        errs.append(f"{label}:{node.lineno}: ModuleNotFoundError: stdlib module '{mod}' does not exist")
+
+if errs:
+    print("\\n".join(errs[:40]))
+    sys.exit(1)
+`;
+
+/** Run zero-execution Python AST syntax + stdlib/local import & symbol checks.
+ *  Returns list of issue lines (empty when clean). */
+export async function runPythonStaticCheck(
+  files: string[],
+  cwd: string,
+  py: PythonExe,
+): Promise<string[]> {
+  if (!files.length) return [];
+  return new Promise<string[]>((resolve) => {
+    execFile(
+      py.exe,
+      [...(py.args ?? []), "-c", PY_STATIC_CHECK_SCRIPT, cwd, ...files],
+      { timeout: 12_000, windowsHide: true, cwd, maxBuffer: 128 * 1024 },
+      (err, stdout, stderr) => {
+        if (!err) {
+          resolve([]);
+          return;
+        }
+        const raw = String(stdout || stderr || err.message).trim();
+        const lines = raw.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+        resolve(lines.slice(0, 30));
+      },
+    );
+  });
+}
+
+/** Concise same-round post-write/edit diagnostic note for Python files (syntax
+ *  + broken stdlib submodules + broken local workspace imports/symbols). */
+export async function formatPostEditPyDiagnostic(
+  abs: string,
+  cwd: string,
+  py: PythonExe,
+): Promise<string | null> {
+  const issues = await runPythonStaticCheck([abs], cwd, py);
+  if (!issues.length) return null;
+  // Preserve exact legacy py-compile syntax message contract (linenum.test.cjs)
+  const synMatch = /^.+?:(\d+|\?):\s*((?:SyntaxError|IndentationError|ValueError)[^\n]*)$/.exec(issues[0]);
+  if (synMatch) {
+    return `NOTE: saved, but python py-compile FAILED (line ${synMatch[1]}: ${synMatch[2]}). Fix with edit NOW — this file cannot import until it parses. IGNORE if you are mid-way through split writes.`;
+  }
+  const shown = issues.slice(0, 8);
+  const more = issues.length > shown.length ? `\n  …+${issues.length - shown.length} more` : "";
+  return (
+    `NOTE: saved, but Python static/import check FAILED (${issues.length} issue(s)):\n` +
+    shown.join("\n") +
+    more +
+    `\nFix these syntax/import issues NOW with edit — this file will crash on import otherwise. IGNORE only if you are mid-way through split writes or creating the target module next.`
+  );
+}
+
 /** Run static diagnostics on a single file (read-only, zero emitted artifacts). */
 export async function runFileDiagnostics(
   abs: string,
@@ -275,7 +568,10 @@ export async function runFileDiagnostics(
   }
 
   if (ext === ".py") {
+    const issues: string[] = [];
+    const checkers: string[] = [];
     if (await env.hasRuff()) {
+      checkers.push("ruff");
       const out = await new Promise<string | null>((resolve) => {
         execFile(
           "ruff",
@@ -287,30 +583,20 @@ export async function runFileDiagnostics(
           },
         );
       });
-      return { checker: "ruff (E9/F63/F7/F82)", ok: !out, issues: out ? out.split(/\r?\n/) : [] };
+      if (out) issues.push(...out.split(/\r?\n/).filter(Boolean));
     }
     const py = await env.detectPython(cwd);
-    if (!py) return { checker: "python", ok: true, issues: ["(python/ruff unavailable — skipped)"] };
-    const out = await new Promise<string | null>((resolve) => {
-      execFile(
-        py.exe,
-        [
-          ...(py.args ?? []),
-          "-c",
-          "import sys; src=open(sys.argv[1],encoding='utf-8-sig',errors='replace').read(); compile(src, sys.argv[1], 'exec')",
-          abs,
-        ],
-        { timeout: 10_000, windowsHide: true, maxBuffer: 64 * 1024 },
-        (err, _stdout, stderr) => {
-          if (!err) { resolve(null); return; }
-          const text = String(stderr || err.message).trim();
-          const at = /File "([^"]+)", line (\d+)/.exec(text);
-          const why = /(?:SyntaxError|IndentationError|ValueError)[^\n]*/.exec(text)?.[0] ?? "compile failed";
-          resolve(at ? `line ${at[2]}: ${why}` : text.slice(0, 400));
-        },
-      );
-    });
-    return { checker: "python compile()", ok: !out, issues: out ? [out] : [] };
+    if (py) {
+      checkers.push("python AST/import");
+      const pyIssues = await runPythonStaticCheck([abs], cwd, py);
+      for (const line of pyIssues) {
+        if (!issues.includes(line)) issues.push(line);
+      }
+    }
+    if (checkers.length === 0) {
+      return { checker: "python", ok: true, issues: ["(python/ruff unavailable — skipped)"] };
+    }
+    return { checker: checkers.join(" + "), ok: issues.length === 0, issues: issues.slice(0, 25) };
   }
 
   return null;
@@ -368,10 +654,13 @@ export async function runWorkspaceDiagnostics(
     }
   }
 
-  // 2. Python files (in-memory compile or ruff error-only — never emits .pyc)
+  // 2. Python files (ruff error-only + zero-execution AST/import check — never emits .pyc)
   const pyFiles = collectFilesByExt(targetDir, new Set([".py"]), 80);
   if (pyFiles.length > 0) {
+    const pyIssues: string[] = [];
+    const pyCheckers: string[] = [];
     if (await env.hasRuff()) {
+      pyCheckers.push("ruff E9/F63/F7/F82");
       const out = await new Promise<string | null>((resolve) => {
         execFile(
           "ruff",
@@ -383,50 +672,23 @@ export async function runWorkspaceDiagnostics(
           },
         );
       });
-      if (!out) {
-        sections.push(`[Python — ruff E9/F63/F7/F82] CLEAN (${pyFiles.length} file(s), 0 errors)`);
-      } else {
-        const lines = out.split(/\r?\n/).filter(Boolean);
-        totalIssues += lines.length;
-        sections.push(`[Python — ruff E9/F63/F7/F82] ${lines.length} issue(s):\n${lines.slice(0, 25).join("\n")}`);
+      if (out) pyIssues.push(...out.split(/\r?\n/).filter(Boolean));
+    }
+    const py = await env.detectPython(cwd);
+    if (py) {
+      pyCheckers.push("AST/import");
+      const astIssues = await runPythonStaticCheck(pyFiles, cwd, py);
+      for (const l of astIssues) {
+        if (!pyIssues.includes(l)) pyIssues.push(l);
       }
-    } else {
-      const py = await env.detectPython(cwd);
-      if (py) {
-        const script =
-          "import sys, os\n" +
-          "errs = []\n" +
-          "for p in sys.argv[1:]:\n" +
-          "    try:\n" +
-          "        src = open(p, encoding='utf-8-sig', errors='replace').read()\n" +
-          "        compile(src, p, 'exec')\n" +
-          "    except Exception as e:\n" +
-          "        ln = getattr(e, 'lineno', '?')\n" +
-          "        errs.append(f'{p}:{ln}: {type(e).__name__}: {e}')\n" +
-          "if errs:\n" +
-          "    print('\\n'.join(errs))\n" +
-          "    sys.exit(1)\n";
-        const out = await new Promise<string | null>((resolve) => {
-          execFile(
-            py.exe,
-            [...(py.args ?? []), "-c", script, ...pyFiles],
-            { timeout: 12_000, windowsHide: true, cwd, maxBuffer: 128 * 1024 },
-            (err, stdout, stderr) => {
-              if (!err) { resolve(null); return; }
-              resolve(String(stdout || stderr || err.message).trim());
-            },
-          );
-        });
-        if (!out) {
-          sections.push(`[Python — compile()] CLEAN (${pyFiles.length} file(s), 0 errors)`);
-        } else {
-          const lines = out.split(/\r?\n/).filter(Boolean).map((l) => {
-            const relPrefix = path.resolve(cwd) + path.sep;
-            return l.startsWith(relPrefix) ? l.slice(relPrefix.length).replace(/\\/g, "/") : l;
-          });
-          totalIssues += lines.length;
-          sections.push(`[Python — compile()] ${lines.length} error(s):\n${lines.slice(0, 25).join("\n")}`);
-        }
+    }
+    if (pyCheckers.length > 0) {
+      const label = pyCheckers.join(" + ");
+      if (pyIssues.length === 0) {
+        sections.push(`[Python — ${label}] CLEAN (${pyFiles.length} file(s), 0 errors)`);
+      } else {
+        totalIssues += pyIssues.length;
+        sections.push(`[Python — ${label}] ${pyIssues.length} issue(s):\n${pyIssues.slice(0, 25).join("\n")}`);
       }
     }
   }
@@ -466,4 +728,64 @@ export async function runWorkspaceDiagnostics(
     ? "DIAGNOSTICS CLEAN — 0 static errors found (static syntax/type check only — does NOT test runtime behavior; run unit tests or execute the code to verify logic):"
     : `DIAGNOSTICS FOUND ${totalIssues} STATIC ISSUE(S):`;
   return `${header}\n${sections.join("\n\n")}`;
+}
+
+/** Fast, targeted pre-delivery static & import health check scoped ONLY to the
+ *  source files created/modified in the current turn (Deep RCA Phase 2).
+ *  Catches broken stdlib submodules (`tkinter.filedield`), broken cross-file
+ *  local imports after a refactor, JS syntax errors, and TS errors in one shot
+ *  without scanning unrelated workspace files. */
+export async function checkMutatedFilesStaticHealth(
+  absPaths: Iterable<string>,
+  cwd: string,
+  env: DiagnosticsEnv,
+): Promise<string[]> {
+  const existing = [...absPaths].filter((p) => {
+    try { return fs.existsSync(p) && fs.statSync(p).isFile(); } catch { return false; }
+  });
+  if (!existing.length) return [];
+
+  const issues: string[] = [];
+
+  // 1) Python files: single batched AST + stdlib/local import check
+  const pyFiles = existing.filter((p) => path.extname(p).toLowerCase() === ".py").slice(0, 40);
+  if (pyFiles.length > 0) {
+    const py = await env.detectPython(cwd);
+    if (py) {
+      issues.push(...(await runPythonStaticCheck(pyFiles, cwd, py)));
+    }
+  }
+
+  // 2) JavaScript files: node --check
+  const jsFiles = existing.filter((p) => JS_EXTS.has(path.extname(p).toLowerCase())).slice(0, 20);
+  for (const jf of jsFiles) {
+    const errText = await new Promise<string | null>((resolve) => {
+      execFile(
+        process.execPath,
+        ["--check", jf],
+        { timeout: 6000, windowsHide: true, maxBuffer: 64 * 1024 },
+        (err, _stdout, stderr) => {
+          resolve(err ? String(stderr || err.message).trim().split(/\r?\n/).slice(0, 3).join(" | ") : null);
+        },
+      );
+    });
+    if (errText) {
+      const rel = path.relative(cwd, jf).replace(/\\/g, "/");
+      issues.push(`${rel}: ${errText}`);
+    }
+  }
+
+  // 3) TypeScript files: single tsc --noEmit check if tsconfig.json exists
+  const tsFiles = existing.filter((p) => TS_EXTS.has(path.extname(p).toLowerCase()));
+  if (tsFiles.length > 0) {
+    const tsConfig = findTsConfig(path.dirname(tsFiles[0]), cwd);
+    if (tsConfig) {
+      const tsRes = await runTypeScriptCheck(tsConfig, cwd);
+      if (tsRes && !tsRes.ok) {
+        issues.push(...tsRes.errors.slice(0, 15));
+      }
+    }
+  }
+
+  return issues.slice(0, 25);
 }

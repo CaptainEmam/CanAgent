@@ -322,12 +322,44 @@ export function extractErrorFingerprint(outputs: string[]): string {
   return loc || exc;
 }
 
+/** Deep RCA #4 (Progress-Aware Failure Ceiling): extract the number of passing
+ *  tests reported by standard test runners (pytest summary, pytest `-q` dot
+ *  progress before `-x` stop like `.................F`, vitest/jest, mocha,
+ *  Rust cargo test, Go `--- PASS:`). Returns `null` when no pass count is
+ *  observable so callers without test counts keep the exact strict ceiling. */
+export function extractPassedCount(outputs: string[]): number | null {
+  const joined = outputs.join("\n");
+  if (!joined.trim()) return null;
+
+  let best: number | null = null;
+  const record = (n: number) => {
+    if (Number.isFinite(n) && n >= 0) best = best === null ? n : Math.max(best, n);
+  };
+
+  for (const m of joined.matchAll(/\b(\d+)\s+(?:passed|passing)\b/gi)) {
+    record(Number(m[1]));
+  }
+  for (const line of joined.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (/^[.sSxX]{2,}[FE][.sSxXFE]*(\s+\[\s*\d+%\])?$/.test(trimmed)) {
+      const dots = (trimmed.match(/\./g) || []).length;
+      if (dots > 0) record(dots);
+    }
+  }
+  const goPasses = (joined.match(/^\s*---\s+PASS:/gm) || []).length;
+  if (goPasses > 0) record(goPasses);
+
+  return best;
+}
+
 export class RoundFailureGuard {
   private failStreak = 0;
   private totalFailStreak = 0;
   private lastErrorFp = "";
   private repeatFails = 0;
   private lastSig = "";
+  private bestPassedCount = 0;
+  private progressExtensions = 0;
   /** the just-finished round was an identical repeat of the previous one
    *  (exposed for the reflection hand-off — see RoundFailureVerdict.repeat) */
   private lastWasRepeat = false;
@@ -342,6 +374,8 @@ export class RoundFailureGuard {
     this.lastErrorFp = "";
     this.repeatFails = 0;
     this.lastSig = "";
+    this.bestPassedCount = 0;
+    this.progressExtensions = 0;
     this.lastPersistentAt = 0;
   }
 
@@ -364,6 +398,7 @@ export class RoundFailureGuard {
     errorFingerprint = "",
     resetTotal = true,
     redPhase = true,
+    passedCount: number | null = null,
   ): RoundFailureVerdict {
     const events: GuardEvent[] = [];
     if (verified && !allFailed) {
@@ -379,15 +414,29 @@ export class RoundFailureGuard {
       return { stop: false, events, repeat: false };
     }
     if (allFailed) {
-      this.totalFailStreak++;
       const fp = String(errorFingerprint || "").trim();
-      if (fp && this.lastErrorFp && fp !== this.lastErrorFp) {
-        // Distinct `file:line + ExceptionType`: genuine forward refactor progress
+      const monotonicProgress =
+        resetTotal &&
+        passedCount !== null &&
+        passedCount > this.bestPassedCount &&
+        this.progressExtensions < 25;
+      if (monotonicProgress) {
+        this.bestPassedCount = passedCount;
+        this.progressExtensions++;
+        this.totalFailStreak = 1;
         this.failStreak = 1;
-        this.lastErrorFp = fp;
-      } else {
-        this.failStreak++;
+        this.lastPersistentAt = 0;
         if (fp) this.lastErrorFp = fp;
+      } else {
+        this.totalFailStreak++;
+        if (fp && this.lastErrorFp && fp !== this.lastErrorFp) {
+          // Distinct `file:line + ExceptionType`: genuine forward refactor progress
+          this.failStreak = 1;
+          this.lastErrorFp = fp;
+        } else {
+          this.failStreak++;
+          if (fp) this.lastErrorFp = fp;
+        }
       }
     }
     // mixed round (neither verified nor allFailed): HOLD — no increment, no
@@ -998,8 +1047,16 @@ export class ReadSpiralGuard {
     const { toolNames, touchedCode, verifiedGreen, verifiedFailed, inPlanMode } = input;
     if (toolNames.length === 0) return { ...NO_SPIRAL };
 
-    const isDiscoveryOnly = toolNames.every((n) => DISCOVERY_TOOLS.has(n));
-    const grepCalls = toolNames.filter((n) => n === "grep").length;
+    // Wave 3 (P1-2): `plan` is an in-memory scratchpad tool — it is neither code
+    // execution nor an edit, so calling `plan` alone or alongside reads must NOT
+    // reset an active discovery spiral or post-green read counter.
+    const nonPlanTools = toolNames.filter((n) => n !== "plan");
+    if (nonPlanTools.length === 0) {
+      return { ...NO_SPIRAL };
+    }
+
+    const isDiscoveryOnly = nonPlanTools.every((n) => DISCOVERY_TOOLS.has(n));
+    const grepCalls = nonPlanTools.filter((n) => n === "grep").length;
 
     if (verifiedGreen && !verifiedFailed) {
       this.greenVerified = true;

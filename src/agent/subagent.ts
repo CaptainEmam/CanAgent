@@ -262,6 +262,8 @@ export interface ReviewerOpts {
   onStatus?: (msg: string) => void;
   approve?: (toolName: string, args: Record<string, unknown>) => Promise<boolean>;
   maxRounds?: number;
+  /** Wall-clock budget in milliseconds (default: 90_000; 0 disables timeout). */
+  timeoutMs?: number;
 }
 
 /** Detect leaked unexecuted tool-call XML/markup or empty content in a
@@ -343,18 +345,29 @@ function buildMechanicalFallbackReport(cwd: string, changedFiles: string[]): str
 }
 
 export function createReviewerSubagent(opts: ReviewerOpts): { run(): Promise<SubagentResult>; provider: LLMProvider } {
-  const maxRounds = opts.maxRounds ?? 8;
+  const maxRounds = opts.maxRounds ?? 5;
+  const timeoutMs = opts.timeoutMs === undefined ? 90_000 : opts.timeoutMs;
   const revTools = TOOLS.filter((t) => (REVIEW_TOOLS_LIST as readonly string[]).includes(t.spec.name));
   const revNames = revTools.map((t) => t.spec.name).join(", ");
   const revToolSet = new Set(revTools.map((t) => t.spec.name));
   const revSchemas = buildSchemas(revTools);
   const native = opts.cfg.nativeTools !== false;
 
+  const isLargeTestRepo = (): boolean => {
+    try {
+      if (fs.existsSync(path.join(opts.cwd, "tests", "runtests.py"))) return true;
+      const tdir = path.join(opts.cwd, "tests");
+      return fs.existsSync(tdir) && fs.statSync(tdir).isDirectory() && fs.readdirSync(tdir).length > 25;
+    } catch {
+      return false;
+    }
+  };
+
   const systemPrompt =
     `You are an impartial, READ-ONLY Code Reviewer & Verifier subagent running in a fresh context. ` +
     `Your job: inspect the exact changed diff lines and touched files, verify edge cases/regressions ` +
     `(including broken UI markup/styles/scripts, invalid tags, wrong API arguments, or dead handlers), ` +
-    `and run targeted tests with run_tests when appropriate. Also verify that the test suite actually exercises ` +
+    `and run targeted tests with run_tests when appropriate (run ONLY targeted tests for the changed module — never full: true on large repositories). Also verify that the test suite actually exercises ` +
     `the real application entry point / UI constructor AND interactive callbacks/rendering (not only isolated helper ` +
     `functions, bare imports, or shallow hasattr/callable/assertIsNotNone checks) — if a GUI window, CLI entrypoint, ` +
     `or main app class is never instantiated/invoked in tests, OR if GUI/DOM tests only assert hasattr/callable/isNotNone ` +
@@ -364,10 +377,21 @@ export function createReviewerSubagent(opts: ReviewerOpts): { run(): Promise<Sub
     `Available tools: ${revNames}. You CANNOT modify files. End with a crisp verdict: PASS (no issues) or ISSUES FOUND with exact file:line findings. ` +
     `Do NOT write PASS: or ISSUES FOUND: until you have finalized your decision. Do NOT include phrases like 'Let me re-check...' or 'Actually...' in the same response as your verdict.`;
 
-  const execCall = async (name: string, args: Record<string, unknown>): Promise<string> => {
+  const execCall = async (name: string, args: Record<string, unknown>, sig?: AbortSignal): Promise<string> => {
     const tool = revTools.find((t) => t.spec.name === name);
     if (!tool) {
       return `ERROR: reviewer subagent is read-only — "${name}" is not available. Use only: ${revNames}.`;
+    }
+    // Wave 2 (P1-1): prevent Reviewer from triggering full monorepo test suites
+    if (name === "run_tests" && isLargeTestRepo()) {
+      const hasPath = typeof args.path === "string" && args.path.trim().length > 0;
+      const wantFull = args.full === true || (typeof args.full === "string" && args.full.trim().toLowerCase() === "true");
+      if (!hasPath) {
+        return "ERROR: Reviewer runs targeted tests only on large repositories — pass a specific test file or module directory in `path` (do not run the full monorepo test suite inside review).";
+      }
+      if (wantFull) {
+        args = { ...args, full: false };
+      }
     }
     // Package 14 Phase B: Reviewer reads changed files without wasting rounds
     // bouncing off the 250-line ast_read refusal when no explicit slice was passed.
@@ -381,7 +405,7 @@ export function createReviewerSubagent(opts: ReviewerOpts): { run(): Promise<Sub
     const ctx: ToolContext = {
       cwd: opts.cwd,
       approve: opts.approve ?? (async () => true),
-      signal: opts.signal,
+      signal: sig ?? opts.signal,
     };
     try {
       const r = await tool.run(effectiveArgs, ctx);
@@ -394,8 +418,36 @@ export function createReviewerSubagent(opts: ReviewerOpts): { run(): Promise<Sub
   const api = {
     provider: createProvider(opts.cfg) as LLMProvider,
     async run(): Promise<SubagentResult> {
-      const diffSnap = await captureGitDiffSnapshot(opts.cwd);
       const changed = (opts.changedFiles ?? []).map((f) => f.trim()).filter(Boolean);
+      const reviewCtrl = new AbortController();
+      let timedOut = false;
+      const onParentAbort = () => reviewCtrl.abort();
+      if (opts.signal?.aborted) {
+        reviewCtrl.abort();
+      } else {
+        opts.signal?.addEventListener("abort", onParentAbort, { once: true });
+      }
+      const timer =
+        timeoutMs > 0
+          ? setTimeout(() => {
+              timedOut = true;
+              reviewCtrl.abort();
+            }, timeoutMs)
+          : null;
+      const reviewSignal = reviewCtrl.signal;
+      const timeoutFallback = (roundsDone: number): SubagentResult => ({
+        summary: buildMechanicalFallbackReport(opts.cwd, changed).replace(
+          "no LLM verdict produced",
+          `reviewer timed out after ${Math.max(1, Math.round(timeoutMs / 1000))}s`,
+        ),
+        rounds: roundsDone,
+        aborted: false,
+      });
+
+      let rounds = 0;
+      let lastContent = "";
+      try {
+      const diffSnap = await captureGitDiffSnapshot(opts.cwd);
       const filesBlock = changed.length
         ? `\n\nFiles created/modified this turn (${changed.length}):\n` +
           changed.slice(0, 25).map((f) => `- ${f}`).join("\n") +
@@ -414,27 +466,37 @@ export function createReviewerSubagent(opts: ReviewerOpts): { run(): Promise<Sub
         { role: "system", content: systemPrompt },
         { role: "user", content: userTask },
       ];
-      let rounds = 0;
-      let lastContent = "";
       let consecutiveNonVerdict = 0;
       let lengthCutOccurred = false;
       for (; rounds < maxRounds; rounds++) {
         if (opts.signal?.aborted) {
           return { summary: (lastContent || "review aborted").slice(0, SUMMARY_CAP) + "\n[reviewer aborted]", rounds, aborted: true };
         }
+        if (timedOut || reviewSignal.aborted) {
+          return timeoutFallback(rounds);
+        }
         opts.onStatus?.(`reviewer round ${rounds + 1}/${maxRounds}`);
         let content = "";
         let finishReason: string | null | undefined;
         let calls: Array<{ name: string; args: Record<string, unknown>; id?: string }> = [];
-        if (native) {
-          const choice = await api.provider.chatTools(messages, revSchemas, opts.signal);
-          finishReason = choice?.finishReason;
-          ({ content, calls } = parseSubagentCalls(choice, true, revToolSet));
-        } else {
-          const choice = await api.provider.chatAuto(messages, () => { }, opts.signal);
-          finishReason = choice?.finishReason;
-          ({ content, calls } = parseSubagentCalls(choice, false, revToolSet));
+        try {
+          if (native) {
+            const choice = await api.provider.chatTools(messages, revSchemas, reviewSignal);
+            finishReason = choice?.finishReason;
+            ({ content, calls } = parseSubagentCalls(choice, true, revToolSet));
+          } else {
+            const choice = await api.provider.chatAuto(messages, () => { }, reviewSignal);
+            finishReason = choice?.finishReason;
+            ({ content, calls } = parseSubagentCalls(choice, false, revToolSet));
+          }
+        } catch (err) {
+          if (timedOut && !opts.signal?.aborted) return timeoutFallback(rounds);
+          if (opts.signal?.aborted) {
+            return { summary: (lastContent || "review aborted").slice(0, SUMMARY_CAP) + "\n[reviewer aborted]", rounds, aborted: true };
+          }
+          throw err;
         }
+        if (timedOut && !opts.signal?.aborted) return timeoutFallback(rounds + 1);
         lastContent = content;
         if (!calls.length) {
           if (isCorruptReviewerOutput(content) || !hasExplicitReviewerVerdict(content)) {
@@ -445,7 +507,7 @@ export function createReviewerSubagent(opts: ReviewerOpts): { run(): Promise<Sub
             // hand off to tool-less final synthesis if cut on the final loop round.
             // If an immediate retry with thinking ALREADY suppressed still fails
             // (`consecutiveNonVerdict > 1`), fail closed to REVIEW INCOMPLETE.
-            if (finishReason === "length" && !opts.signal?.aborted) {
+            if (finishReason === "length" && !reviewSignal.aborted) {
               lengthCutOccurred = true;
               if (consecutiveNonVerdict <= 1) {
                 if (rounds < maxRounds - 1) {
@@ -472,7 +534,7 @@ export function createReviewerSubagent(opts: ReviewerOpts): { run(): Promise<Sub
             // "PASS" or accept raw `<tool_call>` XML or a narration stub without an
             // explicit PASS / ISSUES FOUND verdict. Retry once with thinking
             // suppressed; if still no verdict, return deterministic mechanical fallback.
-            if (consecutiveNonVerdict <= 1 && !opts.signal?.aborted) {
+            if (consecutiveNonVerdict <= 1 && !reviewSignal.aborted) {
               api.provider.suppressThinkingForNextRequest?.();
               messages.push({
                 role: "user",
@@ -511,14 +573,14 @@ export function createReviewerSubagent(opts: ReviewerOpts): { run(): Promise<Sub
           messages.push({ role: "assistant", content, toolCalls: calls.map((c) => ({ id: c.id ?? `r${rounds}-${c.name}`, name: c.name, args: c.args })) });
           for (let ci = 0; ci < calls.length; ci++) {
             const c = calls[ci];
-            const out = await execCall(c.name, c.args);
+            const out = await execCall(c.name, c.args, reviewSignal);
             const suffix = ci === calls.length - 1 ? pacingNote : "";
             messages.push({ role: "tool", content: out + suffix, tool_call_id: c.id ?? `r${rounds}-${c.name}` });
           }
         } else {
           const results = [];
           for (const c of calls) {
-            const out = await execCall(c.name, c.args);
+            const out = await execCall(c.name, c.args, reviewSignal);
             results.push(`<mresult tool="${c.name}">\n${out}\n</mresult>`);
           }
           messages.push({ role: "assistant", content });
@@ -529,7 +591,7 @@ export function createReviewerSubagent(opts: ReviewerOpts): { run(): Promise<Sub
       // files without emitting a final verdict, ask ONCE with zero tools so
       // the main agent receives a concrete PASS / ISSUES FOUND report instead
       // of an empty stub or leaked `<tool_call>` XML (Session 2 RCA 2026-11-30).
-      if (!opts.signal?.aborted) {
+      if (!reviewSignal.aborted) {
         for (let synthAttempt = 0; synthAttempt < 2; synthAttempt++) {
           try {
             opts.onStatus?.("reviewer final verdict");
@@ -554,8 +616,8 @@ export function createReviewerSubagent(opts: ReviewerOpts): { run(): Promise<Sub
               });
             }
             const synth = native
-              ? await api.provider.chatTools(messages, [], opts.signal)
-              : await api.provider.chatAuto(messages, () => { }, opts.signal);
+              ? await api.provider.chatTools(messages, [], reviewSignal)
+              : await api.provider.chatAuto(messages, () => { }, reviewSignal);
             const finalVerdict = (synth?.content ?? "").trim();
             if (finalVerdict && !isCorruptReviewerOutput(finalVerdict) && hasExplicitReviewerVerdict(finalVerdict)) {
               return { summary: finalVerdict.slice(0, SUMMARY_CAP), rounds, aborted: false };
@@ -563,6 +625,7 @@ export function createReviewerSubagent(opts: ReviewerOpts): { run(): Promise<Sub
           } catch { /* fall through to honest mechanical fallback */ break; }
         }
       }
+      if (timedOut && !opts.signal?.aborted) return timeoutFallback(rounds);
       const safeLast = lastContent && hasExplicitReviewerVerdict(lastContent) ? lastContent.slice(0, SUMMARY_CAP) : "";
       return {
         summary: safeLast
@@ -571,6 +634,10 @@ export function createReviewerSubagent(opts: ReviewerOpts): { run(): Promise<Sub
         rounds,
         aborted: false,
       };
+      } finally {
+        if (timer) clearTimeout(timer);
+        opts.signal?.removeEventListener("abort", onParentAbort);
+      }
     },
   };
 

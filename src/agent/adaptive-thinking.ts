@@ -99,22 +99,49 @@ export interface RedPhaseThinkingFacts {
   verifiedGreen: boolean;
   /** Optional canonical error fingerprint for distinguishing new errors. */
   errorFingerprint?: string;
+  /** Deep RCA #2: explicit re-think trigger when fresh diagnostic probe output
+   *  (e.g. pyrun), persistent-failure feedback, reflection gate, or anti-loop
+   *  recovery requires genuine reasoning instead of blind tool retries. */
+  rethinkRequested?: boolean;
 }
 
 export interface RedPhaseThinkingState {
   inRedPhase: boolean;
   diagnosticBudget: number;
+  suppressedStreak: number;
   diagnosedFingerprints: string[];
 }
+
+/** Maximum consecutive suppressed Red-Phase rounds before automatically
+ *  granting 1 fresh diagnostic thinking round so deep bugs never starve
+ *  thinking across long debugging sequences (Deep RCA #2: 54-round lockout). */
+export const RED_THINKING_REFRESH_INTERVAL = 5;
 
 export class RedPhaseThinkingController {
   private inRedPhase = false;
   private diagnosticBudget = 0;
+  private suppressedStreak = 0;
   private readonly diagnosed = new Set<string>();
+
+  /** Explicitly grant 1 fresh thinking round (e.g. on loop-break or reflection). */
+  grantDiagnosticRound(): void {
+    this.diagnosticBudget = Math.max(this.diagnosticBudget, 1);
+    this.suppressedStreak = 0;
+  }
 
   observeRound(facts: RedPhaseThinkingFacts): boolean {
     if (facts.verifiedGreen && !facts.redVerify) {
       this.reset();
+      return false;
+    }
+    if (facts.rethinkRequested) {
+      if (facts.redVerify) {
+        const rawFp = String(facts.errorFingerprint || "").trim().toLowerCase();
+        this.diagnosed.add(rawFp || "__generic_red__");
+        this.inRedPhase = true;
+      }
+      this.suppressedStreak = 0;
+      this.diagnosticBudget = 1;
       return false;
     }
     if (facts.redVerify) {
@@ -124,6 +151,13 @@ export class RedPhaseThinkingController {
       this.inRedPhase = true;
       if (isNewError) {
         this.diagnosed.add(fp);
+        this.diagnosticBudget = 1;
+        this.suppressedStreak = 0;
+        return false;
+      }
+      this.suppressedStreak++;
+      if (this.suppressedStreak >= RED_THINKING_REFRESH_INTERVAL) {
+        this.suppressedStreak = 0;
         this.diagnosticBudget = 1;
         return false;
       }
@@ -136,12 +170,22 @@ export class RedPhaseThinkingController {
     if (this.diagnosticBudget > 0) {
       this.diagnosticBudget--;
     }
-    return this.diagnosticBudget === 0;
+    if (this.diagnosticBudget === 0) {
+      this.suppressedStreak++;
+      if (this.suppressedStreak >= RED_THINKING_REFRESH_INTERVAL) {
+        this.suppressedStreak = 0;
+        this.diagnosticBudget = 1;
+        return false;
+      }
+      return true;
+    }
+    return false;
   }
 
   reset(): void {
     this.inRedPhase = false;
     this.diagnosticBudget = 0;
+    this.suppressedStreak = 0;
     this.diagnosed.clear();
   }
 
@@ -149,6 +193,7 @@ export class RedPhaseThinkingController {
     return {
       inRedPhase: this.inRedPhase,
       diagnosticBudget: this.diagnosticBudget,
+      suppressedStreak: this.suppressedStreak,
       diagnosedFingerprints: [...this.diagnosed],
     };
   }

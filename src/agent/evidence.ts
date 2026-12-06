@@ -170,7 +170,8 @@ export function isNonFailureRefusal(o: string): boolean {
     o.includes("NO-OP WRITE REJECTED") ||
     o.includes("was CUT OFF mid-string by the output token ceiling") ||
     (o.includes("REFUSED:") && o.includes("To read the entire file anyway")) ||
-    (o.includes("ERROR: REJECTED:") && o.includes("was NOT executed"))
+    (o.includes("ERROR: REJECTED:") && o.includes("was NOT executed")) ||
+    o.includes("REFUSED (TAINTED SECRET GUARD)")
   );
 }
 
