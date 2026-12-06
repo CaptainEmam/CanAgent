@@ -220,7 +220,7 @@ function scriptedAgent(script) {
   ui.warns.length = 0;
   const a9 = scriptedAgent([
     `<mtool>\n{"name":"bash","args":{"command":"start \\"\\" /B cmd /c \\"python -m http.server ${TEAR_PORT} > NUL 2>&1 < NUL\\""}}\n</mtool>`,
-    `<mtool>\n{"name":"bash","args":{"command":"python -c \\"import urllib.request;print('UP' + urllib.request.urlopen('http://127.0.0.1:${TEAR_PORT}').read(60).decode('utf-8','replace'))\\""}}\n</mtool>`,
+    `<mtool>\n{"name":"bash","args":{"command":"node -e \\"const net=require('net');const t=Date.now()+8000;(function p(){const s=net.connect(${TEAR_PORT},'127.0.0.1',()=>{console.log('UP');s.end();});s.on('error',()=>Date.now()<t?setTimeout(p,150):process.exit(1));})();\\""}}\n</mtool>`,
     "task done — and I deliberately did NOT stop the server (the teardown harness handles it).",
   ]);
   await a9.run("V9 zombie teardown");
