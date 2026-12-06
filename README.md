@@ -1,200 +1,212 @@
-# CanAgent 🤖
+> 🌐 **English** | [العربية](README.ar.md)
 
-وكيل برمجي محلي (Local Coding Agent) — يقرأ ويعدّل الكود وينفذ أوامر تلقائيًا داخل مجلد مشروعك، ويعمل مع **أي سيرفر API متوافق مع OpenAI** (محلي أو سحابي).
+# CanAgent
 
-```
-┌────────────────────────────────────────────────────────────┐
-│   الواجهات: تطبيق Electron (سيرفر مُشرف بورت ثابت +         │
-│   إعادة اتصال تلقائي) · TUI تفاعلية · HTTP API محلي         │
-├────────────────────────────────────────────────────────────┤
-│   نواة الوكيل: Agent Loop · حرس سلوكي شامل (كل النماذج)     │
-│   ضغط سياق تلقائي · استرجاع بروتوكول متعدد العائلات         │
-│   مهارات تُحمَّل ميكانيكيًا حسب المهمة · ذاكرة AGENTS.md      │
-├────────────────────────────────────────────────────────────┤
-│   الأدوات (14+): read · write · edit · bash (مُصنِّف أوامر    │
-│   ثلاثي الطبقات) · glob · grep · list · walk · explore ·    │
-│   plan · run_tests · snap_diff · research · skill           │
-├────────────────────────────────────────────────────────────┤
-│   الأمان: لقطات shadow-git مع undo · سجن مسارات + روابط      │
-│   جلسات مُخزنة بإصدارات · موافقات ask للأوامر الخطرة         │
-├────────────────────────────────────────────────────────────┤
-│   المزودون: أي API متوافق مع OpenAI (llama-server · Ollama  │
-│   · LM Studio · vLLM · OpenAI · OpenRouter) + فكّ تشفير      │
-│   قنوات harmony/gemma + استرجاع انحراف Qwen                 │
-├────────────────────────────────────────────────────────────┤
-│   إضافات: نظام plugins (MCP + تصفح + سطح مكتب) · سجل        │
-│   تلمترية محلي · سوق مهارات الإضافات                        │
-└────────────────────────────────────────────────────────────┘
-```
+[![CI](https://github.com/CaptainEmam/CanAgent/actions/workflows/ci.yml/badge.svg)](https://github.com/CaptainEmam/CanAgent/actions/workflows/ci.yml)
+[![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
+[![Node.js >= 22](https://img.shields.io/badge/Node.js-%3E%3D22-339933?logo=node.js&logoColor=white)](https://nodejs.org/)
+[![Test Suites](https://img.shields.io/badge/tests-149%20suites%20passing-brightgreen)](.test/run-all.cjs)
 
-> **قوانين مساحة العمل والتطوير** موثقة في [`AGENTS.md`](AGENTS.md)، وإشعارات الحزم والتراخيص المشحونة في [`THIRD-PARTY-NOTICES.md`](THIRD-PARTY-NOTICES.md).
+**A model-agnostic, autonomous coding agent built to plan, build, verify live (unit tests + browser/GUI E2E + code review), and deliver complete software projects — running on ANY local LLM or cloud API.**
 
 ---
 
-## 🚀 التشغيل السريع
+## Why CanAgent?
 
-المشروع **مكتفٍ ذاتيًا**: نسخة Node.js الخاصة به مضمّنة في مجلد `.tools\` — لا تحتاج تثبيت Node عالميًا ولا صلاحيات admin.
+Most coding agents either lock you into a single cloud provider or collapse into infinite edit loops on local/smaller models. **CanAgent** is engineered from the ground up with an explicit behavioral harness so **any model** (local `llama.cpp`, Ollama, LM Studio, vLLM, or cloud OpenAI / Anthropic / Gemini / OpenRouter) can build and verify real projects end-to-end:
 
-```cmd
-canagent.cmd            ← تشغيل الواجهة (يعمل build تلقائي أول مرة)
-canagent.cmd check      ← فحص الاتصال بالسيرفر + قائمة الموديلات المتاحة
-canagent.cmd prompt "اشرح لي بنية هذا المشروع"    ← مهمة واحدة بدون واجهة
-```
+- **100% Model-Agnostic Harness** — Works with OpenAI-compatible servers, native Anthropic & Google Gemini adapters, and text/native tool-calling protocols (including Harmony & Gemma channel decoding).
+- **Two-Tier Live Verification Before Delivery**
+  - **Tier 1 (Static + Unit):** Built-in zero-execution Python AST/import/stdlib verification, JavaScript syntax checks, live workspace API contract map, and full test-suite execution.
+  - **Tier 2 (Live Browser & Desktop GUI E2E):** Launches real web apps in a managed Chromium browser (CDP) and desktop apps via native window automation, checking rendered DOM health, JS console/network errors, and real form/button interactions before concluding.
+- **Explicit Agent Lifecycle FSM & Anti-Loop Engineering**
+  - `PLAN → BUILD → VERIFY → DIAGNOSE → LIVE_VERIFY → READY_TO_DELIVER` state machine prevents runaway post-green victory-lap loops.
+  - **Isolated Fresh-Context Diagnostic Subagent** diagnoses stubborn repeating failures in a clean context window without prior-attempt pollution.
+  - **Impartial Reviewer Subagent** audits changed files against live verification status before final handoff.
+  - Progress-aware failure ceilings, KV-cache-friendly context compaction, placeholder-pollution guards, and periodic thinking-budget refresh.
+- **Safety & Undo by Default**
+  - Strict workspace path jail (blocks path escapes and symlink traversal).
+  - Three-tier shell command classifier (`allow` / `ask` / `deny`) with hardcoded catastrophic-command blocks.
+  - Shadow-git automatic snapshots with one-click undo (`snap_diff`) and secret/API-key redaction across tool output, telemetry, and browser snapshots.
+- **Extensible Plugin & Skill System** — Built-in MCP (stdio/HTTP) plugin host, browser automation, desktop automation, Office document tools (PDF/DOCX/XLSX/PPTX), and on-demand skills.
+- **Multiple Interfaces** — Electron Desktop App, interactive Terminal UI (TUI), one-shot CLI, and local HTTP API.
 
-أو بواسطة npm (لو Node متوفر في المسار):
+---
 
-```
-npm install && npm run setup   ← فحص الاتصال
-npm start                      ← الواجهة التفاعلية
+## Architecture
+
+```text
+┌────────────────────────────────────────────────────────────────────────┐
+│  Interfaces:  Electron Desktop App · Interactive TUI · Local HTTP API  │
+├────────────────────────────────────────────────────────────────────────┤
+│  Agent Core:  Lifecycle Phase FSM · Behavioral Guardrails · KV-Safe    │
+│               Context Compaction · Fresh-Context Diagnostic Subagent   │
+│               · Impartial Reviewer Subagent · Durable AGENTS.md Memory │
+├────────────────────────────────────────────────────────────────────────┤
+│  Tools (45+): read · write · edit · ast_read · diagnostics · bash      │
+│               (3-tier BashGuard) · run_tests · pyrun · glob · grep ·   │
+│               plan · explore · review · browser_* · computer_* · MCP   │
+├────────────────────────────────────────────────────────────────────────┤
+│  Safety:      Shadow-Git Snapshots & Undo · Workspace Path Jail ·      │
+│               Secret/PII Redaction · Approval Gates · License Audit    │
+├────────────────────────────────────────────────────────────────────────┤
+│  Providers:   llama.cpp · Ollama · LM Studio · vLLM · OpenAI ·         │
+│               Anthropic · Google Gemini · OpenRouter · Any /v1 API     │
+└────────────────────────────────────────────────────────────────────────┘
 ```
 
 ---
 
-## 🔌 ربطه بسيرفرك المحلي أو API
+## Quick Start
 
-عدّل ملف **`canagent.config.json`** (في جذر المشروع):
+### Prerequisites
+- **Node.js >= 22** (or use the self-contained Windows launcher `canagent.cmd`)
+- Any local LLM server (`llama-server`, Ollama, LM Studio, vLLM) **or** a cloud API key (OpenAI, Anthropic, Google Gemini, OpenRouter)
 
-| الحقل | الوصف |
-|---|---|
-| `baseURL` | عنوان الـ API — **بما في ذلك `/v1`** |
-| `model` | اسم الموديل كما يظهر عند السيرفر |
-| `apiKey` | اتركه فارغًا للسيرفرات المحلية |
-| `maxIterations` | أقصى عدد أدوات متتالية في مهمة واحدة (افتراضي 30) |
-| `requestTimeoutMs` | مهلة كل طلب بالمللي ثانية (افتراضي 300 ثانية) |
-| `contextCharLimit` | حد السياق بالأحرف — تقليم تلقائي عند التجاوز |
-| `permissions` | صلاحيات الأدوات الخطرة (تحت) |
+### 1. Clone & Install
 
-### أمثلة جاهزة للنسخ
+```bash
+git clone https://github.com/CaptainEmam/CanAgent.git
+cd CanAgent
+npm install
+npm run build
+```
+
+### 2. Configure Your Model
+
+Copy the example config and edit `canagent.config.json` (automatically git-ignored):
+
+```bash
+cp canagent.config.example.json canagent.config.json
+```
 
 <details>
-<summary>LM Studio (محلي)</summary>
+<summary><b>llama.cpp / llama-server (Local)</b></summary>
 
 ```json
-{ "baseURL": "http://localhost:1234/v1", "apiKey": "", "model": "qwen2.5-coder:7b" }
+{
+  "baseURL": "http://localhost:8080/v1",
+  "apiKey": "",
+  "model": "your-local-model.gguf"
+}
 ```
-شغّل "Local Server" من داخل LM Studio أولًا.
 </details>
 
 <details>
-<summary>Ollama (محلي)</summary>
+<summary><b>Ollama (Local)</b></summary>
 
 ```json
-{ "baseURL": "http://localhost:11434/v1", "apiKey": "", "model": "qwen2.5-coder:7b" }
-```
-ملاحظة: نزّل موديل يدعم الـ tools مثل `qwen2.5-coder:7b` — القوالب الصغيرة (<3B) قد لا تلتزم ببروتوكول الأدوات.
-</details>
-
-<details>
-<summary>vLLM (محلي)</summary>
-
-```json
-{ "baseURL": "http://localhost:8000/v1", "apiKey": "", "model": "Qwen/Qwen2.5-Coder-7B-Instruct" }
+{
+  "baseURL": "http://localhost:11434/v1",
+  "apiKey": "",
+  "model": "qwen2.5-coder:14b"
+}
 ```
 </details>
 
 <details>
-<summary>OpenAI / سحابي</summary>
+<summary><b>LM Studio (Local)</b></summary>
 
 ```json
-{ "baseURL": "https://api.openai.com/v1", "apiKey": "sk-...", "model": "gpt-4o-mini" }
+{
+  "baseURL": "http://localhost:1234/v1",
+  "apiKey": "",
+  "model": "qwen2.5-coder:7b"
+}
 ```
-
-يعمل أيضًا مع: OpenRouter · Groq · DeepSeek ...أي خدمة توفر `/v1/chat/completions`.
 </details>
 
-> 💡 بدل تعديل الملف، تستطيع تغيير كل شيء أثناء التشغيل:
-> `/url http://localhost:11434/v1` · `/model qwen2.5-coder:14b` · `/perm bash allow`
+<details>
+<summary><b>OpenAI / Anthropic / Google Gemini / OpenRouter (Cloud)</b></summary>
+
+```json
+{
+  "baseURL": "https://api.openai.com/v1",
+  "apiKey": "sk-...",
+  "model": "gpt-4o"
+}
+```
+Or override via environment variables: `AGENT_BASE_URL`, `AGENT_API_KEY`, `AGENT_MODEL`.
+</details>
+
+### 3. Run
+
+```bash
+# Verify connection and list available models
+npm run setup
+
+# Launch interactive TUI
+npm start
+
+# Launch Electron Desktop App / Web Server
+npm run serve
+
+# One-shot prompt from CLI
+node dist/main.js --prompt "Build and test a Flask REST API with SQLite"
+```
+
+On Windows you can also run `canagent.cmd` directly (see [How_to_run.md](How_to_run.md)).
 
 ---
 
-## 🛡️ الصلاحيات والأمان
+## Verification & Quality Gates
 
-الأدوات الخطرة تمر بنظام صلاحيات (في `permissions`):
+CanAgent ships with a full automated verification suite (`149` test files covering agent loops, guardrails, static diagnostics, browser/DOM health, security policies, provider adapters, and license compliance):
 
-| الأداة | الوظيفة |
-|---|---|
-| `bash` `ask` | تنفيذ أوامر شل — يسألك قبل كل أمر |
-| `bash` `allow` | تنفيذ بدون سؤال (لا تستخدمه مع موديلات غير مختبرة) |
-| `bash` `deny` | تعطيل التنفيذ تمامًا |
-| `write` / `edit` | تعديل الملفات — داخل جذر المشروع فقط |
-
-- **كتابة/تعديل الملفات محصورة داخل مجلد المشروع منعًا نهائيًا** — أي مسار خارجي يرفض مع رسالة.
-- أوامر كارثية مثل `rm -rf /` و`format` **ممنوعة في الكود نفسه** بغض النظر عن الصلاحيات.
-- عند `ask` تظهر بطاقة طلب صريحة داخل الطرفية تكتب `y` أو أي شيء آخر للرفض.
-
----
-
-## 💬 أوامر الواجهة
-
-```
-/help        عرض كل الأوامر
-/new         جلسة جديدة (تصفير السياق)
-/model <id>  تبديل الموديل فورًا
-/url <api>   تبديل نقطة الاتصال فورًا
-/models      عرض موديلات السيرفر الحالي
-/perm <tool> <allow|ask|deny>  صلاحية فورية
-/save        حفظ الجلسة
-/load <file> استرجاع جلسة
-/sessions    قائمة الجلسات المحفوظة
-/history     عرض المحادثة الحالية
-/exit        خروج
+```bash
+npm run ci   # typecheck + build + license audit (permissive-only) + 149 test suites
 ```
 
 ---
 
-## 🧪 اختبار سريع بدون موديل حقيقي
+## Repository Structure
 
-يوجد سيرفر اختبار وهمي متوافق مع OpenAI في `.test\mock-server.cjs`:
-
-```cmd
-node .test\mock-server.cjs    ← يشتغل على المنفذ 4321
-rem عدّل canagent.config.json إلى localhost:4321 ثم:
-canagent.cmd check
-```
-
-يستخدم للتحقق من الحلقة كاملة (streaming → tool call → نتيجة → رد) دون أي موديل.
-
----
-
-## 🏗️ بنية الكود
-
-```
+```text
 src/
-├── main.ts                 ← نقطة الدخول, --check, one-shot mode
-├── config.ts               ← تحميل/حفظ canagent.config.json + متغيرات البيئة
-├── runtime.ts              ← cwd المشروع
-├── types.ts                ← عقود الأدوات
+├── main.ts                  # CLI entry point, --check, one-shot mode
+├── config.ts                # Config & environment loading + encrypted secret storage
 ├── agent/
-│   ├── prompt.ts           ← System Prompt قوي (قواعد + بروتوكول الأدوات)
-│   ├── native_prompt.ts    ← Native Tool-Calling Prompt
-│   ├── gemma_prompt.ts     ← Gemma 4 Prompt + بروتوكول <mtool>
-│   ├── guards.ts           ← حواجز الحماية (Loops, Churn, Failure Streaks)
-│   ├── subagent.ts         ← وكيل البحث الفرعي (Explore Subagent)
-│   ├── ledger.ts           ← سجل تغييرات الجلسة (Ledger)
-│   └── agent.ts            ← Agent Loop + ضغط السياق الذكي + معالجة الأخطاء
+│   ├── agent.ts             # Core agent loop, verification gates, compaction
+│   ├── phase-fsm.ts         # Explicit lifecycle Phase FSM (PLAN -> READY_TO_DELIVER)
+│   ├── fresh-diagnose.ts    # Isolated fresh-context diagnostic subagent
+│   ├── guards.ts            # Failure ceilings, churn breaker, reflection & echo guards
+│   ├── adaptive-thinking.ts # Red-phase & adaptive thinking controllers
+│   ├── round-context.ts     # KV-cache-safe round base & live workspace API contract map
+│   ├── ui-verify-gate.ts    # Tier-2 live Desktop GUI & Web UI verification gate
+│   └── subagent.ts          # Explore & impartial Reviewer subagents
 ├── tools/
-│   ├── index.ts            ← 14+ أداة: read, write, edit, bash, pyrun, glob, grep, list, walk, plan, explore, remember, webfetch + workflow
-│   ├── bashguard.ts        ← مصنف الأمان لأوامر الصدفة (Allow / Ask / Deny)
-│   ├── browser.ts          ← أتمتة المتصفح عبر CDP
-│   └── computer.ts         ← التحكم بسطح المكتب (Computer Use)
-├── plugins/                ← محرك الإضافات (MCP stdio/HTTP) والمهارات (Skills)
-├── workflow/               ← محرك مسارات العمل القابلة للاستئناف (Typed Workflows)
-├── server/                 ← سيرفر الواجهة الرسومية + الجلسات + التلمترية + اللقطات
-├── providers/openai.ts     ← عميل OpenAI-compatible + streaming SSE + fallback
-└── ui/
-    ├── tui.ts              ← واجهة readline: live stream, موافقات, أوامر
-    └── ansi.ts             ← ألوان ANSI بدون مكتبات خارجية
+│   ├── index.ts             # Core file, search, test, and shell tools
+│   ├── diagnostics.ts       # Zero-execution Python AST/import & JS static analyzer
+│   └── bashguard.ts         # 3-tier shell security classifier (allow / ask / deny)
+├── plugins/                 # Built-in Browser (CDP), Desktop, Office & MCP plugin host
+├── providers/               # OpenAI-compatible, Anthropic, and Gemini adapters
+├── server/                  # HTTP/SSE backend, session store, snapshots & telemetry
+└── ui/                      # Terminal UI (TUI) + Web/Electron frontend (ui/)
 ```
-
-**صفر اعتماديات وقت التشغيل** — الكود يعتمد فقط على Node المدمج، أسرع وأخف.
-
-### متغيرات البيئة (تجاوز الملف)
-`AGENT_BASE_URL` · `AGENT_API_KEY` · `AGENT_MODEL`
 
 ---
 
-## ⚠️ نصائح للموديلات المحلية
+## Contributing
 
-- أفضل النتائج مع موديلات مخصصة للأكواد: `qwen2.5-coder-*` · `codestral` · `deepseek-coder-v2` · `codegemma:7b`
-- كلما زاد حجم الموديل زادت دقة صياغة كتل `<mtool>` — ابدأ بـ 7B على الأقل.
-- إذا كان السيرفر لا يدعم Streaming SSE، الوكيل يتراجع تلقائيًا إلى الطلب العادي.
+Contributions are welcome! Whether it is a new provider adapter, MCP plugin, test case, UI improvement, or bug fix:
+
+1. Read [CONTRIBUTING.md](CONTRIBUTING.md) and [AGENTS.md](AGENTS.md) (our clean-room and permissive-license rules).
+2. Fork the repository, create a feature branch, and make sure `npm run ci` passes (`0` failures, `0` license violations).
+3. Open a Pull Request using the PR template.
+
+---
+
+## Sponsoring & Support
+
+If **CanAgent** helps your workflow, team, or research, consider supporting its ongoing open-source development:
+
+- ⭐ **Star this repository** to help more developers discover CanAgent.
+- 💖 **[Sponsor on GitHub](https://github.com/sponsors/CaptainEmam)** — individual and corporate sponsorships directly fund local-LLM benchmark testing, cross-platform builds (Linux/macOS/Windows), and new integrations.
+- 🐛 **Report issues & share benchmarks** on your favorite local or cloud models.
+
+---
+
+## License
+
+Licensed under the **Apache License 2.0** — see [LICENSE](LICENSE).
+Third-party notices and dependency licenses are documented in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) and [THIRD-PARTY-INVENTORY.md](THIRD-PARTY-INVENTORY.md).

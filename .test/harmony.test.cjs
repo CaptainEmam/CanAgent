@@ -1,5 +1,5 @@
 /* ROADMAP 1.7 — Harmony decoder: every live-recorded channel shape resolves
- * to structured segments (reference: openai/harmony, see REFS.md). */
+ * to structured segments (reference: openai/harmony). */
 const { decodeHarmonyText } = require("../dist/harmony.js");
 const { OpenAIProvider } = require("../dist/providers/openai.js");
 

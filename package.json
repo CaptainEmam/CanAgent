@@ -1,10 +1,31 @@
 {
   "name": "canagent",
   "version": "0.1.0",
-  "description": "Local coding AI agent (OpenCode-style) — works with any OpenAI-compatible API",
+  "description": "Model-agnostic autonomous coding agent with live browser & GUI verification, behavioral guardrails, Electron desktop UI, and MCP plugins",
   "type": "commonjs",
   "main": "electron/main.cjs",
-  "license": "SEE LICENSE IN LICENSE",
+  "license": "Apache-2.0",
+  "author": "CaptainEmam",
+  "homepage": "https://github.com/CaptainEmam/CanAgent#readme",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/CaptainEmam/CanAgent.git"
+  },
+  "bugs": {
+    "url": "https://github.com/CaptainEmam/CanAgent/issues"
+  },
+  "keywords": [
+    "ai-agent",
+    "coding-agent",
+    "autonomous-agent",
+    "local-llm",
+    "llama-cpp",
+    "ollama",
+    "mcp",
+    "electron",
+    "typescript",
+    "browser-automation"
+  ],
   "scripts": {
     "build": "node scripts/build.cjs",
     "start": "node dist/main.js",

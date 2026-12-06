@@ -1,7 +1,7 @@
 /* ── HARMONY DECODER (ROADMAP 1.7) — one deterministic parser for the gpt-oss
  *  channel format as it ACTUALLY reaches CanAgent through KoboldCpp.
  *
- *  Reference: github.com/openai/harmony (see REFS.md). The trained format is
+ *  Reference: github.com/openai/harmony. The trained format is
  *  `<|start|>assistant<|channel|>analysis|commentary|final<|message|>…<|end|>`,
  *  with tool calls on the commentary channel addressed `to=functions.<name>`.
  *  Kobold sometimes keeps the tokens intact, sometimes STRIPS them and glues

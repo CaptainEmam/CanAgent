@@ -1,6 +1,6 @@
 /* Batch 3 Compliance, Reproducible Build & CI Gate Suite (2026-11-30):
  * Pins:
- *  1) Root proprietary LICENSE exists & non-empty.
+ *  1) Root Apache-2.0 LICENSE exists & non-empty and links THIRD-PARTY-NOTICES.md.
  *  2) THIRD-PARTY-NOTICES.md classifies Node.js as shipped, documents jszip MIT
  *     branch election, and links THIRD-PARTY-INVENTORY.md.
  *  3) scripts/audit-licenses.cjs passes on the real repository (0 violations)
@@ -29,7 +29,7 @@ const ROOT = path.resolve(__dirname, "..");
   const res = runAudit(ROOT);
   assert(res.ok && res.errors.length === 0, `b3-1: real repo passes license audit (errors=${JSON.stringify(res.errors)})`);
   const lic = fs.readFileSync(path.join(ROOT, "LICENSE"), "utf8");
-  assert(/All Rights Reserved/i.test(lic) && /THIRD-PARTY-NOTICES\.md/.test(lic), "b3-1: root LICENSE is Proprietary All Rights Reserved and links notices");
+  assert(/Apache License/i.test(lic) && /Version 2\.0/i.test(lic) && /THIRD-PARTY-NOTICES\.md/.test(lic), "b3-1: root LICENSE is Apache-2.0 and links notices");
   const inv = fs.readFileSync(path.join(ROOT, "THIRD-PARTY-INVENTORY.md"), "utf8");
   assert(inv.includes("`jszip`") && inv.includes("MIT (elected from MIT OR GPL-3.0-or-later)"), "b3-1: inventory documents jszip MIT election");
 }
@@ -73,7 +73,7 @@ const ROOT = path.resolve(__dirname, "..");
   assert(pkg.scripts.build === "node scripts/build.cjs", "b3-4: build uses dual-path scripts/build.cjs");
   assert(pkg.scripts.typecheck === "node scripts/build.cjs --noEmit", "b3-4: typecheck uses dual-path scripts/build.cjs --noEmit");
   assert(pkg.scripts["audit:licenses"] === "node scripts/audit-licenses.cjs", "b3-4: audit:licenses wired");
-  assert(pkg.license === "SEE LICENSE IN LICENSE", "b3-4: package.json points to root LICENSE");
+  assert(pkg.license === "Apache-2.0", "b3-4: package.json declares Apache-2.0 license");
   const buildScript = fs.readFileSync(path.join(ROOT, "scripts", "build.cjs"), "utf8");
   assert(buildScript.includes(".tools") && buildScript.includes("node_modules"), "b3-4: build.cjs supports both vendored .tools and clean-clone node_modules");
 }
