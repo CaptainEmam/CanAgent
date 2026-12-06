@@ -641,7 +641,7 @@ function scriptedAgent(script) {
             content: "", finishReason: null,
             rawContent:
               "<|end|><|start|>assistant<|channel|>commentary to=assistant code<|message|>" +
-              '{"path":"canagent.config.json","line_start":1,"line_end":10}',
+              '{"path":"canagent.config.example.json","line_start":1,"line_end":15}',
           };
         return { content: "اتعمل كل حاجة وطلعت النتيجة.", finishReason: "stop" };
       },
