@@ -448,6 +448,31 @@ function finalizeQwenBody(body: string, forcedName?: string): ParsedToolCall | n
   return null;
 }
 
+/** Deterministic key-sorted JSON serialization so tool calls with identical
+ *  arguments in different key order (e.g. `{"ref":"1","text":"a"}` vs
+ *  `{"text":"a","ref":"1"}`) always hash to the exact same signature. */
+function stableStringify(val: unknown, seen = new WeakSet<object>()): string {
+  if (val === null || val === undefined || typeof val !== "object") {
+    return JSON.stringify(val);
+  }
+  if (seen.has(val)) return '"[Circular]"';
+  seen.add(val);
+  if (Array.isArray(val)) {
+    const out = "[" + val.map((item) => stableStringify(item, seen)).join(",") + "]";
+    seen.delete(val);
+    return out;
+  }
+  const rec = val as Record<string, unknown>;
+  const keys = Object.keys(rec).sort();
+  const pairs: string[] = [];
+  for (const k of keys) {
+    if (rec[k] === undefined) continue;
+    pairs.push(`${JSON.stringify(k)}:${stableStringify(rec[k], seen)}`);
+  }
+  seen.delete(val);
+  return "{" + pairs.join(",") + "}";
+}
+
 /** Repeat-detection signature for a tool call — moved VERBATIM from agent.ts
  *  (Phase 1b): for edit/write it is targeted — a repeated `edit` with the
  *  SAME path+oldString is the observed failure mode (29× in one real message),
@@ -462,6 +487,6 @@ export function callSignature(call: ParsedToolCall): string {
     case "bash":
       return `bash\u0000${String(a.command ?? "")}`;
     default:
-      return `${call.name}\u0000${JSON.stringify(a)}`;
+      return `${call.name}\u0000${stableStringify(a)}`;
   }
 }

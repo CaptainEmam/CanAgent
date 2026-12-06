@@ -290,16 +290,26 @@ export function makeBrowserTools(opts: BrowserToolOpts): Tool[] {
       }
 
       const append = args.append === true || args.append === "true";
-      await withPageSession(opts, async (b, sessionId) => {
+      const submit = args.submit === true || args.submit === "true";
+      const { result: typeInfo } = await withPageSession(opts, async (b, sessionId) => {
         if (hasRef) {
           const r = refs.get(n)!;
           await b.clickAt(sessionId, r.x, r.y);
-        } else {
-          // no ref given → focus the page's first text field so the typing
-          // lands (live: navigate → type → Enter LOST the text on a fresh tab)
+          // Deep RCA Phase 3B: if clicking (r.x, r.y) landed on a <label> or
+          // slightly outside an editable control (or activeElement stayed BODY),
+          // resolve the element at (r.x, r.y) and explicitly focus its control.
           await b.eval(
             sessionId,
-            "(()=>{const i=document.querySelector('input:not([type=hidden]):not([type=submit]):not([type=button]),textarea,[contenteditable=\"true\"]');if(i)i.focus();})()",
+            `((x,y)=>{const isEd=(e)=>!!e&&((e instanceof HTMLInputElement&&!/^(hidden|submit|button|reset|checkbox|radio|file)$/i.test(e.type||''))||e instanceof HTMLTextAreaElement||e.isContentEditable);if(isEd(document.activeElement))return;const hit=document.elementFromPoint(x,y);if(!hit)return;const target=hit instanceof HTMLLabelElement&&hit.control?hit.control:hit.closest('input,textarea,[contenteditable="true"]')||hit;if(isEd(target)){target.scrollIntoView?.({block:'center',inline:'nearest'});target.focus();}})(${Math.round(r.x)},${Math.round(r.y)})`,
+          );
+        } else {
+          // Deep RCA Phase 3B: when no ref is given, PRESERVE an already-focused
+          // editable element (e.g. from a preceding browser_click {ref:N})!
+          // Only fall back to focusing the page's first text field if nothing
+          // editable is currently focused (fresh tab navigate -> type -> Enter).
+          await b.eval(
+            sessionId,
+            "(()=>{const isEd=(e)=>!!e&&((e instanceof HTMLInputElement&&!/^(hidden|submit|button|reset|checkbox|radio|file)$/i.test(e.type||''))||e instanceof HTMLTextAreaElement||e.isContentEditable);if(isEd(document.activeElement))return;const i=document.querySelector('input:not([type=hidden]):not([type=submit]):not([type=button]):not([type=reset]):not([type=checkbox]):not([type=radio]):not([type=file]),textarea,[contenteditable=\"true\"]');if(i)i.focus();})()",
           );
         }
         // Package 18 Phase C: clear pre-filled inputs (e.g. <input type="number" value="1">)
@@ -312,9 +322,35 @@ export function makeBrowserTools(opts: BrowserToolOpts): Tool[] {
           );
         }
         await b.insertText(sessionId, text);
-        if (args.submit === true) await b.pressKey(sessionId, "Enter");
+        // Read back the real active element & resulting value (F12-redacted for
+        // sensitive fields) BEFORE optional Enter/submit clears or navigates the form.
+        const info = await b.eval<{
+          editable: boolean;
+          tag: string;
+          desc: string;
+          sensitive: boolean;
+          value: string;
+        }>(
+          sessionId,
+          "(()=>{const el=document.activeElement;if(!el)return {editable:false,tag:'none',desc:'none',sensitive:false,value:''};const tag=(el.tagName||'').toLowerCase();const isEd=(el instanceof HTMLInputElement&&!/^(hidden|submit|button|reset|checkbox|radio|file)$/i.test(el.type||''))||el instanceof HTMLTextAreaElement||!!el.isContentEditable;const id=el.id?'#'+el.id:'';const nm=!id&&el.getAttribute?.('name')?'[name='+el.getAttribute('name')+']':'';const desc=tag+id+nm;const tp=(el.getAttribute?.('type')||'').toLowerCase();const meta=[el.getAttribute?.('name'),el.id,el.getAttribute?.('placeholder'),el.getAttribute?.('aria-label'),el.getAttribute?.('autocomplete')].filter(Boolean).join(' ');const sensitive=tp==='password'||tp==='hidden'||/password|passwd|secret|token|api[_-]?key|auth[_-]?key|\\botp\\b|\\b2fa\\b|\\btotp\\b|\\bcvv\\b|\\bcvc\\b|\\bssn\\b/i.test(meta);let val='';if(isEd&&!sensitive){val=(el instanceof HTMLInputElement||el instanceof HTMLTextAreaElement)?String(el.value??''):String(el.textContent??'').trim();}return {editable:isEd,tag,desc,sensitive,value:val.slice(0,120)};})()",
+        );
+        if (submit) await b.pressKey(sessionId, "Enter");
+        return info;
       });
-      return { output: `typed ${text.length} chars${args.submit ? " + Enter" : ""}.` };
+      if (typeInfo && !typeInfo.editable) {
+        return {
+          output: `WARNING: typed ${text.length} chars${submit ? " + Enter" : ""}, but activeElement was <${typeInfo.tag}> (not an editable input/textarea) — call browser_snapshot and pass the input's [ref=N].`,
+        };
+      }
+      if (typeInfo?.editable) {
+        const valNote = typeInfo.sensitive
+          ? " (value redacted)"
+          : ` (value=${JSON.stringify(typeInfo.value)})`;
+        return {
+          output: `typed ${text.length} chars into ${typeInfo.desc}${valNote}${submit ? " + Enter" : ""}.`,
+        };
+      }
+      return { output: `typed ${text.length} chars${submit ? " + Enter" : ""}.` };
     },
   });
 
