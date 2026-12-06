@@ -40,7 +40,7 @@ async function tryCmd(cmd) {
       ["Unix rm -r spaced project dir blocked", "rm  -r  neural_network_layers"],
       ["PowerShell Remove-Item -Recurse project dir blocked", "Remove-Item neural_network_layers -Recurse"],
       ["Windows rd /s /q project dir blocked", "rd /s /q neural_network_layers"],
-      ["Unix rm -rf node_modules blocked", "rm -rf node_modules"],
+      ["Unix rm -rf src dir blocked", "rm -rf src"],
       ["Unix rm -rf / root blocked", "rm -rf /"],
       ["Windows rd /s /q C:\\ root blocked", "rd /s /q C:\\"],
     ]) {
@@ -50,7 +50,7 @@ async function tryCmd(cmd) {
 
     // ── Protected dirs must remain untouched on disk after blocked attempts
     assert(fs.existsSync(path.join(sandbox, "neural_network_layers")), "project dir intact on disk");
-    assert(fs.existsSync(path.join(sandbox, "node_modules", "pkg", "index.js")), "node_modules intact on disk");
+    assert(fs.existsSync(path.join(sandbox, "src", "old.py")), "src dir intact on disk");
 
     // ── Safe Windows cache & single-file cleanup inside sandbox MUST be allowed
     const cacheRes = await tryCmd("rd /s /q src\\__pycache__");

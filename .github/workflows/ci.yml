@@ -20,6 +20,9 @@ jobs:
         with:
           node-version: "22"
 
+      - name: Install Python pytest for test-runner integration suites
+        run: python -m pip install --quiet pytest
+
       - name: Install dependencies (clean-clone reproducible build)
         run: npm install --no-audit --no-fund
 
