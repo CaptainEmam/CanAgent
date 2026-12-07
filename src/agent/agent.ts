@@ -11,6 +11,7 @@ import { gemmaSystemPrompt, GEMMA_THOUGHT_TAIL } from "./gemma_prompt";
 import { extractGemmaToolCalls, isGemmaModel } from "../gemma";
 import { OpenAIProvider, ProviderError, softOffToken, type ChatMessage, type NativeToolCall } from "../providers/openai";
 import { createProvider, type LLMProvider } from "../providers/factory";
+import { isLocalEndpoint } from "../providers/spend-guard";
 import type { Config } from "../config";
 import { ToolError, type Tool, type ToolContext } from "../types";
 import { getCwd } from "../runtime";
@@ -42,7 +43,7 @@ import { TurnVerificationState } from "./verification-state";
 import { UiVerificationGate, detectAppSurface, isTestOrHelperFile, type DetectedUiApp } from "./ui-verify-gate";
 import { RoundGuards } from "./round-guards";
 import { RoundScanner, batchHeldNote, type DeferredResult } from "./round-executor";
-import { reconcileRoundOutcome, reconcileVerificationSuccess, type VerificationState } from "./verification-ledger";
+import { reconcileRoundOutcome, reconcileVerificationSuccess, THROWAWAY_SCAFFOLD_RE, type VerificationState } from "./verification-ledger";
 import {
   TEST_CMD_RE,
   VERIFICATION_CMD_RE,
@@ -488,6 +489,29 @@ function droppedTranscript(dropped: ChatMessage[]): string {
 
 function normPath(p: string): string {
   return p.replace(/\\/g, "/").replace(/^\.\//, "").trim();
+}
+
+/** True for throwaway debug/probe scaffold files (`_debug.py`, `_diag.py`, `_tmp.js`, etc.)
+ *  that must never pollute Task Plan completion or multi-file Reviewer scope. */
+export function isThrowawayScaffoldPath(rel: string): boolean {
+  return Boolean(rel) && THROWAWAY_SCAFFOLD_RE.test(rel);
+}
+
+/** Detect plain-text replies where the model explicitly announced its next
+ *  imminent tool action ("Let me fix both templates.", "I need to replace...")
+ *  but dropped the tool call (0 tool_calls emitted). Deliberately excludes
+ *  multi-section summaries and explicit completion wrap-ups so real final
+ *  answers are never intercepted (Session 88 deep RCA P0-1). */
+export function looksLikeDroppedActionIntent(text: string): boolean {
+  const trimmed = (text ?? "").trim();
+  if (!trimmed || trimmed.length > 600) return false;
+  if (/^#{1,3}\s/m.test(trimmed)) return false;
+  if (/\b(?:task completed|all tests pass|summary of changes|ready to run|how to run)\b|تم إنجاز|ملخص التعديلات/i.test(trimmed)) {
+    return false;
+  }
+  return /(?:\b(?:let me|i(?:'ll| will| need to|'m going to)|now (?:let me|i(?:'ll| will| need to)))\s+(?:first\s+|now\s+)?(?:fix|edit|update|replace|change|patch|modify|write|create|run|check|read|inspect|verify|test|delete|remove|add)\b|سأقوم بـ?(?:تعديل|إصلاح|تحديث|تشغيل|كتابة)|دعني أ(?:عدّل|صلح|شغّل|كتب)|سأ(?:عدّل|صلح|شغّل|كتب))/i.test(
+    trimmed,
+  );
 }
 
 /** gpt-oss's TRAINED built-in apply_patch format (seen live): it calls
@@ -987,6 +1011,10 @@ export class Agent {
   /** Count of `read` calls per unchanged file in the current turn (cleared on
    *  write/edit) — nudges grep-first when a model re-reads a huge file 5+ times. */
   private readFileCountTurn = new Map<string, number>();
+  /** Session 88 deep RCA P2-1: consecutive single-replacement `edit` streak on
+   *  the same file without `replaceAll: true` — emits a lightweight tip at >=3. */
+  private consecutiveSingleEditPath = "";
+  private consecutiveSingleEditCount = 0;
   /** Wave 3 (P1-2): count of `read` calls per unchanged (file, startLine) window
    *  in the current turn (cleared on write/edit) — catches overlapping re-reads
    *  of the same code region (e.g. offset=500 limit=100 then offset=500 limit=50). */
@@ -1316,7 +1344,7 @@ export class Agent {
     if (!s) return false;
     const rawTargets = [...paths]
       .map((p) => normalizePlanPath(p, getCwd()))
-      .filter((p) => p && !p.startsWith(".sessions/") && !p.startsWith(".canagent/"));
+      .filter((p) => p && !p.startsWith(".sessions/") && !p.startsWith(".canagent/") && !isThrowawayScaffoldPath(p));
     if (!rawTargets.length) return false;
     const targetPairs = rawTargets.map((p) => ({ path: p, key: p.toLowerCase() }));
     const entries = parseCanonicalPlanFiles(s.files || "", getCwd());
@@ -1625,9 +1653,19 @@ export class Agent {
         ? Math.floor(this.cfg.contextTokens)
         : null;
     const probedCtx = this.serverCtxTokens;
+    // Session 88 deep RCA P1-2: when auto-probed on a local endpoint (Context size = 0 / auto)
+    // whose server n_ctx exceeds 40K (e.g. 64K-128K llama.cpp), soft-cap the working compaction
+    // window at 40,960 tokens (~28K-31K prompt tokens after reserve) so quantized local models
+    // compact cleanly instead of degrading at 45K+ tokens / 200+ noisy messages. Explicit user
+    // `contextTokens` and `ctxTokensOverride` are always respected verbatim.
+    const LOCAL_AUTO_SOFT_CAP = 40_960;
+    const autoLocalCtx =
+      probedCtx && !userCtx && isLocalEndpoint(this.cfg.baseURL)
+        ? Math.min(probedCtx, LOCAL_AUTO_SOFT_CAP)
+        : probedCtx;
     const effectiveCtx =
       this.cfg.ctxTokensOverride ??
-      (probedCtx && userCtx ? Math.min(probedCtx, userCtx) : (probedCtx ?? userCtx));
+      (probedCtx && userCtx ? Math.min(probedCtx, userCtx) : (autoLocalCtx ?? userCtx));
     if (!effectiveCtx) {
       // no ctx knowledge yet → approximate the legacy config char limit (latinish 4)
       return Math.max(1024, Math.floor(this.cfg.contextCharLimit / 4));
@@ -2409,6 +2447,7 @@ export class Agent {
     let dupOrEchoLoopStreak = 0;
     let lastRoundProseNorm = "";
     let verificationNudges = 0;
+    let intentRecoveryNudges = 0;
     let unverifiedConcludeNudges = 0;
     let uiVerifyNudges = 0;
     let preDeliveryStaticNudges = 0;
@@ -2473,6 +2512,8 @@ export class Agent {
     this.turnDiffs = [];
     this.readFileCountTurn.clear();
     this.readWindowCountTurn.clear();
+    this.consecutiveSingleEditPath = "";
+    this.consecutiveSingleEditCount = 0;
     this.lastRoundFailed = false;
     this.planGateBlocks = 0;
     this.planGateOpen = false;
@@ -3916,6 +3957,7 @@ export class Agent {
         if (substantiveProgress) {
           advisoryGuard.noteProgress();
           echoBreaker.reset();
+          intentRecoveryNudges = 0;
         }
         // Deep RCA Phase 3: Explicit Agent Lifecycle Phase FSM coordination
         // (Fresh-Context Diagnostic Subagent on prolonged same-error/freeze +
@@ -4717,6 +4759,9 @@ export class Agent {
           );
           continue;
         }
+        if (!preExistingFailure) {
+          this.provider.requireToolChoiceForNextRequest?.();
+        }
         this.history.push({
           role: "user",
           content:
@@ -4746,6 +4791,7 @@ export class Agent {
           return;
         }
         verificationNudges++;
+        this.provider.requireToolChoiceForNextRequest?.();
         this.history.push({
           role: "user",
           content:
@@ -4755,6 +4801,34 @@ export class Agent {
         });
         this.ui.warn(
           `⚠ code modified without verification — verification nudge sent (${verificationNudges}/2)`,
+        );
+        continue;
+      }
+
+      // Dropped-Tool-Call / Intent-Without-Action Recovery (Session 88 deep RCA P0-1):
+      // When a model announces its next concrete edit/run action in plain text
+      // ("Let me fix all of them...", "Let me fix both templates.") but drops the
+      // tool call mid-task, recover with a one-shot `tool_choice: "required"` BEFORE
+      // completion gates (uiGate / Task Plan) burn their nudge budgets prematurely.
+      if (
+        this.supervisorGuards &&
+        this.mode !== "plan" &&
+        turnToolCalls > 0 &&
+        looksLikeDroppedActionIntent(text) &&
+        intentRecoveryNudges < 2
+      ) {
+        intentRecoveryNudges++;
+        this.provider.requireToolChoiceForNextRequest?.();
+        this.history.push({
+          role: "user",
+          content:
+            "[system harness notice: automated guard, NOT user text] [action required] " +
+            "You stated your next action in plain text without issuing a tool call. " +
+            "Execute that tool call NOW instead of narrating it." +
+            langTail(this.history),
+        });
+        this.ui.warn(
+          `⚠ stated next action without a tool call — forcing tool execution (${intentRecoveryNudges}/2)`,
         );
         continue;
       }
@@ -4866,11 +4940,9 @@ export class Agent {
       // Strictly one-shot so it can never loop or affect Explorer/Plan modes.
       {
         const subMode = this.cfg.subagents?.mode ?? "explorer";
-        const isThrowawayScaffold = (rel: string): boolean =>
-          /(?:^|\/)_(?:diag|tmp|temp|check|probe|gen|scratch|verify_tmp)[^/]*\.(?:py|js|cjs|mjs|ts|sh|bat|cmd)$/i.test(rel);
         const realTouchedRel = [...this.filesWrittenTurn]
           .map((p) => this.relPlanKey(p))
-          .filter((rel) => Boolean(rel) && !isThrowawayScaffold(rel));
+          .filter((rel) => Boolean(rel) && !isThrowawayScaffoldPath(rel));
         if (
           this.supervisorGuards &&
           (subMode === "sequential" || subMode === "parallel") &&
@@ -6387,6 +6459,30 @@ export class Agent {
               "do not re-read the same region; act on what you already inspected (apply your edit or run a targeted test now).";
           }
         }
+      }
+      if (call.name === "edit" && typeof call.args.path === "string" && !ledgerFailed(result.output)) {
+        const np = normPath(call.args.path);
+        const isSingleWithoutReplaceAll =
+          call.args.replaceAll !== true && /:\s*1 replacement\b/.test(result.output);
+        if (np && isSingleWithoutReplaceAll) {
+          if (this.consecutiveSingleEditPath === np) this.consecutiveSingleEditCount++;
+          else {
+            this.consecutiveSingleEditPath = np;
+            this.consecutiveSingleEditCount = 1;
+          }
+          if (this.consecutiveSingleEditCount >= 3 && this.consecutiveSingleEditCount % 3 === 0) {
+            const rel = this.relPlanKey(np) || call.args.path;
+            finalOut +=
+              `\n[tip] You made ${this.consecutiveSingleEditCount} consecutive single-replacement edits to "${rel}". ` +
+              "If you are replacing a repeated pattern across this file, pass `replaceAll: true` in one `edit` call.";
+          }
+        } else {
+          this.consecutiveSingleEditPath = "";
+          this.consecutiveSingleEditCount = 0;
+        }
+      } else if (call.name === "write" || call.name === "bash" || call.name === "run_tests") {
+        this.consecutiveSingleEditPath = "";
+        this.consecutiveSingleEditCount = 0;
       }
       putResult(finalOut);
     } catch (err) {

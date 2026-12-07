@@ -9,7 +9,26 @@
  * pendingVerification} and syncs the fields back — every other use site in
  * run() is untouched. New verification-economics rules go HERE. */
 import type { ParsedToolCall } from "./toolparse";
-import { exitOk, PYTHON_LOCAL_HTTP_RE, verificationOutputOk } from "./evidence"; // Phase 2: the ONE success stamp
+import { exitOk, PYTHON_LOCAL_HTTP_RE, TEST_CMD_RE, verificationOutputOk } from "./evidence"; // Phase 2: the ONE success stamp
+
+/** Throwaway debug/probe scaffold filenames (`_debug.py`, `_diag.py`, `_tmp.js`, etc.).
+ *  Shared across verification-ledger (never clears red tests or counts as verification)
+ *  and agent.ts (never pollutes Task Plan or multi-file Reviewer scope). */
+export const THROWAWAY_SCAFFOLD_RE =
+  /(?:^|[\\/])_(?:debug|diag|tmp|temp|check|probe|gen|scratch|verify_tmp)[^\\/]*\.(?:py|js|cjs|mjs|ts|sh|bat|cmd)$/i;
+
+/** Bash command running ONLY a throwaway diagnostic script (e.g. `python _debug.py`,
+ *  `python tests/_diag.py`, `node _tmp.js`) without a real test runner: exit 0 only
+ *  means the debug script printed without crashing, NOT that failing tests passed
+ *  (Session 88 deep RCA P0-2). */
+export function isThrowawayScriptProbe(c: ParsedToolCall): boolean {
+  if (c.name !== "bash" || typeof c.args.command !== "string") return false;
+  const cmd = c.args.command.trim();
+  if (!cmd || TEST_CMD_RE.test(cmd) || PYTHON_LOCAL_HTTP_RE.test(cmd)) return false;
+  const m = /(?:^|(?:&&|\|\||[;&])\s*)(?:cd\s+[^&|;]+&&\s*)?(?:python(?:3(?:\.\d+)?)?|py|node|tsx)\s+["']?([^\s"'&|;]+)["']?/i.exec(cmd);
+  if (!m) return false;
+  return THROWAWAY_SCAFFOLD_RE.test(m[1]);
+}
 
 export interface VerificationState {
   lastRoundHadError: boolean;
@@ -39,6 +58,7 @@ function isDiagnosticProbeOnly(roundCalls: ParsedToolCall[]): boolean {
     roundCalls.every(
       (c) =>
         isInlinePrintProbe(c) ||
+        isThrowawayScriptProbe(c) ||
         c.name === "read" ||
         c.name === "ast_read" ||
         c.name === "diagnostics" ||

@@ -289,14 +289,25 @@ export class OpenAIProvider implements LLMProvider {
     this.temperatureOnce = t;
   }
 
+  /** ONE-SHOT REQUIRED TOOL CHOICE (Session 88 deep RCA P0-1): armed by the
+   *  agent when a model drops its tool call mid-task ("Let me fix both
+   *  templates." with 0 tool_calls) or repeats advisory prose — forces the
+   *  NEXT request to send `tool_choice: "required"` (auto-healing back to
+   *  `"auto"` per endpoint if any backend rejects it with HTTP 400). */
+  private requireToolOnce = false;
+  requireToolChoiceForNextRequest(): void {
+    this.requireToolOnce = true;
+  }
+
   /** final-audit 4 P3 (cross-turn leak): a one-shot flag armed on the LAST
    *  round of a turn is consumed only by the next body() build — but an
    *  abort/fatal on the next turn's first request returns BEFORE the provider
    *  call, so the stale lever rode into a turn it was never meant for. run()
-   *  clears both at turn start. */
+   *  clears all one-shots at turn start. */
   resetOneShots(): void {
     this.suppressThinkingOnce = false;
     this.temperatureOnce = null;
+    this.requireToolOnce = false;
   }
 
   /** BODY-READ DEADLINE (deep audit P2-1): the per-attempt transport timer is
@@ -423,6 +434,8 @@ export class OpenAIProvider implements LLMProvider {
     // here, then the configured value returns for every later request.
     const tempOnce = this.temperatureOnce;
     this.temperatureOnce = null;
+    const reqToolOnce = this.requireToolOnce;
+    this.requireToolOnce = false;
     // OpenAI o1/o3/o4/gpt-5 and Anthropic (when reasoning_effort is active) reject non-1.0 temperature.
     const omitTemp =
       !local &&
@@ -501,7 +514,13 @@ export class OpenAIProvider implements LLMProvider {
       ...(stream && !this.isStreamUsageBlocked()
         ? { stream_options: { include_usage: true } }
         : {}),
-      ...(tools ? { tools, tool_choice: "auto" } : {}),
+      ...(tools
+        ? {
+            tools,
+            tool_choice:
+              reqToolOnce && !this.isToolChoiceRequiredBlocked() ? "required" : "auto",
+          }
+        : {}),
       ...tokenCapField,
     };
     return JSON.stringify(payload);
@@ -624,6 +643,8 @@ export class OpenAIProvider implements LLMProvider {
   private static reasoningEffortBlockedEndpoints = new Set<string>();
   /** Self-heal flag for backends that reject `chat_template_kwargs` with 400. */
   private static templateKwargsBlockedEndpoints = new Set<string>();
+  /** Self-heal flag for backends that reject `tool_choice: "required"` with 400. */
+  private static toolChoiceRequiredBlockedEndpoints = new Set<string>();
   /** Self-heal set for endpoint+model pairs that require `max_completion_tokens`. */
   private static maxCompletionTokensModels = new Set<string>();
   /** Self-heal cap learned when a provider returns `max_tokens must be <= N`. */
@@ -652,6 +673,12 @@ export class OpenAIProvider implements LLMProvider {
   }
   private markTemplateKwargsBlocked(): void {
     OpenAIProvider.templateKwargsBlockedEndpoints.add(this.endpointKey());
+  }
+  private isToolChoiceRequiredBlocked(): boolean {
+    return OpenAIProvider.toolChoiceRequiredBlockedEndpoints.has(this.endpointKey());
+  }
+  private markToolChoiceRequiredBlocked(): void {
+    OpenAIProvider.toolChoiceRequiredBlockedEndpoints.add(this.endpointKey());
   }
   /** SAMPLER SELF-HEAL (live RCA 2026-11-05): NVIDIA NIM answers
    *  400 {"message":"Validation: Unsupported parameter(s): `rep_pen`"} for
@@ -807,6 +834,22 @@ export class OpenAIProvider implements LLMProvider {
             try {
               const obj = JSON.parse(bodyStr) as Record<string, unknown>;
               delete obj.chat_template_kwargs;
+              bodyStr = JSON.stringify(obj);
+            } catch { /* fallback below */ }
+            selfHeals++;
+            attempt--;
+            clearTimeout(timer);
+            continue;
+          }
+          // (a4) tool_choice: "required" rejection → downgrade to "auto" once per endpoint, retry immediately
+          if (
+            !this.isToolChoiceRequiredBlocked() &&
+            /"tool_choice"\s*:\s*"required"/.test(bodyStr) && /tool_choice/i.test(txt)
+          ) {
+            this.markToolChoiceRequiredBlocked();
+            try {
+              const obj = JSON.parse(bodyStr) as Record<string, unknown>;
+              obj.tool_choice = "auto";
               bodyStr = JSON.stringify(obj);
             } catch { /* fallback below */ }
             selfHeals++;

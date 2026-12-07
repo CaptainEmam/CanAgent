@@ -28,5 +28,10 @@ export interface LLMProvider {
   listModels(): Promise<string[]>;
   suppressThinkingForNextRequest(): void;
   setTemperatureForNextRequest(t: number): void;
+  /** Optional one-shot hint forcing the next tool-enabled request to emit a tool call
+   *  (`tool_choice: "required"` on OpenAI-compatible backends, auto-falling back to
+   *  `"auto"` if rejected with HTTP 400). Used after dropped-tool-call intent replies
+   *  and advisory redirects so local/cloud models actually execute the fix. */
+  requireToolChoiceForNextRequest?(): void;
   resetOneShots(): void;
 }

@@ -294,7 +294,7 @@ export function compressOldWriteCalls(msgs: ChatMessage[]): ChatMessage[] {
       const kb = (raw.length / 1024).toFixed(1);
       const targetPath = typeof tc.args.path === "string" ? tc.args.path : "file";
       const outline = extractCompactOutline(raw);
-      const stub = `[saved ${lines} lines (${kb} KB) to ${targetPath} on disk — omitted from older turn to save context; use read to inspect]`;
+      const stub = `[omitted from older turn: saved ${lines}L (${kb} KB) to ${targetPath} — DO NOT copy this notice into write()]`;
       msgChanged = true;
       return {
         ...tc,
