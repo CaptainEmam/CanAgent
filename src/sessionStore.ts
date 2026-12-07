@@ -15,6 +15,7 @@ import fs from "node:fs";
 import fsp from "node:fs/promises";
 import path from "node:path";
 import { hmacHex, verifyHmacHex } from "./util/installkey";
+import { ensureHiddenDir } from "./util/hiddenDir";
 
 /* ── F13 (production hardening 2026-11-12): SESSION INTEGRITY ───────────
  * A .sessions file is plaintext, auto-restored at boot, and re-injected
@@ -134,7 +135,7 @@ export class SessionStore {
   async rename(name: string, title: string): Promise<boolean> {
     try {
       if (!fs.existsSync(this.file(name))) return false;
-      await fsp.mkdir(this.dir(), { recursive: true });
+      await ensureHiddenDir(this.dir());
       const titles = this.readTitles();
       const clean = title.trim().slice(0, 120);
       if (clean) titles[name] = clean;
@@ -186,7 +187,7 @@ export class SessionStore {
   async persist(name: string, msgs: unknown[]): Promise<void> {
     const target = this.file(name);
     if (fs.existsSync(target)) await this.versionSnapshot(name, target);
-    await fsp.mkdir(this.dir(), { recursive: true });
+    await ensureHiddenDir(this.dir());
     // ATOMIC (deep audit P2-12): the 15s heartbeat overwrote the live file in
     // place — a mid-write crash left a corrupt session whose newest backup
     // was up to 5 minutes old. Temp + rename now.
@@ -243,7 +244,7 @@ export class SessionStore {
     const maxVersions = this.opts.maxVersions ?? 8;
     try {
       const hist = this.historyDir();
-      await fsp.mkdir(hist, { recursive: true });
+      await ensureHiddenDir(hist);
       const baks = (await fsp.readdir(hist)).filter((f) => f.startsWith(name + ".")).sort();
       if (baks.length) {
         const newest = await fsp.stat(path.join(hist, baks[baks.length - 1]));
@@ -265,7 +266,7 @@ export class SessionStore {
   async delete(name: string): Promise<boolean> {
     try {
       if (!fs.existsSync(this.file(name))) return false;
-      await fsp.mkdir(this.trashDir(), { recursive: true });
+      await ensureHiddenDir(this.trashDir());
       const stamp = new Date().toISOString().replace(/[:.]/g, "-");
       await fsp.rename(this.file(name), path.join(this.trashDir(), `${name}.${stamp}`));
       try { fs.rmSync(this.sigFile(this.file(name)), { force: true }); } catch { /* best effort */ }

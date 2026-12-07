@@ -32,6 +32,7 @@ import { createTurnRecorder, listTurns, readTurn, redactSecrets, safeTurnName, t
 import { needsToken, presentedToken, tokenMatches } from "./auth";
 // F4: OS-handoff launch safety (fs/act "open" allowlist).
 import { isSafeOpenTarget } from "../util/launch-safety";
+import { ensureHiddenDir, ensureHiddenDirSync } from "../util/hiddenDir";
 
 /* ─── args + bootstrap ─────────────────────────────────────────── */
 
@@ -186,7 +187,7 @@ async function persistTaskState(): Promise<void> {
   const s = agent.getTaskState();
   if (!currentSessionFile || !s) return;
   try {
-    await fsp.mkdir(sessionsDir(), { recursive: true });
+    await ensureHiddenDir(sessionsDir());
     await fsp.writeFile(taskStateSidecar(currentSessionFile), JSON.stringify(s), "utf8");
   } catch { /* telemetry-grade persistence — never break the turn */ }
 }
@@ -210,7 +211,7 @@ function goalAnchorSidecar(name: string): string {
 async function persistGoalAnchor(): Promise<void> {
   if (!currentSessionFile) return;
   try {
-    await fsp.mkdir(sessionsDir(), { recursive: true });
+    await ensureHiddenDir(sessionsDir());
     await fsp.writeFile(goalAnchorSidecar(currentSessionFile), JSON.stringify(agent.getGoalAnchorState()), "utf8");
   } catch { /* telemetry-grade persistence — never break the turn */ }
 }
@@ -1105,7 +1106,7 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
         }
         if (act === "trash") {
           const trashDir = path.join(root, ".canagent", "trash");
-          fs.mkdirSync(trashDir, { recursive: true });
+          ensureHiddenDirSync(trashDir);
           const stamp = new Date().toISOString().replace(/[:.]/g, "-");
           const dest = path.join(trashDir, path.basename(abs) + "." + stamp);
           fs.renameSync(abs, dest); // safe delete — restorable from .canagent/trash

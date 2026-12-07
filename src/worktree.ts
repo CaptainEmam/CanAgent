@@ -14,6 +14,7 @@ import fs from "node:fs";
 import fsp from "node:fs/promises";
 import path from "node:path";
 import { execFile } from "node:child_process";
+import { ensureHiddenDir } from "./util/hiddenDir";
 
 const WORKTREES_REL = path.join(".canagent", "worktrees");
 const BRANCH_PREFIX = "canagent/wt-";
@@ -91,7 +92,7 @@ export async function createWorktree(cwd: string, rawName: string): Promise<Work
     throw new Error("git repository has no commits yet (HEAD missing) — create an initial commit first");
   }
 
-  await fsp.mkdir(wtBase, { recursive: true });
+  await ensureHiddenDir(wtBase);
 
   // Clean up any stale branch of the same name if its worktree was previously removed manually
   await runGit(root, ["worktree", "prune"]).catch(() => {});

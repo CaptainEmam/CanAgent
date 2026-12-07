@@ -19,6 +19,7 @@ import { execFile } from "node:child_process";
 import path from "node:path";
 import fsp from "node:fs/promises";
 import fs from "node:fs";
+import { ensureHiddenDir } from "./util/hiddenDir";
 
 const SNAPSHOT_DIR = ".canagent";
 const REPO_DIR = "snapshots.git";
@@ -83,7 +84,7 @@ export async function ensureSnapshotRepo(cwd: string): Promise<SnapshotState> {
     );
     const headFile = path.join(repo, "HEAD");
     if (!fs.existsSync(headFile)) {
-      await fsp.mkdir(path.dirname(repo), { recursive: true });
+      await ensureHiddenDir(path.dirname(repo));
       // `git init` takes NO --git-dir/--work-tree prefixes (git rejects the
       // combination) — the repo path IS the argument.
       await new Promise<void>((resolve, reject) =>

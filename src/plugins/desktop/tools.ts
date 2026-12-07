@@ -14,6 +14,7 @@ import { ToolError } from "../../types";
 import { detectPython } from "../../pythonenv";
 import { classifyBashCommand } from "../../tools/bashguard";
 import { buildBashEnv } from "../../tools/index";
+import { ensureHiddenDirSync } from "../../util/hiddenDir";
 import {
   isShellFocus,
   psClick,
@@ -313,7 +314,7 @@ function winOnly(): ToolResult | null {
 }
 
 function savePng(dir: string, prefix: string, buf: Buffer): { file: string; width: number; height: number } {
-  fs.mkdirSync(dir, { recursive: true });
+  ensureHiddenDirSync(dir);
   const file = path.join(dir, `${prefix}-${new Date().toISOString().replace(/[:.]/g, "-")}.png`);
   fs.writeFileSync(file, buf);
   return { file, width: buf.readUInt32BE(16), height: buf.readUInt32BE(20) };
@@ -373,7 +374,7 @@ export function makeComputerTools(opts: ComputerToolOpts): Tool[] {
       const guard = winOnly();
       if (guard) return guard;
       const dir = shotsDir();
-      fs.mkdirSync(dir, { recursive: true });
+      ensureHiddenDirSync(dir);
       const out = path.join(dir, `computer-tmp-${Date.now()}.png`);
       const dims = await psScreenshot(out);
       // deterministic name now that we know it succeeded
@@ -552,7 +553,7 @@ export function makeComputerTools(opts: ComputerToolOpts): Tool[] {
         if (ctx?.approve) await ctx.approve("bash", { command });
 
         const logsDir = path.join(opts.workspace(), ".canagent", "gui-logs");
-        fs.mkdirSync(logsDir, { recursive: true });
+        ensureHiddenDirSync(logsDir);
         const logPath = path.join(logsDir, `gui-${new Date().toISOString().replace(/[:.]/g, "-")}.log`);
         const fd = fs.openSync(logPath, "a");
         const py = await detectPython(cwd);

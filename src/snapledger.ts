@@ -8,6 +8,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import * as crypto from "node:crypto";
+import { ensureHiddenDirSync } from "./util/hiddenDir";
 
 export interface LedgerEntry {
   n: number; // 1-based batch index
@@ -69,7 +70,7 @@ function withLedgerLock<T>(cwd: string, fn: () => T): T {
   const lockFile = path.join(dir, "snapshots.ledger.lock");
   let fd: number | null = null;
   try {
-    fs.mkdirSync(dir, { recursive: true });
+    ensureHiddenDirSync(dir);
     const deadline = Date.now() + LOCK_WAIT_LIMIT_MS;
     while (true) {
       try {
@@ -107,7 +108,7 @@ export function saveLedger(cwd: string, entries: LedgerEntry[]): void {
   const tmp = `${target}.${process.pid}.${Date.now()}.${crypto.randomBytes(2).toString("hex")}.tmp`;
   const body = JSON.stringify(entries, null, 1);
   try {
-    fs.mkdirSync(dir, { recursive: true });
+    ensureHiddenDirSync(dir);
     fs.writeFileSync(tmp, body, "utf8");
     fs.renameSync(tmp, target);
   } catch {

@@ -28,6 +28,7 @@
 
 import fs from "node:fs";
 import fsp from "node:fs/promises";
+import { ensureHiddenDirSync } from "../util/hiddenDir";
 import path from "node:path";
 import vm from "node:vm";
 import { spawn } from "node:child_process";
@@ -357,7 +358,7 @@ class WorkflowEngine {
     const target = path.join(dir, `${run.id}.json`);
     const tmp = path.join(dir, `.${run.id}.${process.pid}.${Date.now()}.${crypto.randomBytes(2).toString("hex")}.tmp`);
     try {
-      fs.mkdirSync(dir, { recursive: true });
+      ensureHiddenDirSync(dir);
       run.updatedAt = new Date().toISOString();
       run._sig = this.signRun(run);
       const body = JSON.stringify(run);
@@ -451,7 +452,7 @@ class WorkflowEngine {
 
     const id = `dwf-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
     const draftDir = this.absState("drafts");
-    fs.mkdirSync(draftDir, { recursive: true });
+    ensureHiddenDirSync(draftDir);
     const draftPath = path.join(draftDir, `${id}.ts`);
     const compiled = compileWorkflow(source, { facadeDts: FACADE_DTS, virtualName: `${opts.name || id}.ts` });
     fs.writeFileSync(draftPath, source, "utf8");
@@ -1206,7 +1207,7 @@ class WorkflowEngine {
       ext = path.extname(abs).replace(/^\./, "") || "bin";
     }
     const dir = this.absState(path.join("artifacts", run.id));
-    fs.mkdirSync(dir, { recursive: true });
+    ensureHiddenDirSync(dir);
     const outPath = path.join(dir, `${id}.v${version}.${ext}`);
     fs.writeFileSync(outPath, bytes);
 
@@ -1636,7 +1637,7 @@ class WorkflowEngine {
     else source = prev.source;
 
     const draftDir = this.absState("drafts");
-    fs.mkdirSync(draftDir, { recursive: true });
+    ensureHiddenDirSync(draftDir);
     const newId = `dwf-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
     const draftPath = path.join(draftDir, `${newId}.ts`);
     const compiled = compileWorkflow(source, { facadeDts: FACADE_DTS, virtualName: `${opts.name ?? prev.name}.ts` });
@@ -1676,7 +1677,7 @@ class WorkflowEngine {
     const dir = opts.scope === "global"
       ? path.join(process.env.USERPROFILE || process.env.HOME || ".", ".canagent", "workflows", "saved")
       : this.absState("saved");
-    fs.mkdirSync(dir, { recursive: true });
+    ensureHiddenDirSync(dir);
     const file = path.join(dir, `${opts.name}.dwf.ts`);
     const header =
       `/* zcode-workflow\n` +

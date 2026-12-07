@@ -10,6 +10,7 @@
 
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { ensureHiddenDirSync } from "../util/hiddenDir";
 
 export interface TurnEndSummary {
   file: string;
@@ -147,7 +148,7 @@ export interface TurnRecorder {
 
 export function createTurnRecorder(cwd: string, task: string, now: Date = new Date()): TurnRecorder {
   const dir = telemetryDir(cwd);
-  fs.mkdirSync(dir, { recursive: true });
+  ensureHiddenDirSync(dir);
   const file = stampName(now);
   const startedAt = now.toISOString();
   const t0 = now.getTime();

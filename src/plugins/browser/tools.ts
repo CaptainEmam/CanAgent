@@ -11,6 +11,7 @@ import path from "node:path";
 import type { Tool, ToolContext, ToolResult } from "../../types";
 import { ToolError } from "../../types";
 import { installDataDir } from "../../util/installkey";
+import { ensureHiddenDirSync } from "../../util/hiddenDir";
 import { CdpBrowser, formatDomHealthReport, type DomRef } from "./cdp";
 
 export interface BrowserToolOpts {
@@ -437,7 +438,7 @@ export function makeBrowserTools(opts: BrowserToolOpts): Tool[] {
       const { result: img } = await withPageSession(opts, (b, sessionId) => b.screenshot(sessionId, args.fullPage === true));
       const buf = Buffer.from(img.base64, "base64");
       const dir = path.join(opts.workspace(), ".canagent", "screenshots");
-      fs.mkdirSync(dir, { recursive: true });
+      ensureHiddenDirSync(dir);
       const file = path.join(dir, `browser-${new Date().toISOString().replace(/[:.]/g, "-")}.png`);
       fs.writeFileSync(file, buf);
       const d = pngDims(buf);

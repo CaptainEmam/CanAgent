@@ -3,6 +3,7 @@ import path from "node:path";
 import { ansii as C } from "./ansi";
 import type { Agent, AgentUi, ParsedToolCall } from "../agent/agent";
 import { prettyPath } from "../runtime";
+import { ensureHiddenDirSync } from "../util/hiddenDir";
 import type { Config, Permissions } from "../config";
 
 const {
@@ -383,7 +384,7 @@ function listSessions(): string[] {
   } catch { return []; }
 }
 function saveSession(messages: Array<{ role: string; content: string }>): string {
-  fs.mkdirSync(sessionsDir(), { recursive: true });
+  ensureHiddenDirSync(sessionsDir());
   const f = path.join(sessionsDir(), `session-${new Date().toISOString().replace(/[:.]/g, "-")}.json`);
   fs.writeFileSync(f, JSON.stringify(messages, null, 2), "utf8");
   return f;
