@@ -145,7 +145,7 @@ const TREE_CTX_ICONS = {
 };
 // i18n-aware (2026-11-05): tab titles follow the interface language
 function ptabTitle(t) {
-  const I = I18N[S.lang] || I18N.ar;
+  const I = I18N[S.lang] || I18N.en;
   const label = I["ptab" + t.charAt(0).toUpperCase() + t.slice(1)] || t;
   return (PTAB_ICONS[t] || "") + " " + label;
 }
@@ -604,7 +604,7 @@ const I18N = {
 const baseFetch = (p, o) => fetch(p, o);   // same-origin API helper
 
 const S = {
-  lang: store.get("ca-lang") || "ar",
+  lang: store.get("ca-lang") || "en",
   theme: store.get("ca-theme") || "dark", // "dark" | "light" | "system"
   themeStyle: store.get("ca-theme-style") || "monolith", // "monolith" | "editorial" | "mission"
   timelineStyle: store.get("ca-timeline-style") || "rail", // "rail" | "stack" | "bento" | "story"
@@ -2185,7 +2185,7 @@ function setBrowserViewMode(mode) {
   if (lbl) lbl.textContent = valid === "fill" ? "Fill" : valid === "zoom2x" ? "×2" : "Fit";
   if (btn) {
     btn.classList.toggle("on", valid !== "fit");
-    const I = I18N[S.lang] || I18N.ar;
+    const I = I18N[S.lang] || I18N.en;
     btn.title = valid === "fill" ? I.browserModeFill : valid === "zoom2x" ? I.browserMode2x : I.browserModeFit;
   }
 }
@@ -2196,7 +2196,7 @@ function setBrowserFullscreen(on) {
   if (app) app.classList.toggle("browser-fullscreen", browserFullscreen);
   if (btn) {
     btn.classList.toggle("on", browserFullscreen);
-    const I = I18N[S.lang] || I18N.ar;
+    const I = I18N[S.lang] || I18N.en;
     btn.title = browserFullscreen ? I.browserExitFullscreen : I.browserFullscreen;
   }
 }
@@ -2300,7 +2300,7 @@ function setOpenPtabs(a) { store.set(PTABS_KEY, JSON.stringify(a)); }
  *  interface language — called from applyLang() AND on panel activation, so
  *  chips/cards/placeholders can never lag behind a language switch. */
 function syncPanelI18n() {
-  const I = I18N[S.lang] || I18N.ar;
+  const I = I18N[S.lang] || I18N.en;
   document.querySelectorAll("#panel-rail .rail-btn").forEach((b) => {
     const k = b.dataset.open || "";
     b.title = I["ptab" + k.charAt(0).toUpperCase() + k.slice(1)] || b.title;
@@ -2464,7 +2464,7 @@ function collectTreeDirs(node, out = []) {
 function syncTreeFoldButton() {
   const btn = $("btn-tree-collapse-all");
   if (!btn) return;
-  const I = I18N[S.lang] || I18N.ar;
+  const I = I18N[S.lang] || I18N.en;
   const anyOpen = [...treeExpanded].some((p) => p !== "");
   btn.innerHTML = anyOpen ? TREE_COLLAPSE_SVG : TREE_EXPAND_SVG;
   btn.title = anyOpen ? I.treeCollapseAll : (I.treeExpandAll || "Expand all folders");
@@ -2739,7 +2739,7 @@ async function openFileViewer(rel, opts = {}) {
   const fv = $("file-viewer");
   const body = $("fv-body");
   if (!ws || !fv || !body) return;
-  const I = I18N[S.lang] || I18N.ar;
+  const I = I18N[S.lang] || I18N.en;
 
   if (!silent) {
     syncTreeSplitMode();
@@ -3202,7 +3202,7 @@ function bindTreePane() {
     const isDir = row.classList.contains("folder");
     menu.dataset.rel = row.dataset.rel || "";
     menu.dataset.dir = isDir ? "1" : "";
-    const I = I18N[S.lang] || I18N.ar;
+    const I = I18N[S.lang] || I18N.en;
     const prevBtn = menu.querySelector('[data-act="preview"]');
     if (prevBtn) {
       prevBtn.style.display = isDir ? "none" : "";

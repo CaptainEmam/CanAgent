@@ -240,10 +240,10 @@ function createWindow() {
     try {
       const result = await dialog.showOpenDialog(win, {
         title: "CanAgent — Workspace",
-        buttonLabel: "اختيار",
+        buttonLabel: "Select",
         defaultPath: require("node:os").homedir(),
         properties: ["openDirectory", "createDirectory", "dontAddToRecentDocs"],
-        message: "اختر مجلد المشروع",
+        message: "Select project workspace folder",
       });
       log("folder picked: " + JSON.stringify(result.filePaths));
       return result.canceled ? null : result.filePaths[0];
