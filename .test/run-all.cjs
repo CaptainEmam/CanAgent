@@ -3,6 +3,7 @@
  * Usage: npm test  (build first: canagent.cmd build) */
 "use strict";
 const fs = require("node:fs");
+const os = require("node:os");
 const path = require("node:path");
 const { spawnSync } = require("node:child_process");
 
@@ -26,8 +27,19 @@ const node = process.execPath;
 let passed = 0, failed = 0, crashed = 0;
 const failures = [];
 const t0 = Date.now();
+// Suites that explicitly assert default %LOCALAPPDATA% installKeyPath/browserProfileDir
+const USES_DEFAULT_INSTALL_DIR = new Set(["installkey.test.cjs", "browser-hygiene.test.cjs"]);
 for (const f of files) {
-  const r = spawnSync(node, [path.join(HERE, f)], { encoding: "utf8", timeout: 180_000 });
+  let isoDir = null;
+  const env = { ...process.env };
+  if (!USES_DEFAULT_INSTALL_DIR.has(f) && !env.CANAGENT_INSTALL_KEY) {
+    isoDir = fs.mkdtempSync(path.join(os.tmpdir(), "canagent-iso-"));
+    env.CANAGENT_INSTALL_KEY = path.join(isoDir, "install.key");
+  }
+  const r = spawnSync(node, [path.join(HERE, f)], { encoding: "utf8", timeout: 180_000, env });
+  if (isoDir) {
+    try { fs.rmSync(isoDir, { recursive: true, force: true }); } catch { /* Windows locked browser files */ }
+  }
   const out = (r.stdout || "") + (r.stderr || "");
   const p = (out.match(/^PASS /gm) || []).length;
   const fl = (out.match(/^FAIL /gm) || []).length;
@@ -46,7 +58,7 @@ for (const f of files) {
 }
 const dt = ((Date.now() - t0) / 1000).toFixed(1);
 console.log(`\n== SUITE: ${passed}/${files.length} files OK, ${failed} failing, ${crashed} crashed — ${dt}s ==`);
-if (failures.length && !process.argv.includes("--quiet")) {
+if (failures.length) {
   for (const x of failures) {
     console.log(`\n----- ${x.f} (tail) -----`);
     console.log(x.detail);

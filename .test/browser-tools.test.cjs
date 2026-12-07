@@ -36,6 +36,11 @@ const PAGE = `<!doctype html><html><head><title>CanAgent Test Page</title></head
   const url = `http://127.0.0.1:${port}/`;
 
   const ws = fs.mkdtempSync(path.join(os.tmpdir(), "canagent-browser-"));
+  // Isolate Chromium profile per test run so concurrent/sequential suites never
+  // collide on Windows DevToolsActivePort or SingletonLock files.
+  if (!process.env.CANAGENT_INSTALL_KEY) {
+    process.env.CANAGENT_INSTALL_KEY = path.join(ws, ".install-data", "install.key");
+  }
   // engine/cdpEndpoint added by the browser upgrade (2026-11-04) — the test
   // exercises the stealth launch path headlessly
   const tools = makeBrowserTools({ headless: () => true, workspace: () => ws, engine: () => "stealth", cdpEndpoint: () => "http://localhost:9222" });

@@ -363,7 +363,7 @@ export class CdpBrowser {
     if (!WebSocketCtor) throw new ToolError("Node runtime lacks the built-in WebSocket (need Node ≥ 22)");
     fs.mkdirSync(opts.profileDir, { recursive: true });
     const portFile = path.join(opts.profileDir, "DevToolsActivePort");
-    const timeoutMs = opts.startupTimeoutMs ?? 20_000;
+    const timeoutMs = opts.startupTimeoutMs ?? 35_000;
     const b = new CdpBrowser(exe, opts.profileDir);
 
     // ADOPT FIRST: a live instance on this profile is reused as-is — UNLESS
