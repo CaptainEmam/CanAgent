@@ -111,8 +111,7 @@ jobs:
       - name: Install Electron, electron-builder & Intel macOS node-pty prebuild (CI packaging only)
         run: |
           PTY_VER=$(node -p "require('./node_modules/@lydell/node-pty/package.json').version")
-          npm install --no-save --no-audit --no-fund "electron@^35.0.0" "electron-builder@^26.0.0"
-          npm install --no-save --no-audit --no-fund --force "@lydell/node-pty-darwin-x64@${PTY_VER}" || true
+          npm install --no-save --no-audit --no-fund --force "electron@^35.0.0" "electron-builder@^26.0.0" "@lydell/node-pty-darwin-x64@${PTY_VER}"
 
       - name: Package macOS arm64 & x64 .dmg
         env:
