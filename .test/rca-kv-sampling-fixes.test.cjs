@@ -496,7 +496,7 @@ const baseCfg = {
     const { gemmaSystemPrompt } = require("../dist/agent/gemma_prompt.js");
 
     // (14a) toolSchemas emits boolean for allow_full / full / includeHidden & integer for snap_diff from/to
-    const aSchema = new Agent({ ...baseCfg, nativeTools: true }, mkUi());
+    const aSchema = new Agent({ ...baseCfg, nativeTools: true, toolProfile: "all" }, mkUi());
     const schemas = aSchema.toolSchemas();
     const byName = (n) => schemas.find((s) => s.function.name === n)?.function?.parameters?.properties || {};
     assert(byName("read").allow_full?.type === "boolean", "schema: read.allow_full is boolean");
@@ -1188,8 +1188,10 @@ const baseCfg = {
       const s1 = scanSame.admitFinal({ name: "edit", args: { path: "same.py", oldString: "a", newString: "b" } });
       const s2 = scanSame.admitFinal({ name: "edit", args: { path: "same.py", oldString: "c", newString: "d" } });
       const s3 = scanSame.admitFinal({ name: "edit", args: { path: "same.py", oldString: "e", newString: "f" } });
-      assert(s1 === "execute" && s2 === "execute" && s3 === "held",
-        `smart-batch: same-file edits stay capped at 2/round (got ${[s1, s2, s3].join(",")})`);
+      const s4 = scanSame.admitFinal({ name: "edit", args: { path: "same.py", oldString: "g", newString: "h" } });
+      const s5 = scanSame.admitFinal({ name: "edit", args: { path: "same.py", oldString: "i", newString: "j" } });
+      assert(s1 === "execute" && s2 === "execute" && s3 === "execute" && s4 === "execute" && s5 === "held",
+        `smart-batch: same-file edits allow up to 4/round, holding 5th (got ${[s1, s2, s3, s4, s5].join(",")})`);
 
       // Full-file writes stay strictly capped at 2 per round (preserving gemma/loop contract)
       const scanWr = new RoundScanner({

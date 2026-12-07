@@ -17,6 +17,7 @@ import { ToolError, type Tool, type ToolContext } from "../types";
 import { getCwd } from "../runtime";
 import { probeSystemEnv, formatSysEnv, type SysEnv } from "../sysprobe";
 import { extractSpawnPorts, teardownSpawned, pidsListeningOnPort, commandLineMatchesSpawn } from "./teardown";
+import { stopAllManagedProcesses } from "../tools/process-tool";
 import { exec as execShell } from "node:child_process";
 import {
   parseCanonicalPlanFiles,
@@ -144,6 +145,7 @@ const PARALLEL_READ_CONCURRENCY = 8;
 export const PLAN_MODE_BLOCKED_TOOLS = new Set([
   "write",
   "edit",
+  "process",
   "pyrun",
   "spawn_workers",
   "browser_click",
@@ -2075,6 +2077,52 @@ export class Agent {
     return runParallelWorkers({ cfg: this.cfg, cwd: getCwd(), tasks, signal, onStatus: status });
   }
 
+  /** Fast, bounded workspace probe used by `toolProfile: "smart"` to decide
+   *  whether specialized tools (`pyrun`, `ast_read`/`find_symbol`/`find_references`)
+   *  should be advertised on the wire. Always fast (<2ms, depth <= 2, capped). */
+  private probeSmartWorkspace(cwd: string): { isPython: boolean; isLargeCode: boolean } {
+    const IGNORE = new Set([".git", "node_modules", ".canagent", ".sessions", "__pycache__", ".venv", "venv", "dist", "build"]);
+    const CODE_EXTS = new Set([".py", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".go", ".rs", ".java", ".cs", ".cpp", ".c"]);
+    let isPython = false;
+    let codeFiles = 0;
+    let hasHugeFile = false;
+
+    const walkShallow = (dir: string, depth: number) => {
+      let entries: fs.Dirent[];
+      try {
+        entries = fs.readdirSync(dir, { withFileTypes: true });
+      } catch {
+        return;
+      }
+      for (const e of entries) {
+        if (codeFiles > 14 && isPython && hasHugeFile) return;
+        const name = e.name;
+        if (IGNORE.has(name)) continue;
+        const full = path.join(dir, name);
+        if (e.isDirectory()) {
+          if (depth < 2) walkShallow(full, depth + 1);
+          continue;
+        }
+        const low = name.toLowerCase();
+        if (low === "pyproject.toml" || low === "requirements.txt" || low === "setup.py" || low === "pipfile" || low.endsWith(".py")) {
+          isPython = true;
+        }
+        const ext = path.extname(low);
+        if (CODE_EXTS.has(ext)) {
+          codeFiles++;
+          if (!hasHugeFile) {
+            try {
+              // ~28KB is a reliable fast proxy for >800 lines without reading the whole file
+              if (fs.statSync(full).size > 28_000) hasHugeFile = true;
+            } catch { /* ignore */ }
+          }
+        }
+      }
+    };
+    if (cwd) walkShallow(cwd, 0);
+    return { isPython, isLargeCode: codeFiles > 12 || hasHugeFile };
+  }
+
   private toolSchemas(): object[] {
     const argSchema = (k: string, desc: string): Record<string, unknown> => {
       if (/\barray of arrays\b/i.test(desc)) {
@@ -2086,7 +2134,7 @@ export class Agent {
       if (/\barray of\b/i.test(desc)) {
         return { type: "array", items: { type: "string" }, description: desc };
       }
-      if (/^(?:depth|offset|limit|timeout|from|to)$/i.test(k) || /\binteger\b/i.test(desc)) {
+      if (/^(?:depth|offset|limit|timeout|from|to|port|ready_timeout_ms)$/i.test(k) || /\binteger\b/i.test(desc)) {
         return { type: "integer", description: desc };
       }
       if (/^(?:replaceAll|append|allow_full|full|includeHidden)$/i.test(k) || /\bboolean\b/i.test(desc) || /^true\s*=/i.test(desc)) {
@@ -2099,13 +2147,32 @@ export class Agent {
     const hideReview = subMode === "explorer";
     const hideWorkers = subMode !== "parallel";
     const inPlanMode = this.mode === "plan";
+    const smartMode = (this.cfg.toolProfile ?? "smart") === "smart";
+    const smartHidden = new Set<string>();
+    if (smartMode) {
+      // Redundant / specialized tools stay registered in `this.tools` for direct
+      // invocation, while omitted from default wire schemas to cut token overhead
+      // and sharpen tool selection on smaller local models.
+      smartHidden.add("list");
+      smartHidden.add("research");
+      smartHidden.add("snap_diff");
+      smartHidden.add("worktree");
+      const probe = this.probeSmartWorkspace(getCwd());
+      if (!probe.isPython) smartHidden.add("pyrun");
+      if (!probe.isLargeCode) {
+        smartHidden.add("ast_read");
+        smartHidden.add("find_symbol");
+        smartHidden.add("find_references");
+      }
+    }
     return [...this.tools.values()]
       .filter((t) =>
         !t.spec.internal &&
         (!inPlanMode || !PLAN_MODE_BLOCKED_TOOLS.has(t.spec.name)) &&
         (!hideWorkflows || !WORKFLOW_LIFECYCLE_TOOLS.has(t.spec.name)) &&
         (!hideReview || t.spec.name !== "review") &&
-        (!hideWorkers || t.spec.name !== "spawn_workers"),
+        (!hideWorkers || t.spec.name !== "spawn_workers") &&
+        !smartHidden.has(t.spec.name),
       )
       .map((t) => ({
       type: "function",
@@ -5374,6 +5441,12 @@ export class Agent {
     const spawned = new Map(this.spawnedPorts);
     this.spawnedPorts.clear();
     this.deniedApprovalsTurn.clear();
+    try {
+      const procSummary = await stopAllManagedProcesses();
+      if (procSummary) this.ui.warn(procSummary);
+    } catch {
+      /* teardown must never break the turn */
+    }
     if (spawned.size === 0) return;
     try {
       const summary = await teardownSpawned(spawned);

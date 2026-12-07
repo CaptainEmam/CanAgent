@@ -73,6 +73,12 @@ export interface AgentConfig {
    *  opts into the legacy `<mtool>` text protocol (for older backends without
    *  `--jinja` / tool support, and legacy text-protocol tests). */
   nativeTools?: boolean;
+  /** Tool-schema exposure profile for native tool_calls:
+   *  - "smart" (default): exposes the ~12 sharp core tools + conditional tools
+   *    (pyrun on Python repos, AST/symbol nav on large repos, plus active
+   *    plugins/subagents), cutting wire schema bloat ~40% for local models.
+   *  - "all": exposes every registered non-internal tool schema unconditionally. */
+  toolProfile?: "smart" | "all";
   /** Per-round generation ceiling for NATIVE-tools requests. MUST stay well
    *  below the serving --contextsize: proven live (KoboldCpp, ctx 16384) that
    *  a 32768 request triggers "max_length near max_context_length" — the
@@ -174,6 +180,12 @@ export interface RolesConfig {
 export interface Config {
   /** Wire protocol — see AgentConfig.nativeTools. DEFAULT = native tool_calls. */
   nativeTools?: boolean;
+  /** Tool-schema exposure profile for native tool_calls:
+   *  - "smart" (default): exposes the ~12 sharp core tools + conditional tools
+   *    (pyrun on Python repos, AST/symbol nav on large repos, plus active
+   *    plugins/subagents), cutting wire schema bloat ~40% for local models.
+   *  - "all": exposes every registered non-internal tool schema unconditionally. */
+  toolProfile?: "smart" | "all";
   /** Browser engine settings — see BrowserConfig. */
   browser?: BrowserConfig;
   /** Per-round generation ceiling for NATIVE-tools requests. See AgentConfig. */
@@ -333,6 +345,7 @@ export const DEFAULTS: Config = {
   goalAnchorV2: true,
   objectiveGuard: false,
   semanticEdit: false,
+  toolProfile: "smart",
   workspace: "",
   lang: "en",
   theme: "system",

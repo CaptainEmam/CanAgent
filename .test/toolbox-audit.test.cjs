@@ -57,19 +57,23 @@ const wrap = (p) => async (fn) => {
     assert(!secret.output.includes("sk-secret-123") && secret.output.includes("[REDACTED]"), "read e) .env secret value REDACTED (key stays visible)");
     assert(secret.output.includes("DB_HOST=localhost"), "read e2) .env non-secret lines stay readable");
 
-    /* AST_READ GATE (mechanical): >300 lines whole-file reads are refused */
+    /* AST_READ GATE (mechanical): >800 lines whole-file reads are refused; <=800 lines read whole */
+    const medFile = path.join(WS, "medium.py");
+    fs.writeFileSync(medFile, Array.from({ length: 400 }, (_, k) => `# line ${k + 1}`).join("\n"), "utf8");
+    const medOk = await T.read.run({ path: "medium.py" }, ctx);
+    assert(medOk.output.includes("line 400"), "read f0) 400-line file reads whole without refusal (limit=800)");
     const bigFile = path.join(WS, "hundreds.py");
-    fs.writeFileSync(bigFile, Array.from({ length: 320 }, (_, k) => `# line ${k + 1}`).join("\n"), "utf8");
+    fs.writeFileSync(bigFile, Array.from({ length: 820 }, (_, k) => `# line ${k + 1}`).join("\n"), "utf8");
     const refused = await wrap()(async () => T.read.run({ path: "hundreds.py" }, ctx));
     assert(!refused.ok && refused.e.message.includes("REFUSED") && refused.e.message.includes("ast_read FIRST"),
-      "read f) >300-line whole-file read REFUSED with the ast_read-first demand");
+      "read f) >800-line whole-file read REFUSED with the ast_read-first demand");
     assert(refused.e.message.includes("allow_full"), "read f2) the refusal names the explicit allow_full escape");
     const allowed = await T.read.run({ path: "hundreds.py", allow_full: true }, ctx);
-    assert(allowed.output.includes("line 320"), "read g) allow_full: true → the whole file reads");
-    const windowed = await T.read.run({ path: "hundreds.py", offset: 310, limit: 5 }, ctx);
-    assert(windowed.output.includes("line 312"), "read h) offset/limit reads stay open (targeted windows)");
+    assert(allowed.output.includes("line 820"), "read g) allow_full: true → the whole file reads");
+    const windowed = await T.read.run({ path: "hundreds.py", offset: 810, limit: 5 }, ctx);
+    assert(windowed.output.includes("line 812"), "read h) offset/limit reads stay open (targeted windows)");
     const small = await T.read.run({ path: "arabic.py" }, ctx);
-    assert(small.output.includes("تعليق عربي"), "read i) small files (<300 lines) read whole as before");
+    assert(small.output.includes("تعليق عربي"), "read i) small files (<800 lines) read whole as before");
   }
 
   /* ── EDIT ── */

@@ -26,9 +26,9 @@ export interface DeferredResult {
  *  (moved VERBATIM from agent.ts) */
 export function batchHeldNote(call: ParsedToolCall): string {
   return (
-    `[batching law] This ${call.name} call was NOT executed this round (at most 2 file writes/edits run per round). ` +
-    `The file was NOT created or modified by this call. Work in small verified batches: ` +
-    `re-issue the remaining calls in the NEXT round, and run the tests (or a quick python -c import check) between batches. ` +
+    `[batching law] This ${call.name} call was NOT executed this round (at most 2 full-file writes or 4 edits run per round). ` +
+    `The file was NOT created or modified by this call. For multiple edits in the same file, pass edits:[{oldString,newString},...] in ONE edit call; ` +
+    `otherwise re-issue the remaining calls in the NEXT round. ` +
     `Held call: ${call.name} ${JSON.stringify(call.args?.path ?? "")}`
   );
 }
@@ -80,9 +80,8 @@ export class RoundScanner {
 
   /** Smart mutating batching law:
    *  - Full-file `write` stays capped at 2/round (prevents giant truncated dumps).
-   *  - Surgical `edit` allows up to 4 distinct files/round (at most 2 edits to
-   *    the SAME file, and at most 4 total mutating calls/round) so multi-file
-   *    refactors don't waste extra LLM round-trips. */
+   *  - Surgical `edit` allows up to 4 calls/round (same file or distinct files),
+   *    and multiple edits in one file can also be batched atomically via `edits: [...]`. */
   private canAdmitMutation(call: ParsedToolCall): boolean {
     if (!this.deps.supervisorGuards) return true;
     const isWrite = call.name === "write";
@@ -92,9 +91,6 @@ export class RoundScanner {
       if (this.writesExecuted >= 2 || this.mutatingExecuted >= 2) return false;
       return true;
     }
-    const target = typeof call.args.path === "string" ? call.args.path.trim().replace(/\\/g, "/").toLowerCase() : "";
-    const sameFileCount = target ? (this.perFileEdits.get(target) ?? 0) : 0;
-    if (sameFileCount >= 2) return false;
     if (this.mutatingExecuted >= 4) return false;
     return true;
   }

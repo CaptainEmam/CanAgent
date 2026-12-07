@@ -6,6 +6,7 @@ import { loadLedger, findLastGreen } from "../snapledger";
 import { diffSnapshots } from "../snapshot";
 import { classifyBashCommand, classifyPythonCode } from "./bashguard";
 import { isAstSupportedPath } from "./ast-indexer";
+import { processTool, stopAllManagedProcesses } from "./process-tool";
 import fs from "node:fs";
 import fsp from "node:fs/promises";
 import path from "node:path";
@@ -747,6 +748,8 @@ export function pySyntaxCheck(content: string, cwd?: string): Promise<string | n
 
 /* ────────────────────────────────── tools ────────────────────────────────── */
 
+export const READ_DIRECT_MAX_LINES = 800;
+
 const readTool: Tool = {
   spec: {
     name: "read",
@@ -754,8 +757,8 @@ const readTool: Tool = {
       "Read a text file. Returns numbered lines (`   N: text` — the numbers are reference decoration, NEVER part of the file: do not copy them into edit oldString) " +
       "followed by ONE metadata line `[file: N lines total]` (also decoration — NEVER copy it into edit oldString). " +
       "The metadata line is the AUTHORITATIVE line count — never recount it visually. Use `offset`/`limit` (units: lines) for big files. Prefer over bash `cat`. " +
-      "When reading a region with offset/limit, request a full function or class context in one call (e.g. limit: 120-250) instead of nibbling 10-30 lines across multiple rounds. " +
-      "For files larger than 300 lines, you MUST call ast_read FIRST to get the table of contents, then read only the specific function or lines you need. Do not read the whole large file.",
+      "When reading a region with offset/limit, request a full function or class context in one call (e.g. limit: 150-300) instead of nibbling 10-30 lines across multiple rounds. " +
+      "For files larger than 800 lines, you MUST call ast_read FIRST to get the table of contents, then read only the specific function or lines you need. Do not read the whole large file.",
     parameters: {
       path: "File path, absolute or relative to project root",
       offset: "1-based line number to start from (optional)",
@@ -786,11 +789,11 @@ const readTool: Tool = {
     const allowFull = args.allow_full === true || (typeof args.allow_full === "string" && args.allow_full.trim().toLowerCase() === "true");
     if (!args.offset && args.limit === undefined && !allowFull) {
       const lineCount = content.split("\n").length;
-      if (lineCount > 300) {
+      if (lineCount > READ_DIRECT_MAX_LINES) {
         const chunkHint =
-          lineCount <= 550
-            ? ` (e.g. offset=1, limit=250 then offset=251, limit=${lineCount - 250})`
-            : " (use wide windows: limit=150-250, NOT tiny 10-30 line slices)";
+          lineCount <= 1200
+            ? ` (e.g. offset=1, limit=400 then offset=401, limit=${lineCount - 400})`
+            : " (use wide windows: limit=200-400, NOT tiny 10-30 line slices)";
         if (isAstSupportedPath(abs)) {
           throw new ToolError(
             `REFUSED: ${p} is ${lineCount} lines. You MUST call ast_read FIRST to get the TOC, ` +
@@ -1179,23 +1182,36 @@ async function editImplUnlocked(abs: string, p: string, oldStr: string, newStr: 
       );
     }
 
-    // Whitespace / indentation / CRLF mismatch recovery
-    const norm = (s: string) => s.replace(/\r\n/g, "\n").replace(/[ \t]+/g, " ").trim();
+    // Whitespace / indentation / CRLF mismatch recovery (per-line normalized so
+    // multiline indented blocks match cleanly, guarded by ambiguity check + findWsTransform)
+    const norm = (s: string) =>
+      s
+        .replace(/\r\n/g, "\n")
+        .split("\n")
+        .map((l) => l.replace(/[ \t]+/g, " ").trim())
+        .join("\n");
     const oldNorm = norm(oldStr);
     const contentLines = content.replace(/\r\n/g, "\n").split("\n");
     const oldLines = oldStr.replace(/\r\n/g, "\n").split("\n");
     const oldLinesCount = oldLines.length;
 
-    let matchLineIdx = -1;
-    let wsWindow = "";
+    const wsMatches: Array<{ line: number; window: string }> = [];
     for (let i = 0; i <= contentLines.length - oldLinesCount; i++) {
       const window = contentLines.slice(i, i + oldLinesCount).join("\n");
       if (norm(window) === oldNorm) {
-        wsWindow = window;
-        matchLineIdx = i + 1;
-        break;
+        wsMatches.push({ line: i + 1, window });
+        if (wsMatches.length >= 6) break;
       }
     }
+    if (wsMatches.length > 1) {
+      const linesList = wsMatches.map((m) => `L${m.line}`).join(", ");
+      throw new ToolError(
+        `oldString matched ${wsMatches.length}${wsMatches.length >= 6 ? "+" : ""} locations in ${p} modulo whitespace (${linesList}) — ambiguous fuzzy match refused. ` +
+          "Include 2–3 surrounding lines in oldString to identify the exact target, or pass replaceAll: true. Nothing was modified.",
+      );
+    }
+    const matchLineIdx = wsMatches.length === 1 ? wsMatches[0].line : -1;
+    const wsWindow = wsMatches.length === 1 ? wsMatches[0].window : "";
 
     // WHITESPACE AUTO-APPLY (session RCA 06/11: every whitespace mismatch was
     // an ERROR round — ~90s each — while the match itself was proven).
@@ -1494,17 +1510,195 @@ const writeTool: Tool = {
   },
 };
 
+/** Atomic multi-edit core: applies an ordered array of `{oldString, newString, replaceAll?}`
+ *  replacements to ONE file under a single `withFileLock` and a single `atomicWrite`.
+ *  If any entry fails (not found, ambiguous, no-op, or secret violation), NOTHING is
+ *  written to disk and the error names the exact failing edit index (1-based). */
+interface BatchEditSpec {
+  oldString: string;
+  newString: string;
+  replaceAll?: boolean;
+}
+
+function batchEditImpl(abs: string, p: string, rawEdits: unknown[], cwd?: string): Promise<ToolResult> {
+  return withFileLock(abs, () => batchEditImplUnlocked(abs, p, rawEdits, cwd));
+}
+
+async function batchEditImplUnlocked(abs: string, p: string, rawEdits: unknown[], cwd?: string): Promise<ToolResult> {
+  const shadow = dependencyShadowError(p);
+  if (shadow) throw new ToolError(shadow);
+  const hook = globalHookError(p);
+  if (hook) throw new ToolError(hook);
+
+  const edits: BatchEditSpec[] = [];
+  for (let i = 0; i < rawEdits.length; i++) {
+    const raw = rawEdits[i] as Record<string, unknown> | null | undefined;
+    if (!raw || typeof raw !== "object") {
+      throw new ToolError(`EDIT REJECTED: edits[${i}] must be an object {oldString, newString}. Nothing was modified.`);
+    }
+    const oldString = typeof raw.oldString === "string" ? raw.oldString : "";
+    const newString = typeof raw.newString === "string" ? raw.newString : undefined;
+    if (!oldString) {
+      throw new ToolError(`EDIT REJECTED: edits[${i}] is missing a non-empty "oldString". Nothing was modified.`);
+    }
+    if (newString === undefined) {
+      throw new ToolError(`EDIT REJECTED: edits[${i}] is missing "newString". Nothing was modified.`);
+    }
+    if (oldString === newString) {
+      throw new ToolError(`EDIT NO-OP: edits[${i}] has identical oldString and newString. Nothing was modified.`);
+    }
+    const secErr = hardcodedSecretError(p, newString);
+    if (secErr) throw new ToolError(secErr);
+    edits.push({ oldString, newString, replaceAll: raw.replaceAll === true });
+  }
+
+  let original: string;
+  try {
+    original = await fsp.readFile(abs, "utf8");
+  } catch (e) {
+    const code = (e as NodeJS.ErrnoException).code;
+    if (code === "EBUSY" || code === "EACCES" || code === "EPERM") {
+      throw new ToolError(`EDIT FAILED: "${p}" is locked by another process (read denied: ${code}). Nothing was modified.`);
+    }
+    throw new ToolError(`File not found: ${p}`);
+  }
+  if (original.includes("\uFFFD")) {
+    throw new ToolError(`EDIT REFUSED: ${p} is not valid UTF-8 (contains replacement characters). Nothing was modified.`);
+  }
+
+  const crlfFile = /\r\n/.test(original);
+  const crlfCount0 = (original.match(/\r\n/g) || []).length;
+  const lfCount0 = (original.match(/(^|[^\r])\n/g) || []).length;
+  const strictIndent = isIndentSensitive(abs);
+  const norm = (s: string) =>
+    s
+      .replace(/\r\n/g, "\n")
+      .split("\n")
+      .map((l) => l.replace(/[ \t]+/g, " ").trim())
+      .join("\n");
+
+  let current = original;
+  let totalReplacements = 0;
+  let fuzzyApplied = 0;
+
+  for (let ei = 0; ei < edits.length; ei++) {
+    let oldStr = edits[ei].oldString;
+    let newStr = edits[ei].newString;
+    const replaceAll = edits[ei].replaceAll === true;
+
+    if (!current.includes(oldStr) && crlfFile && oldStr.includes("\n")) {
+      const crlfOld = oldStr.replace(/\r?\n/g, "\r\n");
+      if (current.includes(crlfOld)) {
+        oldStr = crlfOld;
+        newStr = newStr.replace(/\r?\n/g, "\r\n");
+      }
+    }
+    if (!current.includes(oldStr) && oldStr.endsWith("\n") && current.endsWith(oldStr.slice(0, -1))) {
+      oldStr = oldStr.slice(0, -1);
+    }
+    if (crlfCount0 > 0 && lfCount0 === 0 && newStr.includes("\n")) newStr = newStr.replace(/\r?\n/g, "\r\n");
+    else if (lfCount0 > 0 && crlfCount0 === 0 && newStr.includes("\r\n")) newStr = newStr.replace(/\r\n/g, "\n");
+
+    let count = 0;
+    let idx = 0;
+    while (true) {
+      const pos = current.indexOf(oldStr, idx);
+      if (pos === -1) break;
+      count++;
+      if (!replaceAll && count > 1) break;
+      idx = pos + oldStr.length;
+    }
+
+    if (count > 1 && !replaceAll) {
+      throw new ToolError(
+        `EDIT FAILED at edits[${ei}] in ${p}: oldString matched multiple times — include more surrounding context or set replaceAll: true. Nothing was modified.`,
+      );
+    }
+
+    if (count >= 1) {
+      current = replaceAll ? current.split(oldStr).join(newStr) : current.replace(oldStr, newStr);
+      totalReplacements += count;
+      continue;
+    }
+
+    // Exact miss -> line-number / metadata checks + unique fuzzy whitespace fallback
+    if (/^\s*\d{1,5}:\s/m.test(oldStr)) {
+      throw new ToolError(
+        `EDIT FAILED at edits[${ei}] in ${p}: oldString contains read-output line numbers (\`   N: \`). Strip them and retry. Nothing was modified.`,
+      );
+    }
+    if (/\[file: \d+ lines? total\]/.test(oldStr)) {
+      throw new ToolError(
+        `EDIT FAILED at edits[${ei}] in ${p}: oldString contains the read metadata line \`[file: N lines total]\`. Strip it and retry. Nothing was modified.`,
+      );
+    }
+
+    const oldNorm = norm(oldStr);
+    const contentLines = current.replace(/\r\n/g, "\n").split("\n");
+    const oldLines = oldStr.replace(/\r\n/g, "\n").split("\n");
+    const wsMatches: Array<{ line: number; window: string }> = [];
+    for (let i = 0; i <= contentLines.length - oldLines.length; i++) {
+      const win = contentLines.slice(i, i + oldLines.length).join("\n");
+      if (norm(win) === oldNorm) {
+        wsMatches.push({ line: i + 1, window: win });
+        if (wsMatches.length >= 6) break;
+      }
+    }
+    if (wsMatches.length > 1) {
+      const linesList = wsMatches.map((m) => `L${m.line}`).join(", ");
+      throw new ToolError(
+        `EDIT FAILED at edits[${ei}] in ${p}: oldString matched ${wsMatches.length} locations modulo whitespace (${linesList}) — ambiguous match refused. Nothing was modified.`,
+      );
+    }
+    if (wsMatches.length === 1) {
+      const m = wsMatches[0];
+      const transform = findWsTransform(oldLines, m.window.split("\n"));
+      const tf: ((line: string) => string | null) | null = !strictIndent ? (line: string) => line : transform;
+      const newLinesRaw = newStr.replace(/\r\n/g, "\n").split("\n");
+      const applied = tf ? newLinesRaw.map((l) => tf(l)) : null;
+      if (applied && applied.every((l): l is string => l !== null)) {
+        const origLines = current.split("\n");
+        const wIdx = m.line - 1;
+        const sep = (origLines[wIdx] ?? "").endsWith("\r") ? "\r" : "";
+        const inserted = applied.map((l, k) => (k === applied.length - 1 ? l : l + sep)).join("\n");
+        current = [...origLines.slice(0, wIdx), inserted, ...origLines.slice(wIdx + oldLines.length)].join("\n");
+        totalReplacements++;
+        fuzzyApplied++;
+        continue;
+      }
+    }
+    throw new ToolError(
+      `EDIT FAILED at edits[${ei}] in ${p}: oldString not found (${JSON.stringify(oldStr.slice(0, 80))}). No edits in this batch were written to disk.`,
+    );
+  }
+
+  await atomicWrite(abs, current);
+  const nowLines = countLines(current);
+  let meta;
+  try { meta = diffForEdit(original, current, 1, 1); } catch { meta = undefined; }
+  let lintNote: string | null = null;
+  try { lintNote = await postWriteLint(abs, cwd ?? path.dirname(abs)); } catch { /* best-effort */ }
+  const wsNote = fuzzyApplied > 0 ? `, ${fuzzyApplied} whitespace auto-corrected` : "";
+  return {
+    output:
+      `Edited ${p}: ${totalReplacements} replacement(s) across ${edits.length} atomic edit(s) (now ${nowLines} lines${wsNote})` +
+      (lintNote ? `\n${lintNote}` : ""),
+    meta,
+  };
+}
+
 const editTool: Tool = {
   spec: {
     name: "edit",
     description:
-      "Find and replace exact text inside a file. Finds `oldString` verbatim and replaces it with `newString`. " +
-      "By default it must match exactly once — include surrounding code to disambiguate, or set replaceAll=true. " +
-      "oldString must be the RAW file text — read output line numbers (`   N: `) are decoration and must not be copied.",
+      "Find and replace text inside a file. For a single change, pass `oldString` and `newString`. " +
+      "For multiple edits in the same file, pass `edits: [{oldString, newString, replaceAll?}, ...]` to apply them ALL atomically in ONE call. " +
+      "Each match must be unique unless `replaceAll=true`. oldString must be RAW file text (no `   N: ` line numbers).",
     parameters: {
       path: "File path",
-      oldString: "Exact text to find (verbatim, keep original indentation, no line-number prefixes)",
-      newString: "Replacement text",
+      oldString: "Exact text to find (optional when edits is provided; verbatim, no line-number prefixes)",
+      newString: "Replacement text (optional when edits is provided)",
+      edits: "Optional array of {oldString, newString, replaceAll?} objects to apply atomically to this file in one call",
       replaceAll: "Optional boolean, replace every occurrence",
       anchor: "Optional symbol name (semantic edit, when enabled): constrains the replacement INSIDE that function/class — e.g. \"Calculator.compute\"",
     },
@@ -1513,9 +1707,12 @@ const editTool: Tool = {
   run: async (args, ctx) => {
     rescueArgs(args);
     const p = str(args, "path");
+    const abs = await resolveMutableInCwd(ctx, p);
+    if (Array.isArray(args.edits) && args.edits.length > 0) {
+      return batchEditImpl(abs, p, args.edits, ctx.cwd);
+    }
     const newStr = str(args, "newString", false);
     const replaceAll = args.replaceAll === true;
-    const abs = await resolveMutableInCwd(ctx, p);
     // EDIT WITHOUT oldString (live session 29/10 23:25: "Missing required
     // parameter" burned a round the model then fixed with write). Lift the
     // clear intent: an edit on a NON-EXISTENT file with replacement text is
@@ -1528,7 +1725,7 @@ const editTool: Tool = {
       }
       throw new ToolError(
         exists
-          ? `EDIT REJECTED: "oldString" is missing — the edit tool replaces EXISTING text. To create/replace the whole file use the write tool with {"path":"${p}","content":"<full text>"}. Your file was NOT modified.`
+          ? `EDIT REJECTED: "oldString" is missing — the edit tool replaces EXISTING text (or pass edits:[{oldString,newString},...]). To create/replace the whole file use the write tool with {"path":"${p}","content":"<full text>"}. Your file was NOT modified.`
           : `EDIT REJECTED: file ${p} does not exist and there is nothing to replace. To create it use the write tool with {"path":"${p}","content":"<full text>"}.`,
       );
     }
@@ -2684,7 +2881,7 @@ const astReadTool: Tool = {
     name: "ast_read",
     description:
       "Semantic table-of-contents for a code file (tree-sitter AST; falls back to regex). " +
-      "Returns every function/class/method with its line range and signature — THE primary tool for ANY file over 300 lines: " +
+      "Returns every function/class/method with its line range and signature — THE primary tool for ANY file over 800 lines: " +
       "the TOC costs ~20 lines instead of reading hundreds, saving tokens and time on every navigation and edit. " +
       "After the TOC, use `symbol` (or `read` with offset/limit) for just the target function — never read the whole large file. READ-ONLY.",
     parameters: {
@@ -3039,8 +3236,8 @@ export const worktreeTool: Tool = {
   },
 };
 
-export const TOOLS: Tool[] = [readTool, writeTool, editTool, listTool, globTool, grepTool, walkTool, bashTool, runTestsTool, diagnosticsTool, findSymbolTool, findReferencesTool, worktreeTool, snapDiffTool, researchTool, astReadTool, planTool, exploreTool, reviewTool, spawnWorkersTool, ...workflowTools];
-export { pyrunTool, researchTool };
+export const TOOLS: Tool[] = [readTool, writeTool, editTool, listTool, globTool, grepTool, walkTool, bashTool, processTool, runTestsTool, diagnosticsTool, findSymbolTool, findReferencesTool, worktreeTool, snapDiffTool, researchTool, astReadTool, planTool, exploreTool, reviewTool, spawnWorkersTool, ...workflowTools];
+export { pyrunTool, researchTool, processTool, stopAllManagedProcesses };
 
 export function toolSpecifications(extra: readonly import("../types").Tool[] = []): string {
   const render = (t: import("../types").Tool): string => {
