@@ -233,8 +233,9 @@ export function makeBrowserTools(opts: BrowserToolOpts): Tool[] {
         "file to an <input type=\"file\"> (file_path). Optionally click element [ref=N] first to focus it " +
         "(recommended for inputs). Set submit=true to press Enter after typing.",
       parameters: {
-        text: "text to type, or option value/label when select=true (optional when file_path is set)",
+        text: "text to type (pass empty string \"\" to clear the input), or option value/label when select=true (optional when file_path or clear=true is set)",
         ref: "[ref=N] of the target input/select/file element (optional)",
+        clear: "true to clear the input field without typing new text (optional; equivalent to text=\"\")",
         submit: "true to press Enter after typing (optional)",
         append: "true to append to existing input value instead of clearing the field first (optional; default false)",
         select: "true to choose a matching <option> inside the <select> at [ref=N] (optional)",
@@ -271,8 +272,12 @@ export function makeBrowserTools(opts: BrowserToolOpts): Tool[] {
         return { output: `attached file "${path.basename(resolved)}" to [${n}] — run browser_snapshot to observe.` };
       }
 
-      const text = String(args.text ?? "");
-      if (!text) return { output: "ERROR: browser_type needs {\"text\":\"…\"} (or {\"file_path\":\"…\",\"ref\":N})" };
+      const wantClearOnly = args.clear === true || args.clear === "true" || args.text === "";
+      const hasTextArg = args.text !== undefined && args.text !== null;
+      const text = hasTextArg ? String(args.text) : "";
+      if (!wantClearOnly && !text) {
+        return { output: "ERROR: browser_type needs {\"text\":\"…\"} (pass text:\"\" or clear:true to clear an input, or {\"file_path\":\"…\",\"ref\":N})" };
+      }
 
       // Dropdown selection (<select>)
       if (args.select === true) {
@@ -316,13 +321,13 @@ export function makeBrowserTools(opts: BrowserToolOpts): Tool[] {
         // Package 18 Phase C: clear pre-filled inputs (e.g. <input type="number" value="1">)
         // before typing by default so typing "3" produces "3" instead of "13".
         // Pass append=true to keep existing text and append at the cursor.
-        if (!append) {
+        if (!append || wantClearOnly) {
           await b.eval(
             sessionId,
-            "(()=>{const el=document.activeElement;if(!el)return;if(el instanceof HTMLInputElement||el instanceof HTMLTextAreaElement){const proto=el instanceof HTMLTextAreaElement?HTMLTextAreaElement.prototype:HTMLInputElement.prototype;const desc=Object.getOwnPropertyDescriptor(proto,'value');if(desc&&desc.set)desc.set.call(el,'');else el.value='';el.dispatchEvent(new Event('input',{bubbles:true}));}else if(el.isContentEditable){document.execCommand('selectAll',false);document.execCommand('delete',false);}})()",
+            "(()=>{const el=document.activeElement;if(!el)return;if(el instanceof HTMLInputElement||el instanceof HTMLTextAreaElement){const proto=el instanceof HTMLTextAreaElement?HTMLTextAreaElement.prototype:HTMLInputElement.prototype;const desc=Object.getOwnPropertyDescriptor(proto,'value');if(desc&&desc.set)desc.set.call(el,'');else el.value='';el.dispatchEvent(new Event('input',{bubbles:true}));el.dispatchEvent(new Event('change',{bubbles:true}));}else if(el.isContentEditable){document.execCommand('selectAll',false);document.execCommand('delete',false);}})()",
           );
         }
-        await b.insertText(sessionId, text);
+        if (text.length > 0) await b.insertText(sessionId, text);
         // Read back the real active element & resulting value (F12-redacted for
         // sensitive fields) BEFORE optional Enter/submit clears or navigates the form.
         const info = await b.eval<{
@@ -347,11 +352,16 @@ export function makeBrowserTools(opts: BrowserToolOpts): Tool[] {
         const valNote = typeInfo.sensitive
           ? " (value redacted)"
           : ` (value=${JSON.stringify(typeInfo.value)})`;
+        if (text.length === 0) {
+          return {
+            output: `cleared ${typeInfo.desc}${valNote}${submit ? " + Enter" : ""}.`,
+          };
+        }
         return {
           output: `typed ${text.length} chars into ${typeInfo.desc}${valNote}${submit ? " + Enter" : ""}.`,
         };
       }
-      return { output: `typed ${text.length} chars${submit ? " + Enter" : ""}.` };
+      return { output: text.length === 0 ? `cleared input${submit ? " + Enter" : ""}.` : `typed ${text.length} chars${submit ? " + Enter" : ""}.` };
     },
   });
 

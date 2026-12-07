@@ -418,6 +418,37 @@ export function lintWindowsCommand(command: string): string | null {
   return lintWindowsCommandWith((n) => unixToolCache.get(n) === true, command);
 }
 
+/** Session 88 deep RCA (Fix #5): reject bare foreground blocking dev-server
+ *  commands (`python -m http.server`, `flask run`, `uvicorn`, `vite`, `npm run dev`,
+ *  `next dev`) that would hang bash until timeout and leave zombie listeners.
+ *  Backgrounded invocations (`start /b`, `Start-Process`, `nohup`, trailing `&`)
+ *  and `--help`/`--version` probes pass untouched. */
+export function lintForegroundServerCommand(command: string): string | null {
+  const cmd = (command ?? "").trim();
+  if (!cmd || /(?:--help|--version|\s-[hV]\b)/i.test(cmd)) return null;
+  // Already backgrounded (Windows `start /b`, PowerShell `Start-Process`, POSIX `nohup` or trailing `&`)
+  if (
+    /\bstart\s+(?:""\s+)?\/b\b/i.test(cmd) ||
+    /\bStart-Process\b/i.test(cmd) ||
+    /\bnohup\b/i.test(cmd) ||
+    /(?:^|[^&])&\s*$/.test(cmd)
+  ) {
+    return null;
+  }
+  const blocking =
+    /(?:^|(?:&&|\|\||[;&])\s*)(?:(?:python(?:3(?:\.\d+)?)?|py)\s+-m\s+(?:http\.server|flask\s+run|uvicorn)\b|(?:flask\s+run|uvicorn|gunicorn)\b|(?:npx\s+)?(?:vite|next\s+dev)\b(?!\s+build\b)|(?:npm|pnpm|yarn)\s+(?:run\s+)?dev\b)/i.exec(
+      cmd,
+    );
+  if (!blocking) return null;
+  const matched = blocking[0].replace(/^(?:&&|\|\||[;&])\s*/, "").trim();
+  return (
+    `ERROR: REJECTED: foreground blocking server command ("${matched}") would hang bash until timeout and leave a zombie port listener, so it was NOT executed.\n` +
+    (process.platform === "win32"
+      ? `Start it in the background on Windows with: start /b ${matched} ... (then verify via browser_navigate or curl, and stop its exact PID with taskkill /F /PID <pid> when done).`
+      : `Start it in the background with: ${matched} ... > /dev/null 2>&1 & (then verify via browser_navigate or curl, and kill its exact PID when done).`)
+  );
+}
+
 export interface TrailingLineSlice {
   baseCommand: string;
   mode: "head" | "tail";
@@ -1858,6 +1889,8 @@ const bashTool: Tool = {
     const execCommand = trailingSlice ? trailingSlice.baseCommand : command;
     const lint = lintWindowsCommand(execCommand);
     if (lint) throw new ToolError(lint);
+    const fgLint = lintForegroundServerCommand(execCommand);
+    if (fgLint) throw new ToolError(fgLint);
     if (/\bgit\s+commit\b/i.test(execCommand) && HARDCODED_LIVE_SECRET_RE.test(execCommand)) {
       throw new ToolError(
         "REFUSED (SECRET GUARD): Never include a live API key or secret in a git commit message. Remove the secret from the commit message and retry.",

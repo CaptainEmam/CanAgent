@@ -3318,10 +3318,17 @@ export class Agent {
         const resetTotalFailStreak = !(isNarrowVerifyCall && this.failedTestFilesTurn.size > 0);
         const errorFp = allFailed ? extractErrorFingerprint(roundOutputs) : "";
         const passedCount = failedVerifyCall ? extractPassedCount(roundOutputs) : null;
+        const browserVerifiedThisRound =
+          this.failedTestFilesTurn.size === 0 &&
+          roundCalls.some(
+            (c, i) =>
+              (c.name === "browser_snapshot" && /\[DOM HEALTH\] OK/i.test(roundOutputs[i] ?? "")) ||
+              (c.name === "browser_assert" && /ASSERT PASS/i.test(roundOutputs[i] ?? "")),
+          );
         const rfVerdict = guards.roundFailure.observe(
           sig,
           allFailed,
-          verifiedThisRound,
+          verifiedThisRound || browserVerifiedThisRound,
           errorFp,
           resetTotalFailStreak,
           inRedPhaseForGuard,
@@ -3512,6 +3519,7 @@ export class Agent {
         }
         // Track passing test/script files and clear them from failedTestFilesTurn
         const executedPassKeys = new Set<string>();
+        let ranFullRunner = false;
         let ranBroadSuite = false;
         for (let i = 0; i < roundCalls.length; i++) {
           const c = roundCalls[i];
@@ -3521,17 +3529,29 @@ export class Agent {
             if (typeof c.args.path === "string" && c.args.path.trim()) {
               executedPassKeys.add(this.relPlanKey(c.args.path));
             } else {
+              ranFullRunner = true;
               ranBroadSuite = true;
             }
           } else if (c.name === "bash" && typeof c.args.command === "string") {
             const keys = this.extractCommandScriptKeys(c.args.command);
             for (const k of keys) executedPassKeys.add(k);
+            const isNarrowFilter = /(?:::|\s-k\s)/.test(c.args.command);
             if (
               keys.length === 0 &&
               /\b(?:pytest|py\.test|unittest\s+discover|npm\s+(?:run\s+)?test|vitest|jest|mocha|go\s+test|cargo\s+test|compileall)\b/i.test(
                 c.args.command,
               )
             ) {
+              ranFullRunner = true;
+              ranBroadSuite = true;
+            } else if (
+              !isNarrowFilter &&
+              keys.length > 0 &&
+              keys.every((k) => this.isTestFileKey(k))
+            ) {
+              // Session 88 deep RCA (Fix #3c): a standalone test suite script
+              // (e.g. `python test_verify.py` passing 33/33) promotes tested
+              // project files (while still never auto-promoting other unrun test files).
               ranBroadSuite = true;
             }
           }
@@ -3625,6 +3645,7 @@ export class Agent {
                 continue;
               }
               if (this.isScriptFileKey(pe.key) && !wasExecutedAndPassed(pe.key)) continue;
+              if (!ranFullRunner && this.isTestFileKey(pe.key) && !wasExecutedAndPassed(pe.key)) continue;
               if (hasFailedKey(pe.key)) continue;
               if (!markedRel.has(pe.key)) {
                 filesToMarkDone.push(pe.path);
@@ -3707,8 +3728,36 @@ export class Agent {
         this.suppressThinkingSticky = false;
         guards.liftFreezes();
         if (this.failedTestFilesTurn.size === 0 && !this.reviewerIssueOpen) {
+          const uiDonePaths: string[] = [...this.filesWrittenTurn];
           for (const f of this.filesWrittenTurn) this.verifiedFiles.add(f);
-          this.markTaskFilesDone(this.filesWrittenTurn);
+          // Session 88 deep RCA (Fix #3b): when live UI E2E passes cleanly,
+          // promote prior-turn `created`/`edited` project assets in taskState
+          // (e.g. books-data.js, style.css, app.js created before "continue")
+          // so READY_TO_DELIVER and Task Plan stay 100% consistent.
+          if (this.taskState?.files) {
+            const uiDoneRel = new Set(uiDonePaths.map((p) => this.relPlanKey(p)));
+            const planEntriesUi = parseCanonicalPlanFiles(this.taskState.files, getCwd());
+            const planBaseCountsUi = new Map<string, number>();
+            for (const pe of planEntriesUi) {
+              const b = pe.key.split("/").pop() || "";
+              if (b) planBaseCountsUi.set(b, (planBaseCountsUi.get(b) ?? 0) + 1);
+            }
+            for (const pe of planEntriesUi) {
+              if (pe.status !== "created" && pe.status !== "edited") continue;
+              if (this.isScriptFileKey(pe.key) || this.isTestFileKey(pe.key)) continue;
+              if (!uiDoneRel.has(pe.key)) {
+                uiDonePaths.push(pe.path);
+                uiDoneRel.add(pe.key);
+              }
+              for (const [sp] of this.sessionFiles.entries()) {
+                if (matchesPlanEntry(pe.key, this.relPlanKey(sp), planBaseCountsUi)) {
+                  this.verifiedFiles.add(sp);
+                }
+              }
+              this.verifiedFiles.add(normPath(path.resolve(getCwd(), pe.path)));
+            }
+          }
+          this.markTaskFilesDone(uiDonePaths);
         }
         this.ui.toolStatus(`verify: live ${detectedUi.surface} E2E passed`);
       }
@@ -5647,15 +5696,33 @@ export class Agent {
                 return false;
               }
             };
+            const prevEntries = parseCanonicalPlanFiles(s.files || "", getCwd());
+            const prevBaseCounts = new Map<string, number>();
+            for (const pe of prevEntries) {
+              const b = pe.key.split("/").pop() || "";
+              if (b) prevBaseCounts.set(b, (prevBaseCounts.get(b) ?? 0) + 1);
+            }
             for (const e of parsed) {
               const hit = sessionEntries.find((se) => matchesPlanEntry(e.key, se.key, baseCounts));
               if (hit) {
                 if (e.status === "pending" || e.status === "in_progress") {
                   e.status = hit.verified ? "done" : hit.st;
                 } else if (isTerminalDoneStatus(e.status) && !hit.verified && !isSkippedOrRemovedStatus(e.status)) {
-                  // Written, not yet verified by tests → keep honest `created`/`edited`
-                  e.status = hit.st;
-                  downgradedFiles.push({ path: e.path, kept: hit.st });
+                  // Session 88 deep RCA (Fix #3a): if the file was ALREADY verified
+                  // (`done`/`verified`) in the active Task Plan and has NOT been
+                  // edited or marked test-RED since (edits auto-downgrade s.files to
+                  // `edited` immediately), preserve its `done` status across turns.
+                  const prevHit = prevEntries.find((pe) => matchesPlanEntry(pe.key, e.key, prevBaseCounts));
+                  const alreadyVerifiedInPlan =
+                    Boolean(prevHit && isTerminalDoneStatus(prevHit.status)) &&
+                    !this.failedTestFilesTurn.has(e.key);
+                  if (alreadyVerifiedInPlan) {
+                    e.status = "done";
+                  } else {
+                    // Written, not yet verified by tests → keep honest `created`/`edited`
+                    e.status = hit.st;
+                    downgradedFiles.push({ path: e.path, kept: hit.st });
+                  }
                 }
               } else if (isSkippedOrRemovedStatus(e.status)) {
                 // Package 14 Phase A (Integrity Guard): allow explicit `skipped`/`removed`
@@ -5691,14 +5758,8 @@ export class Agent {
             // Package 14 Phase A (Ghost-Entry Pruning): if the model submits a revised
             // multi-file plan (>=2 files) that omits a never-written optional `pending`
             // file NOT explicitly named by the user, prune that ghost entry cleanly.
-            const prevEntries = parseCanonicalPlanFiles(s.files || "", getCwd());
             let merged = parsed;
             if (prevEntries.length > parsed.length) {
-              const prevBaseCounts = new Map<string, number>();
-              for (const pe of prevEntries) {
-                const b = pe.key.split("/").pop() || "";
-                if (b) prevBaseCounts.set(b, (prevBaseCounts.get(b) ?? 0) + 1);
-              }
               const overlaps = parsed.some((ne) => prevEntries.some((pe) => matchesPlanEntry(pe.key, ne.key, prevBaseCounts)));
               if (overlaps) {
                 const kept: typeof prevEntries = [];

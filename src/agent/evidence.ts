@@ -139,9 +139,17 @@ export function exitOk(output: string): boolean {
  *  which exits 0 in pytest without verifying any code — 80m session RCA R034). */
 export function verificationOutputOk(output: string): boolean {
   if (!exitOk(output)) return false;
+  // Session 88 deep RCA (Fix #2): zero-failure summary counters like
+  // "Results: 33 passed, 0 failed, 33 total" or "failed: 0" MUST NOT trip
+  // the `\bFAILED\b` guard below. Scrub ONLY explicit zero-failure phrases
+  // before testing for real failure signatures.
+  const scrubbed = output.replace(
+    /\b0\s+(?:tests?\s+)?failed\b|\bfailed\s*[:=]\s*0\b|\b0\s+failures?\b/gi,
+    "",
+  );
   if (
     /(?:===+\s*(?:FAILURES|ERRORS)\s*===+|\bFAILED\s*\(|\bFAILED\b|\bAssertionError\b|Traceback \(most recent call last\):|\b(?:ConnectionRefusedError|HTTPError|URLError)\b|\bStatus:\s*[45]\d\d\b|HTTP\/[\d.]+\s+[45]\d\d\b)/i.test(
-      output,
+      scrubbed,
     )
   ) {
     return false;
