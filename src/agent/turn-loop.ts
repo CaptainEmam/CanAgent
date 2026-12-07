@@ -96,7 +96,10 @@ import {
   isBlockedMutationOutput,
   classifyReviewRound,
   collectPassedVerificationScope,
+  hasReviewerIssuesFound,
+  isReviewerIncomplete,
 } from "./completion-policy";
+import { dualRolePlannerEnabled, dualRolePreDeliveryReviewEnabled } from "./roles";
 
 /** Typed host contract between Agent facade and runTurnLoop. */
 export interface TurnLoopHost extends ToolDispatchHost {
@@ -157,6 +160,7 @@ export interface TurnLoopHost extends ToolDispatchHost {
   ): Promise<void>;
   flushPendingSnapshot(): Promise<void>;
   recentFailureDigest(maxItems?: number): string[];
+  runContractPlanner(task: string, signal?: AbortSignal): Promise<string | null>;
   runTeardown(): Promise<void>;
 }
 
@@ -280,6 +284,31 @@ export async function runTurnLoop(
       }
     }
   } catch { /* skill matching is best-effort — never blocks the turn */ }
+
+  // Phase 4.2: Dual-Role Pre-Execution Architectural Contract Planner (opt-in)
+  if (
+    dualRolePlannerEnabled(host.cfg) &&
+    host.mode !== "plan" &&
+    !host.taskState &&
+    !host.turnGuardChat &&
+    userText.trim().length >= 40
+  ) {
+    try {
+      const contract = await host.runContractPlanner(userText, signal);
+      if (contract) {
+        host.history.push({
+          role: "user",
+          content:
+            "[system harness notice: architectural contract, NOT user text]\n" +
+            "<architectural_contract>\n" +
+            contract +
+            "\n</architectural_contract>\n" +
+            "Follow these exact shared file paths, IDs, CSS selectors, data-* hooks, exports, and verification checks across every file you create or edit.",
+        });
+        host.ui.toolStatus("planner: cross-file interface contract ready");
+      }
+    } catch { /* planner is best-effort — never blocks execution */ }
+  }
   // A1-3 — round-level failure pattern guards + A1-4 dup streak + A1-2
   // churn breaker: Phase 1c moved their per-turn lifecycle to ONE owner
   // (agent/round-guards.ts) — reset below preserves the fresh-per-turn
@@ -348,6 +377,7 @@ export async function runTurnLoop(
   let detectedUi: DetectedUiApp = { surface: "none", entryFile: "" };
   let reviewCalledThisTurn = false;
   let reviewNudgedThisTurn = false;
+  let dualAutoReviewRan = false;
   let reviewerIncompleteThisTurn = false;
   let verifiedExecutionSuccess = false;
   /** Deep RCA Phase 3B: bounded budget for post-READY_TO_DELIVER interactive
@@ -2675,14 +2705,76 @@ export async function runTurnLoop(
       }
     }
 
-    // One-shot Multi-File Auto-Review nudge (opt-in: ONLY when subagents.mode
-    // is "sequential" or "parallel" and >=2 distinct files were modified this turn).
-    // Strictly one-shot so it can never loop or affect Explorer/Plan modes.
+    // Phase 4.2: Dual-Role Fresh-Context Pre-Delivery Review (opt-in, strictly 1×/turn)
     {
-      const subMode = host.cfg.subagents?.mode ?? "explorer";
       const realTouchedRel = [...host.filesWrittenTurn]
         .map((p) => host.relPlanKey(p))
         .filter((rel) => Boolean(rel) && !isThrowawayScaffoldPath(rel));
+      if (
+        host.supervisorGuards &&
+        dualRolePreDeliveryReviewEnabled(host.cfg) &&
+        host.mode !== "plan" &&
+        !reviewCalledThisTurn &&
+        !dualAutoReviewRan &&
+        !lastRoundHadError &&
+        !pendingVerification &&
+        realTouchedRel.length >= 2
+      ) {
+        dualAutoReviewRan = true;
+        reviewCalledThisTurn = true;
+        const touchedList =
+          realTouchedRel.length <= 15
+            ? realTouchedRel.join(", ")
+            : `${realTouchedRel.slice(0, 15).join(", ")} (+${realTouchedRel.length - 15} more)`;
+        try {
+          host.ui.toolStatus(`dual-role review: inspecting ${realTouchedRel.length} modified files`);
+          const rev = await host.spawnReviewer(
+            `Fresh-context pre-delivery audit of all ${realTouchedRel.length} modified files (${touchedList}). ` +
+              "Verify cross-file contracts (HTML IDs/classes/data-* vs JS selectors, CSS themes vs JS toggles, imports/exports/signatures) and missing requirements.",
+            (msg) => host.ui.toolStatus(msg),
+            signal,
+          );
+          const summary = String(rev?.summary ?? "");
+          if (hasReviewerIssuesFound(summary)) {
+            reviewerIncompleteThisTurn = false;
+            host.verification.onReviewerIssuesFound();
+            hadPriorFailure = true;
+            host.lastRoundFailed = true;
+            if (host.taskState) {
+              host.taskState.openIssue = "[Reviewer] Issues found — fix and re-verify";
+              if (host.taskState.nextStep === "All planned files verified") {
+                host.taskState.nextStep = "Address Reviewer findings";
+              }
+              host.ui.taskPlanUpdated?.({ ...host.taskState });
+            }
+            host.history.push({
+              role: "user",
+              content: harnessNotice(
+                "dual-role pre-delivery review",
+                "Fresh-context pre-delivery Reviewer found issues:\n\n" +
+                  summary +
+                  "\n\nFix ALL flagged issues with `edit` now, re-run verification, and then deliver your final summary.",
+                host.history,
+              ),
+            });
+            host.ui.warn("⚠ dual-role Reviewer found issues — redirected Executor to fix & re-verify");
+            continue;
+          } else if (isReviewerIncomplete(summary)) {
+            reviewerIncompleteThisTurn = true;
+            host.ui.warn("⚠ dual-role Reviewer did not produce a valid PASS/ISSUES verdict (REVIEW INCOMPLETE — not treated as PASS)");
+          } else {
+            reviewerIncompleteThisTurn = false;
+            host.verification.onReviewerPass();
+            host.ui.toolStatus("dual-role review: PASS (fresh-context pre-delivery check)");
+          }
+        } catch {
+          /* best-effort — never crash a verified turn if reviewer endpoint is unreachable */
+        }
+      }
+
+      // One-shot Multi-File Auto-Review nudge (opt-in: ONLY when subagents.mode
+      // is "sequential" or "parallel" and >=2 distinct files were modified this turn).
+      const subMode = host.cfg.subagents?.mode ?? "explorer";
       if (
         host.supervisorGuards &&
         (subMode === "sequential" || subMode === "parallel") &&

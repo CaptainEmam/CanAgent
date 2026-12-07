@@ -167,6 +167,8 @@ export interface RoleRef {
   baseURL?: string;
   apiKey?: string;
   model?: string;
+  /** Optional reasoning-level override for this role (works even on the same local model). */
+  reasoningLevel?: "off" | "low" | "medium" | "high";
 }
 
 export interface RolesConfig {
@@ -175,6 +177,28 @@ export interface RolesConfig {
   advisor?: RoleRef;
   /** read-only exploration subagent (agent/subagent.ts). */
   explorer?: RoleRef;
+  /** Phase 4.2: architectural contract planner (pre-execution blueprint). */
+  planner?: RoleRef;
+  /** Phase 4.2: fresh-context pre-delivery code & contract reviewer. */
+  reviewer?: RoleRef;
+}
+
+/** Phase 4.2 — Opt-in Dual-Role Planner/Reviewer + Executor mode.
+ *  Uses a stronger endpoint (roles.planner/reviewer or fallback/advisor) OR an
+ *  elevated reasoning level on the local model strictly at two high-leverage
+ *  points (pre-execution cross-file contract planning + fresh-context pre-delivery
+ *  review), while the fast local model handles all execution and iteration. */
+export interface DualRoleConfig {
+  /** Enable dual-role Planner/Reviewer + Executor orchestration (default false). */
+  enabled?: boolean;
+  /** Run a single-shot architectural contract planner before substantial builds (default true when enabled). */
+  planContracts?: boolean;
+  /** Automatically run a fresh-context Reviewer before concluding multi-file builds (default true when enabled). */
+  preDeliveryReview?: boolean;
+  /** Fall back to `roles.advisor` or enabled `fallback` endpoint when `roles.planner`/`roles.reviewer` are unset (default true). */
+  useFallbackEndpoint?: boolean;
+  /** Reasoning level override for Planner & Reviewer passes (default "high"). */
+  reasoningLevel?: "low" | "medium" | "high";
 }
 
 export interface Config {
@@ -220,6 +244,8 @@ export interface Config {
   /** Phase 3 — role routing (see RolesConfig). Absent → every supporting
    *  role rides the main model. Deep-merged like fallback. */
   roles?: RolesConfig;
+  /** Phase 4.2 — opt-in Dual-Role Planner/Reviewer + Executor orchestration. Default OFF. */
+  dualRole?: DualRoleConfig;
   /** External plugins + skills (see PluginsConfig). Deep-merged like fallback. */
   plugins?: PluginsConfig;
   /** Opt-in Subagents & Multi-Agent mode (see SubagentsConfig). Default "explorer". */
@@ -426,7 +452,10 @@ export function loadConfig(): Config {
       ...(raw.roles ?? {}),
       ...(raw.roles?.advisor ? { advisor: { ...(raw.roles.advisor) } } : {}),
       ...(raw.roles?.explorer ? { explorer: { ...(raw.roles.explorer) } } : {}),
+      ...(raw.roles?.planner ? { planner: { ...(raw.roles.planner) } } : {}),
+      ...(raw.roles?.reviewer ? { reviewer: { ...(raw.roles.reviewer) } } : {}),
     },
+    dualRole: raw.dualRole ? { ...raw.dualRole } : undefined,
     // REASONING CONTROLLER — deep-merged like fallback
     reasoning: { ...(DEFAULTS.reasoning ?? {}), ...(raw.reasoning ?? {}) },
     // deep-merge the plugin/skill config the same way
@@ -456,7 +485,7 @@ export function loadConfig(): Config {
   // final-audit 4 P1: role refs may carry their own SEALED apiKey — open it
   // the same way as the top-level key (unopenable → empty; that role then
   // falls back to the main model instead of failing with a sealed string).
-  for (const role of ["advisor", "explorer"] as const) {
+  for (const role of ["advisor", "explorer", "planner", "reviewer"] as const) {
     const ref = cfg.roles?.[role];
     if (ref && typeof ref.apiKey === "string" && isSealedSecret(ref.apiKey)) {
       ref.apiKey = openSecret(ref.apiKey) ?? "";

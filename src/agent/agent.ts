@@ -23,7 +23,8 @@ import {
   isTerminalDoneStatus,
 } from "./taskplan";
 import { estimateMessagesTokens, estimateTokens } from "../tokens";
-import { createSubagent, createReviewerSubagent, runParallelWorkers, type ParallelWorkerTask } from "./subagent";
+import { createSubagent, createReviewerSubagent, createContractPlanner, runParallelWorkers, type ParallelWorkerTask } from "./subagent";
+import { dualRolePreDeliveryReviewEnabled } from "./roles";
 import { workflowEngine, WORKFLOW_LIFECYCLE_TOOLS } from "../workflow/engine";
 import { createRescuer, rescueEnabled, type RescuePayload, type Rescuer } from "./rescue";
 import { compressToolMsg, renderSessionFiles, buildSessionContractMap } from "./round-context";
@@ -1214,6 +1215,18 @@ export class Agent {
     }).run();
   }
 
+  runContractPlanner(task: string, signal?: AbortSignal): Promise<string | null> {
+    const wsMap = buildWorkspaceMap(getCwd(), this.sessionFiles);
+    return createContractPlanner({
+      cfg: this.cfg,
+      task,
+      workspaceMap: wsMap,
+      cwd: getCwd(),
+      signal,
+      onStatus: (msg) => this.ui.toolStatus(msg),
+    }).run();
+  }
+
   spawnParallelWorkers(tasks: ParallelWorkerTask[], status?: (msg: string) => void, signal?: AbortSignal) {
     return runParallelWorkers({ cfg: this.cfg, cwd: getCwd(), tasks, signal, onStatus: status });
   }
@@ -1243,7 +1256,7 @@ export class Agent {
     };
     const hideWorkflows = this.cfg.plugins?.workflowsEnabled !== true;
     const subMode = this.cfg.subagents?.mode ?? "explorer";
-    const hideReview = subMode === "explorer";
+    const hideReview = subMode === "explorer" && !dualRolePreDeliveryReviewEnabled(this.cfg);
     const hideWorkers = subMode !== "parallel";
     const inPlanMode = this.mode === "plan";
     const smartMode = (this.cfg.toolProfile ?? "smart") === "smart";

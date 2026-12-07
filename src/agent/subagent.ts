@@ -13,7 +13,8 @@ import { type ChatMessage } from "../providers/openai";
 import { createProvider, type LLMProvider } from "../providers/factory";
 import { TOOLS } from "../tools";
 import { extractToolCalls, extractQwenDrift } from "./toolparse";
-import { resolveExplorer } from "./roles";
+import { resolveExplorer, resolvePlanner, resolveReviewer, buildRoleConfig } from "./roles";
+import { DEGENERATE_FINAL_RE } from "./evidence";
 import { createWorktree, diffWorktree } from "../worktree";
 import { execFile } from "node:child_process";
 import crypto from "node:crypto";
@@ -351,7 +352,8 @@ export function createReviewerSubagent(opts: ReviewerOpts): { run(): Promise<Sub
   const revNames = revTools.map((t) => t.spec.name).join(", ");
   const revToolSet = new Set(revTools.map((t) => t.spec.name));
   const revSchemas = buildSchemas(revTools);
-  const native = opts.cfg.nativeTools !== false;
+  const revCfg = buildRoleConfig(opts.cfg, resolveReviewer(opts.cfg));
+  const native = revCfg.nativeTools !== false;
 
   const isLargeTestRepo = (): boolean => {
     try {
@@ -365,7 +367,9 @@ export function createReviewerSubagent(opts: ReviewerOpts): { run(): Promise<Sub
 
   const systemPrompt =
     `You are an impartial, READ-ONLY Code Reviewer & Verifier subagent running in a fresh context. ` +
-    `Your job: inspect the exact changed diff lines and touched files, verify edge cases/regressions ` +
+    `Your job: inspect the exact changed diff lines and touched files, verify cross-file contracts ` +
+    `(HTML IDs/classes/data-* attributes vs JS selectors/handlers, CSS theme/state rules vs JS toggles, and module imports/exports/signatures), ` +
+    `verify edge cases/regressions ` +
     `(including broken UI markup/styles/scripts, invalid tags, wrong API arguments, or dead handlers), ` +
     `and run targeted tests with run_tests when appropriate (run ONLY targeted tests for the changed module — never full: true on large repositories). Also verify that the test suite actually exercises ` +
     `the real application entry point / UI constructor AND interactive callbacks/rendering (not only isolated helper ` +
@@ -416,7 +420,7 @@ export function createReviewerSubagent(opts: ReviewerOpts): { run(): Promise<Sub
   };
 
   const api = {
-    provider: createProvider(opts.cfg) as LLMProvider,
+    provider: createProvider(revCfg) as LLMProvider,
     async run(): Promise<SubagentResult> {
       const changed = (opts.changedFiles ?? []).map((f) => f.trim()).filter(Boolean);
       const reviewCtrl = new AbortController();
@@ -703,7 +707,8 @@ export async function runParallelWorkers(opts: ParallelWorkersOpts): Promise<{ s
   const workerTools = TOOLS.filter((t) => (WORKER_TOOLS_LIST as readonly string[]).includes(t.spec.name));
   const workerToolNames = workerTools.map((t) => t.spec.name).join(", ");
   const workerSchemas = buildSchemas(workerTools);
-  const native = opts.cfg.nativeTools !== false;
+  const revCfg = buildRoleConfig(opts.cfg, resolveReviewer(opts.cfg));
+  const native = revCfg.nativeTools !== false;
 
   interface PreparedWorker {
     spec: ParallelWorkerTask;
@@ -874,4 +879,72 @@ export async function runParallelWorkers(opts: ParallelWorkersOpts): Promise<{ s
     summary: (`Parallel workers report (${workers.filter((w) => w.ok).length}/${workers.length} succeeded):\n\n` + lines.join("\n\n") + tail).slice(0, 3900),
     workers,
   };
+}
+
+/* ── Phase 4.2: Dual-Role Architectural Contract Planner ──────────────────
+ * Single-shot, read-only blueprint generator riding `resolvePlanner(cfg)`
+ * (roles.planner > dualRole fallback/advisor > main with elevated reasoning).
+ * Runs ONCE before execution on substantial tasks so a fast local Executor
+ * writes every file against ONE shared set of file paths, IDs, CSS selectors,
+ * data-* hooks, exports, and API schemas — preventing cross-file drift. */
+export interface ContractPlannerOpts {
+  cfg: Config;
+  task: string;
+  workspaceMap: string;
+  cwd: string;
+  signal?: AbortSignal;
+  onStatus?: (msg: string) => void;
+  timeoutMs?: number;
+}
+
+const CONTRACT_PLANNER_CAP = 2200;
+
+const CONTRACT_PLANNER_SYSTEM =
+  "You are a concise Software Architect producing a pre-execution INTERFACE CONTRACT for a coding agent.\n" +
+  "Do NOT write full file implementations and do NOT call tools. Output ONLY a compact contract (under 1800 chars) with these exact sections:\n" +
+  "1. FILES: ordered list of files to create/modify with each file's single responsibility.\n" +
+  "2. SHARED CONTRACTS: exact cross-file names that MUST match verbatim across files " +
+  "(HTML element #ids / .classes / data-* attributes / CSS theme selectors, exported functions/classes/signatures, REST routes & JSON fields).\n" +
+  "3. VERIFICATION: exact concrete checks to prove every requirement works end-to-end.\n" +
+  "Keep it concrete, dense, and zero-fluff.";
+
+export function createContractPlanner(opts: ContractPlannerOpts): {
+  run(): Promise<string | null>;
+  provider: LLMProvider;
+} {
+  const ep = resolvePlanner(opts.cfg);
+  const planCfg = buildRoleConfig(opts.cfg, ep);
+  const timeoutMs = opts.timeoutMs === undefined ? 45_000 : opts.timeoutMs;
+
+  const api = {
+    provider: createProvider(planCfg) as LLMProvider,
+    async run(): Promise<string | null> {
+      if (opts.signal?.aborted) return null;
+      const ctrl = new AbortController();
+      const onParentAbort = () => ctrl.abort();
+      opts.signal?.addEventListener("abort", onParentAbort, { once: true });
+      const timer = timeoutMs > 0 ? setTimeout(() => ctrl.abort(), timeoutMs) : null;
+      try {
+        opts.onStatus?.(`planner: drafting cross-file contracts (${ep.model})`);
+        const mapSlice = (opts.workspaceMap || "").slice(0, 3000);
+        const userMsg =
+          `Task:\n${opts.task.trim().slice(0, 2000)}\n` +
+          (mapSlice ? `\nWorkspace context:\n${mapSlice}` : "");
+        const messages: ChatMessage[] = [
+          { role: "system", content: CONTRACT_PLANNER_SYSTEM },
+          { role: "user", content: userMsg },
+        ];
+        const choice = await api.provider.chatAuto(messages, () => {}, ctrl.signal);
+        const raw = (choice?.content ?? "").trim();
+        if (raw.length < 40 || DEGENERATE_FINAL_RE.test(raw)) return null;
+        return raw.slice(0, CONTRACT_PLANNER_CAP);
+      } catch {
+        return null;
+      } finally {
+        if (timer) clearTimeout(timer);
+        opts.signal?.removeEventListener("abort", onParentAbort);
+      }
+    },
+  };
+  return api;
 }

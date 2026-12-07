@@ -57,6 +57,7 @@ import {
 } from "./tel-parser";
 import { lastRealUserText, normPath } from "./workspace-map";
 import { isLiveUiObservationCall, evaluateWriteGate } from "./completion-policy";
+import { dualRolePreDeliveryReviewEnabled } from "./roles";
 
 export interface AgentUi {
   assistantStreamStart(): { onDelta(delta: string): void; end(): void };
@@ -732,7 +733,7 @@ export async function execToolCallImpl(
       status: (msg) => ui.toolStatus(msg),
       signal,
       explore: (task, status, sig) => host.spawnSubagent(task, status, sig ?? signal),
-      ...((host.cfg.subagents?.mode ?? "explorer") !== "explorer"
+      ...((host.cfg.subagents?.mode ?? "explorer") !== "explorer" || dualRolePreDeliveryReviewEnabled(host.cfg)
         ? { review: (focus, status, sig) => host.spawnReviewer(focus, status, sig ?? signal) }
         : {}),
       ...((host.cfg.subagents?.mode ?? "explorer") === "parallel"
