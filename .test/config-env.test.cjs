@@ -13,8 +13,25 @@ const { DEFAULTS, describeEnvOverrides } = require("../dist/config.js");
 let fails = 0;
 const check = (c, n) => { if (!c) fails++; assert(c, n); };
 
-/* ── 1. the shipped privacy posture ── */
-check(DEFAULTS.telemetry === false, "defaults: telemetry ships OFF (opt-in, was silently on)");
+/* ── 1. the shipped release defaults & safety gates ── */
+check(DEFAULTS.telemetry === true, "defaults: local session-replay telemetry ships ON (local-only, redacted)");
+check(DEFAULTS.themeStyle === "editorial", "defaults: themeStyle ships as Editorial Canvas");
+check(DEFAULTS.theme === "system", "defaults: theme mode ships as System");
+check(DEFAULTS.lang === "en", "defaults: UI language ships as English");
+check(DEFAULTS.baseURL === "http://localhost:8080/v1", "defaults: connection ships with llama.cpp endpoint");
+check(DEFAULTS.samplingMode === "server", "defaults: samplingMode ships as server default");
+check(DEFAULTS.maxIterations === 120, "defaults: maxIterations ships as 120");
+check(DEFAULTS.requestTimeoutMs === 300_000, "defaults: requestTimeoutMs ships as 300s");
+check(
+  Array.isArray(DEFAULTS.plugins?.allow) &&
+    DEFAULTS.plugins.allow.join(",") === "browser,canagent-guide",
+  "defaults: plugins.allow ships with browser + canagent-guide",
+);
+check(
+  Array.isArray(DEFAULTS.plugins?.allowSkills) &&
+    DEFAULTS.plugins.allowSkills.join(",") === "code-writing,debugging,testing,refactor,git-workflow",
+  "defaults: plugins.allowSkills ships with 5 core cross-platform coding skills",
+);
 check(DEFAULTS.permissions.bash === "ask", "defaults: bash still ships ask");
 check(DEFAULTS.permissions.workflow === "ask", "defaults: workflow still ships ask");
 

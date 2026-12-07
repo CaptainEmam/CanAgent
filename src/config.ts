@@ -282,13 +282,14 @@ export interface Config {
  *  detail. */
 export const DEFAULTS: Config = {
   nativeTools: true,
+  samplingMode: "server",
   temperature: 0.2,
   reasoningEffort: "medium" as const,
   reasoning: { level: "medium" as const },
   model: "qwen2.5-coder:7b",
-  baseURL: "http://localhost:1234/v1",
+  baseURL: "http://localhost:8080/v1",
   apiKey: "",
-  maxIterations: 30,
+  maxIterations: 120,
   requestTimeoutMs: 300_000,
   // ROADMAP 0.3 transport retry defaults — these used to exist ONLY as inline
   // fallbacks in providers/openai.ts; they live here now so the config file is
@@ -319,11 +320,9 @@ export const DEFAULTS: Config = {
     mcp: "ask",
   },
   autoSession: true,
-  // F5 (production hardening 2026-11-12): telemetry is OPT-IN. It was ON by
-  // default with no Settings toggle — local-only data, but the default of a
-  // commercial product is privacy until the user asks otherwise. Toggle:
-  // Settings → المظهر واللغة → التسجيل المحلي (persisted via /api/config).
-  telemetry: false,
+  // Local-only session replay telemetry (never leaves device; redacted at write
+  // time). Toggleable anytime in Settings → General → Local telemetry.
+  telemetry: true,
   // ADAPTIVE THINKING: OFF by default (measured opt-in — see interface note).
   adaptiveThinking: false,
   // GOAL ANCHOR V2 (final audit P1, 2026-11-15): the rotation fix ships ON.
@@ -336,16 +335,22 @@ export const DEFAULTS: Config = {
   semanticEdit: false,
   workspace: "",
   lang: "en",
-  theme: "dark",
-  themeStyle: "monolith",
+  theme: "system",
+  themeStyle: "editorial",
   timelineStyle: "rail",
   timelineAutoCollapse: true,
   maskSecrets: true,
-  // default factory gate stays conservative; the settings panel (per-plugin
-  // checkboxes) rewrites plugins.allow as the full explicit checked list.
+  // Balanced out-of-the-box defaults: managed browser + CanAgent guide plugin,
+  // plus 5 lightweight cross-platform core coding skills (all toggleable in Settings).
   // browserHeadless: the embedded side panel IS the browser UI — no
   // external window pops up (the user asked for embedded-only).
-  plugins: { enabled: true, allow: ["documents"], skillMaxChars: 12_000, browserHeadless: true },
+  plugins: {
+    enabled: true,
+    allow: ["browser", "canagent-guide"],
+    allowSkills: ["code-writing", "debugging", "testing", "refactor", "git-workflow"],
+    skillMaxChars: 12_000,
+    browserHeadless: true,
+  },
   // stealth Playwright-Chromium, headless (the side panel is the UI) — the
   // CDP connect mode (engine:"cdp") rides the user's own Chrome on demand.
   browser: { engine: "stealth", headless: true, cdpEndpoint: "http://localhost:9222" },

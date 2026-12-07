@@ -35,7 +35,7 @@
 
 * **Windows (x64):** `CanAgent-Setup-<ver>.exe` (مثبّت كامل) و`CanAgent-Portable-<ver>.exe` (محمولة بدون تثبيت) — عند تنبيه SmartScreen اضغط **More info → Run anyway**.
 * **macOS (Apple Silicon & Intel):** `CanAgent-<ver>-mac-arm64.dmg` و`CanAgent-<ver>-mac-x64.dmg` — عند تنبيه Gatekeeper شغّل `xattr -cr /Applications/CanAgent.app`.
-* **Linux (x64):** `CanAgent-<ver>-linux-x64.AppImage` و`CanAgent-<ver>-linux-amd64.deb`.
+* **Linux (x64):** `CanAgent-<ver>-linux-x86_64.AppImage` و`CanAgent-<ver>-linux-amd64.deb`.
 * **التحقق من السلامة:** `SHA256SUMS.txt` لكل الملفات.
 
 ---

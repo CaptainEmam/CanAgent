@@ -2,6 +2,7 @@
   "//": "Copy this file to canagent.config.json and edit. Works with ANY OpenAI-compatible API.",
 
   "// --- examples baseURL ------------------------------------------------",
+  "// llama.cpp   : http://localhost:8080/v1",
   "// LM Studio   : http://localhost:1234/v1",
   "// Ollama      : http://localhost:11434/v1",
   "// vLLM        : http://localhost:8000/v1",
@@ -11,11 +12,16 @@
   "// DeepSeek    : https://api.deepseek.com/v1      (apiKey required)",
 
   "model": "qwen2.5-coder:7b",
-  "baseURL": "http://localhost:1234/v1",
+  "baseURL": "http://localhost:8080/v1",
   "apiKey": "PUT_KEY_HERE_IF_CLOUD",
 
-  "maxIterations": 30,
+  "maxIterations": 120,
+  "samplingMode": "server",
   "adaptiveThinking": false,
+  "lang": "en",
+  "theme": "system",
+  "themeStyle": "editorial",
+  "telemetry": true,
 
   "// --- goal drift (ADR-002) --------------------------------------------",
   "// goalAnchorV2  : the pinned objective rotates to the LATEST real user",
@@ -67,7 +73,8 @@
   "// plugin (documents/pdf/browser/computer/…).",
   "plugins": {
     "enabled": true,
-    "allow": ["documents", "pdf", "browser", "computer"],
+    "allow": ["browser", "canagent-guide"],
+    "allowSkills": ["code-writing", "debugging", "testing", "refactor", "git-workflow"],
     "skillMaxChars": 12000
   }
 }

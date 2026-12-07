@@ -328,7 +328,7 @@ const I18N = {
     copy: "نسخ", copied: "✓ اتنسخ", failed: "فشل", confirmYes: "تأكيد", undoTitle: "تراجع عن آخر دفعة للوكيل (snapshot)",
     secPlugins: "الإضافات والمهارات (Plugins & Skills)",
     secSkills: "المهارات المدمجة (Skills)",
-    skillsHint: "كل المهارات معطّلة افتراضيًا — فعّل فقط ما تحتاجه لتوفير التوكنز ومنع الحقن التلقائي غير المرغوب.",
+    skillsHint: "المهارات البرمجية الأساسية مفعّلة افتراضيًا — تحكّم في تفعيل أو تعطيل أي مهارة لتوفير التوكنز ومنع الحقن التلقائي غير المرغوب.",
     skLocal: "محلية", skWorkspace: "مساحة العمل",
     secReasoning: "مستوى التفكير (Reasoning)",
     reasoningName: "جهد الاستدلال — off يطفئ التفكير للنماذج الداعمة",
@@ -526,7 +526,7 @@ const I18N = {
     copy: "Copy", copied: "✓ Copied", failed: "Failed", confirmYes: "Confirm", undoTitle: "Undo the agent last batch (shadow snapshot)",
     secPlugins: "Plugins & Skills",
     secSkills: "Built-in Skills",
-    skillsHint: "All skills are OFF by default — enable only the ones you want to save tokens and avoid unwanted auto-injection.",
+    skillsHint: "Core coding skills are ON by default — toggle any skill to tune token budget and avoid unwanted auto-injection.",
     skLocal: "built-in", skWorkspace: "workspace",
     secReasoning: "Reasoning",
     reasoningName: "Reasoning effort — off disables thinking on supporting models",
@@ -605,8 +605,8 @@ const baseFetch = (p, o) => fetch(p, o);   // same-origin API helper
 
 const S = {
   lang: store.get("ca-lang") || "en",
-  theme: store.get("ca-theme") || "dark", // "dark" | "light" | "system"
-  themeStyle: store.get("ca-theme-style") || "monolith", // "monolith" | "editorial" | "mission"
+  theme: store.get("ca-theme") || "system", // "dark" | "light" | "system"
+  themeStyle: store.get("ca-theme-style") || "editorial", // "monolith" | "editorial" | "mission"
   timelineStyle: store.get("ca-timeline-style") || "rail", // "rail" | "stack" | "bento" | "story"
   timelineAutoCollapse: store.get("ca-timeline-collapse") !== "false",
   maskSecrets: store.get("ca-mask-secrets") !== "false",
@@ -1163,7 +1163,7 @@ function topModeIcon(modeKey) {
 function syncTopMeta() {
   const pill = $("top-style-pill");
   if (pill) {
-    const tName = { monolith: "Monolith", editorial: "Editorial", mission: "Mission" }[S.themeStyle] || "Monolith";
+    const tName = { monolith: "Monolith", editorial: "Editorial", mission: "Mission" }[S.themeStyle] || "Editorial";
     const tlName = { rail: "Rail", stack: "Stack", bento: "Bento", story: "Story" }[S.timelineStyle] || "Rail";
     const modeKey = S.theme === "system" ? "system" : (S.theme === "light" ? "light" : "dark");
     const modeTag = modeKey === "system" ? "Auto" : (modeKey === "light" ? "Light" : "Dark");
@@ -1182,7 +1182,7 @@ function syncTopMeta() {
   }
 }
 function applyTheme(theme) {
-  const valid = theme === "dark" || theme === "light" || theme === "system" ? theme : "dark";
+  const valid = theme === "dark" || theme === "light" || theme === "system" ? theme : "system";
   S.theme = valid;
   const resolved = resolveThemeMode(valid);
   document.documentElement.setAttribute("data-theme", resolved);
@@ -1194,7 +1194,7 @@ function applyTheme(theme) {
   syncXtermTheme();
 }
 function applyThemeStyle(style) {
-  const valid = style === "editorial" || style === "mission" ? style : "monolith";
+  const valid = style === "monolith" || style === "editorial" || style === "mission" ? style : "editorial";
   S.themeStyle = valid;
   document.documentElement.setAttribute("data-theme-style", valid);
   document.querySelectorAll("#cfg-theme-style .v-card").forEach((b) => {

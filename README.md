@@ -65,7 +65,7 @@ Pre-built desktop binaries for all platforms are compiled transparently from sou
 | :--- | :--- | :--- |
 | **Windows (x64)** | `CanAgent-Setup-<ver>.exe` · `CanAgent-Portable-<ver>.exe` | Unsigned open-source build — on SmartScreen click **More info → Run anyway** |
 | **macOS (Apple Silicon & Intel)** | `CanAgent-<ver>-mac-arm64.dmg` · `CanAgent-<ver>-mac-x64.dmg` | Unsigned build — if Gatekeeper blocks first open, run `xattr -cr /Applications/CanAgent.app` |
-| **Linux (x64)** | `CanAgent-<ver>-linux-x64.AppImage` · `CanAgent-<ver>-linux-amd64.deb` | For AppImage run `chmod +x CanAgent-*.AppImage && ./CanAgent-*.AppImage` |
+| **Linux (x64)** | `CanAgent-<ver>-linux-x86_64.AppImage` · `CanAgent-<ver>-linux-amd64.deb` | For AppImage run `chmod +x CanAgent-*.AppImage && ./CanAgent-*.AppImage` |
 | **Checksums** | `SHA256SUMS.txt` | Verify integrity with `sha256sum -c SHA256SUMS.txt` (or `Get-FileHash` on Windows) |
 
 ---
