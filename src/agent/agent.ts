@@ -2,7 +2,7 @@ import { TOOLS, pyrunTool, errorHintFor, extractMultilinePythonBody, PROTECTED_S
 import { PluginHost } from "../plugins";
 import { teardownLaunchedGuiApps, canAutoApproveComputerAction } from "../plugins/desktop/tools";
 import { skillTrust, skillContentHash, skillAutoLoadDecision } from "../plugins/skills";
-import { configPath, saveConfigPartial, endpointPort } from "../config";
+import { projectRoot, saveConfigPartial, endpointPort } from "../config";
 import { appendLearnings } from "../learnings";
 import { recordSnapshot, markVerdict } from "../snapledger";
 import { systemPrompt, HARMONY_PLAN_SECTION } from "./prompt";
@@ -1761,7 +1761,7 @@ export class Agent {
     this.tools = new Map(TOOLS.map((t) => [t.spec.name, t]));
     // internal dispatch target for recovered model attempts (never advertised)
     this.tools.set(pyrunTool.spec.name, pyrunTool);
-    this.pluginHost = new PluginHost(path.dirname(configPath()));
+    this.pluginHost = new PluginHost(projectRoot());
     this.harmonyModel = /\b(gpt-oss|harmony)\b/i.test(cfg.model);
     this.gemmaModel = isGemmaModel(cfg.model);
     this.nativeTools = Agent.resolveWireMode(cfg, this.harmonyModel, this.gemmaModel);
@@ -1873,7 +1873,7 @@ export class Agent {
    *  with ZERO restarts. The server 409-busy-guards before calling this. */
   async reloadPlugins(): Promise<void> {
     const old = this.pluginHost;
-    this.pluginHost = new PluginHost(path.dirname(configPath()));
+    this.pluginHost = new PluginHost(projectRoot());
     for (const n of this.pluginToolNames) this.tools.delete(n);
     this.pluginToolNames.clear();
     this.pluginsLoaded = false;

@@ -13,7 +13,7 @@ import fsp from "node:fs/promises";
 import zlib from "node:zlib";
 import { URL } from "node:url";
 
-import { loadConfig, saveConfigPartial, configPath, describeEnvOverrides, storedApiKeyIsSealed, validateBaseURLChange, endpointPort, type Config } from "../config";
+import { loadConfig, saveConfigPartial, configPath, projectRoot, describeEnvOverrides, storedApiKeyIsSealed, validateBaseURLChange, endpointPort, type Config } from "../config";
 import { Agent } from "../agent/agent";
 import { ServerUi } from "./ui";
 import { getCwd, setWorkspace } from "../runtime";
@@ -915,7 +915,7 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
     if (p === "/api/plugins" && req.method === "GET") {
       const pcfg = cfg.plugins;
       const allow = Array.isArray(pcfg?.allow) ? pcfg!.allow! : null;
-      const root = path.dirname(configPath());
+      const root = projectRoot();
       const discovered = loadPlugins(path.join(root, "plugins"), { workspace: getCwd() });
       // F10: absent allow = DEFAULT-DENY at the execution layer — the panel
       // must not advertise inactive-by-default plugins as active.

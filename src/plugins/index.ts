@@ -217,10 +217,11 @@ export class PluginHost {
         skipped.push({ name: "*", reason: "plugins.allow missing — default-deny: enable plugins explicitly in settings" });
         this.plugins = [];
       } else {
+        const dataRoot = process.env.CANAGENT_CONFIG_DIR?.trim() || this.projectRoot;
         const res = loadPlugins(path.join(this.projectRoot, "plugins"), {
           allow: cfg!.allow as string[],
           workspace,
-          pluginDataRoot: path.join(this.projectRoot, ".canagent", "plugin-data"),
+          pluginDataRoot: path.join(dataRoot, ".canagent", "plugin-data"),
         });
         this.plugins = res.plugins;
         skipped.push(...res.skipped);

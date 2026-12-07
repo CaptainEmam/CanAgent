@@ -352,8 +352,8 @@ export const DEFAULTS: Config = {
   subagents: { mode: "explorer", maxWorkers: 2, isolateWorktrees: true, reviewerReadOnly: true },
 };
 
-/** Where the config file lives (next to package.json, not dist). */
-function projectRoot(): string {
+/** Where the bundled app resources live (next to package.json / dist: plugins/, skills/, ui/). */
+export function projectRoot(): string {
   // dist/config.js -> project root is two levels up
   let dir = __dirname;
   if (path.basename(dir) === "dist") dir = path.dirname(dir);
