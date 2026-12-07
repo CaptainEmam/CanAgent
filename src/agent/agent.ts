@@ -2409,7 +2409,11 @@ export class Agent {
     // body as a harness notice — mechanical, zero model cooperation needed.
     // The model can still load others explicitly via the `skill` tool.
     try {
-      const matched = this.pluginHost.skills.matchForTask(userText);
+      const skillContextHint = [this.taskState?.objective, this.goalAnchorState.primary].filter(Boolean).join(" | ");
+      const matched = this.pluginHost.skills.matchForTask(userText, {
+        cwd: getCwd(),
+        contextHint: skillContextHint,
+      });
       if (matched) {
         // F11: trust-level gate — workspace skills (model-writable project
         // content) ask ONCE per (name+hash) before their body is injected;
@@ -7036,18 +7040,22 @@ export class Agent {
       tier1Tail.unshift(tier1[i]);
       tailLen += l;
     }
+    const contractBlock = this.sessionFiles.size > 0 ? buildSessionContractMap(this.sessionFiles, getCwd()) : "";
     if (this.compactSummary) {
-      const ledger: ChatMessage = {
-        role: "user",
-        content:
-          "[compacted context ledger — the earlier part of this conversation was compacted into this summary]\n" +
-          this.compactSummary.text,
-      };
+      const ledgerBody =
+        "<session_checkpoint>\n" +
+        "[compacted context ledger — the earlier part of this conversation was compacted into this summary]\n" +
+        this.compactSummary.text +
+        (contractBlock && !this.compactSummary.text.includes("WORKSPACE API CONTRACTS")
+          ? "\n\n" + contractBlock
+          : "") +
+        "\n</session_checkpoint>";
+      const ledger: ChatMessage = { role: "user", content: ledgerBody };
       return pinAndReturn([...head, ledger, ...tier1Tail]);
     }
     // no ledger YET (first overflow, builder queued for teardown) — build a
-    // fast deterministic mini-summary of dropped follow-up user requests and
-    // touched session files if budget room permits.
+    // fast deterministic checkpoint of dropped follow-up user requests,
+    // touched session files, and live workspace API contracts if budget permits.
     const followUps = dropped
       .filter((m) => m.role === "user" && !m.content.startsWith("<mresult") && !m.content.startsWith("["))
       .map((m) => "- " + m.content.trim().replace(/\s+/g, " ").slice(0, 200))
@@ -7056,14 +7064,25 @@ export class Agent {
       .slice(0, 12)
       .map(([f, st]) => `${f} (${st})`)
       .join(", ");
-    if (followUps.length > 0 || touchedSummary) {
+    if (followUps.length > 0 || touchedSummary || contractBlock) {
       const miniText =
-        "[deterministic context summary — earlier turns]\n" +
+        "<session_checkpoint>\n[deterministic context summary — earlier turns]\n" +
         (followUps.length ? `Follow-up user instructions:\n${followUps.join("\n")}\n` : "") +
-        (touchedSummary ? `Session files: ${touchedSummary}` : "");
+        (touchedSummary ? `Session files: ${touchedSummary}\n` : "") +
+        (contractBlock ? `${contractBlock}\n` : "") +
+        "</session_checkpoint>";
       const miniTokens = estimateTokens(miniText) + 4;
       if (sysLen + pinLen + tailLen + keptLen + miniTokens <= effBudget) {
         return pinAndReturn([...head, { role: "user", content: miniText.trim() }, ...tier1Tail]);
+      }
+      // If contractBlock pushed over budget, retry without contractBlock
+      const compactMini =
+        "<session_checkpoint>\n[deterministic context summary — earlier turns]\n" +
+        (followUps.length ? `Follow-up user instructions:\n${followUps.join("\n")}\n` : "") +
+        (touchedSummary ? `Session files: ${touchedSummary}\n` : "") +
+        "</session_checkpoint>";
+      if (sysLen + pinLen + tailLen + keptLen + estimateTokens(compactMini) + 4 <= effBudget) {
+        return pinAndReturn([...head, { role: "user", content: compactMini.trim() }, ...tier1Tail]);
       }
     }
     return pinAndReturn([...head, ...tier1Tail]);
@@ -7093,7 +7112,10 @@ export class Agent {
         () => {},
       );
       const text = (choice?.content ?? "").trim();
-      if (text) {
+      // Checkpoint self-validation: reject empty, degenerate special-token, or
+      // stub (<40 char) compaction outputs so a malformed LLM response never
+      // corrupts or replaces the deterministic context checkpoint.
+      if (text.length >= 40 && !DEGENERATE_FINAL_RE.test(text)) {
         this.compactSummary = { sigChars: pend.sig, text };
         this.compactPin = null; // next round incorporates the freshly built ledger
       }

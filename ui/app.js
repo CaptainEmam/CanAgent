@@ -6255,8 +6255,8 @@ function appendPlanHandoffBar(replyEl) {
       await switchMode("build");
     }
     const prompt = planIsAr
-      ? "نفّذ الخطة المعتمدة خطوة بخطوة وتحقّق من النتيجة بالاختبارات."
-      : "Execute the approved plan step by step and verify with tests.";
+      ? "نفّذ الخطة المعتمدة خطوة بخطوة وتحقّق عملياً من عمل النتيجة بالكامل."
+      : "Execute the approved plan step by step and verify it works end-to-end.";
     void send(prompt);
   });
 

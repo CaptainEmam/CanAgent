@@ -253,14 +253,60 @@ export class SkillRegistry {
       lines.join("\n") + more;
   }
 
-  /** TASK→SKILL MATCHER (deep audit 2026-11-04 §6): on-demand skill loading
-   *  never self-triggers on mid-size local models — the live E2E ran 42
-   *  rounds with ZERO `skill` calls despite full availability. This scores
-   *  each skill's `<!-- Trigger: … -->` DISTINCTIVE WORDS against the task
-   *  text (stop-words and generic verbs excluded, plural-insensitive) so the
-   *  AGENT can auto-load the best match mechanically. Returns the best
-   *  entry at score >= 2, or null. */
-  matchForTask(taskText: string): SkillEntry | null {
+  /** Project-aware tech-stack probe used to prevent Python-only skills
+   *  (`testing`, `fastapi-build`) from auto-loading on static Web / Node /
+   *  frontend projects just because a generic phrase like "verify with tests"
+   *  appeared in the prompt. Fast, shallow (depth <= 2), zero side effects. */
+  private static isPythonCompatibleForSkill(
+    skillName: string,
+    taskText: string,
+    cwd?: string,
+    contextHint?: string,
+  ): boolean {
+    if (skillName !== "testing" && skillName !== "fastapi-build") return true;
+    const combined = `${taskText}\n${contextHint ?? ""}`.toLowerCase();
+    // Explicit Python/FastAPI mention in the task always permits the skill
+    if (/\b(?:python|pytest|unittest|fastapi|sqlalchemy|django|flask|tkinter|customtkinter|pydantic|\.py)\b/.test(combined)) {
+      return true;
+    }
+    if (!cwd) return true;
+    const IGNORE = new Set([".git", "node_modules", ".canagent", ".sessions", "__pycache__", "dist", "build"]);
+    let hasPythonFiles = false;
+    let hasWebOrNodeFiles = false;
+    const scan = (dir: string, depth: number) => {
+      let entries: fs.Dirent[];
+      try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
+      for (const e of entries) {
+        if (hasPythonFiles) return;
+        if (IGNORE.has(e.name)) continue;
+        const low = e.name.toLowerCase();
+        if (e.isDirectory()) {
+          if (depth < 2) scan(path.join(dir, e.name), depth + 1);
+          continue;
+        }
+        if (low === "pyproject.toml" || low === "requirements.txt" || low === "setup.py" || low === "pipfile" || low === "pytest.ini" || low.endsWith(".py")) {
+          hasPythonFiles = true;
+          return;
+        }
+        if (low === "index.html" || low === "package.json" || low.endsWith(".html") || low.endsWith(".css") || low.endsWith(".js") || low.endsWith(".ts") || low.endsWith(".tsx")) {
+          hasWebOrNodeFiles = true;
+        }
+      }
+    };
+    scan(cwd, 0);
+    if (hasPythonFiles) return true;
+    const looksWebOrJsTask =
+      hasWebOrNodeFiles ||
+      /\b(?:website|web\s*app|html|css|javascript|typescript|react|vue|svelte|frontend|landing\s*page|spa|node\.?js|express|next\.?js)\b/.test(combined);
+    return !looksWebOrJsTask;
+  }
+
+  /** TASK→SKILL MATCHER (deep audit 2026-11-04 §6 + project-aware routing):
+   *  scores each skill's `<!-- Trigger: … -->` DISTINCTIVE WORDS against the
+   *  task text (stop-words and generic verbs excluded, plural-insensitive) and
+   *  filters out Python-only skills when the active workspace/task is Web/JS.
+   *  Returns the best entry at score >= 2, or null. */
+  matchForTask(taskText: string, opts?: { cwd?: string; contextHint?: string }): SkillEntry | null {
     if (!taskText || taskText.length < 8 || !this.entries.length) return null;
     const task = taskText.toLowerCase();
     const STOP = new Set([
@@ -284,6 +330,9 @@ export class SkillRegistry {
     };
     let best: { entry: SkillEntry; score: number } | null = null;
     for (const entry of this.entries) {
+      if (!SkillRegistry.isPythonCompatibleForSkill(entry.name, taskText, opts?.cwd, opts?.contextHint)) {
+        continue;
+      }
       let trigger = entry.trigger;
       if (trigger === undefined) {
         try {
