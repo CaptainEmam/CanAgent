@@ -57,15 +57,16 @@ Most coding agents either lock you into a single cloud provider or collapse into
 
 ---
 
-## Download Desktop App (Windows)
+## Download Desktop App (Windows · macOS · Linux)
 
-Pre-built Windows binaries are compiled transparently from source on **GitHub Actions** and published on the [Releases page](https://github.com/CaptainEmam/CanAgent/releases):
+Pre-built desktop binaries for all platforms are compiled transparently from source on **GitHub Actions** and published on the [Releases page](https://github.com/CaptainEmam/CanAgent/releases):
 
-- **`CanAgent-Setup-<version>.exe`** — Standard Windows installer (Start Menu & Desktop shortcuts, custom install path).
-- **`CanAgent-Portable-<version>.exe`** — Single-file portable executable (no installation required).
-- **`SHA256SUMS.txt`** — Verify integrity locally with `Get-FileHash <file>.exe -Algorithm SHA256`.
-
-> **Note on Windows SmartScreen:** Open-source binaries are not commercially EV code-signed yet. On first launch, click **More info → Run anyway** (or verify the SHA-256 hash against the GitHub Actions release build, or build from source below).
+| Platform | Downloads | Notes |
+| :--- | :--- | :--- |
+| **Windows (x64)** | `CanAgent-Setup-<ver>.exe` · `CanAgent-Portable-<ver>.exe` | Unsigned open-source build — on SmartScreen click **More info → Run anyway** |
+| **macOS (Apple Silicon & Intel)** | `CanAgent-<ver>-mac-arm64.dmg` · `CanAgent-<ver>-mac-x64.dmg` | Unsigned build — if Gatekeeper blocks first open, run `xattr -cr /Applications/CanAgent.app` |
+| **Linux (x64)** | `CanAgent-<ver>-linux-x64.AppImage` · `CanAgent-<ver>-linux-amd64.deb` | For AppImage run `chmod +x CanAgent-*.AppImage && ./CanAgent-*.AppImage` |
+| **Checksums** | `SHA256SUMS.txt` | Verify integrity with `sha256sum -c SHA256SUMS.txt` (or `Get-FileHash` on Windows) |
 
 ---
 

@@ -1,4 +1,4 @@
-name: Release Windows Binaries
+name: Release Desktop Binaries
 
 on:
   push:
@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Existing or new Release tag to attach Windows .exe binaries to (e.g. v0.1.0)"
+        description: "Existing or new Release tag to attach Windows/macOS/Linux binaries to (e.g. v0.1.0)"
         required: true
         default: "v0.1.0"
         type: string
@@ -16,11 +16,10 @@ permissions:
   contents: write
 
 jobs:
-  build-windows-release:
-    name: Build Windows Setup & Portable (.exe)
+  build-windows:
+    name: Build Windows (Setup + Portable .exe)
     runs-on: windows-latest
     timeout-minutes: 25
-
     steps:
       - name: Checkout repository
         uses: actions/checkout@v5
@@ -33,14 +32,8 @@ jobs:
       - name: Install project dependencies
         run: npm install --no-audit --no-fund
 
-      - name: Strict TypeScript typecheck
-        run: npm run typecheck
-
-      - name: Build project
-        run: npm run build
-
-      - name: Audit licenses and third-party notices (zero GPL)
-        run: npm run audit:licenses
+      - name: Strict TypeScript typecheck & build
+        run: npm run typecheck && npm run build && npm run audit:licenses
 
       - name: Install Electron & electron-builder (CI packaging only)
         run: npm install --no-save --no-audit --no-fund "electron@^35.0.0" "electron-builder@^26.0.0"
@@ -49,42 +42,119 @@ jobs:
         shell: pwsh
         run: |
           $electronVer = node -p "require('./node_modules/electron/package.json').version"
-          Write-Host "Packaging CanAgent with Electron $electronVer"
           npx electron-builder --win --x64 --config electron-builder.yml --publish never "-c.electronVersion=$electronVer"
 
-      - name: Verify packaged artifacts and generate SHA256SUMS.txt
-        shell: pwsh
-        run: |
-          $setup = Get-ChildItem -Path release -Filter "CanAgent-Setup-*.exe" | Select-Object -First 1
-          $portable = Get-ChildItem -Path release -Filter "CanAgent-Portable-*.exe" | Select-Object -First 1
-          if (-not $setup -or -not $portable) {
-            Get-ChildItem -Path release -ErrorAction SilentlyContinue
-            throw "Expected both CanAgent-Setup-*.exe and CanAgent-Portable-*.exe in release/"
-          }
-          $lines = @()
-          foreach ($f in @($setup, $portable)) {
-            $h = (Get-FileHash -Path $f.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
-            $lines += "$h  $($f.Name)"
-            Write-Host ("Built: {0} ({1:N1} MB) SHA256={2}" -f $f.Name, ($f.Length / 1MB), $h)
-          }
-          Set-Content -Path "release/SHA256SUMS.txt" -Value ($lines -join "`n") -Encoding utf8 -NoNewline
+      - name: Upload Windows artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: binaries-windows
+          path: |
+            release/CanAgent-Setup-*.exe
+            release/CanAgent-Portable-*.exe
+          if-no-files-found: error
 
-      - name: Attach Windows binaries and SHA256SUMS.txt to GitHub Release
-        shell: pwsh
+  build-linux:
+    name: Build Linux (AppImage + .deb)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v5
+        with:
+          node-version: "22"
+
+      - name: Install project dependencies
+        run: npm install --no-audit --no-fund
+
+      - name: Strict TypeScript typecheck & build
+        run: npm run typecheck && npm run build && npm run audit:licenses
+
+      - name: Install Electron & electron-builder (CI packaging only)
+        run: npm install --no-save --no-audit --no-fund "electron@^35.0.0" "electron-builder@^26.0.0"
+
+      - name: Package Linux AppImage and .deb
+        run: |
+          ELECTRON_VER=$(node -p "require('./node_modules/electron/package.json').version")
+          npx electron-builder --linux --x64 --config electron-builder.yml --publish never "-c.electronVersion=${ELECTRON_VER}"
+
+      - name: Upload Linux artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: binaries-linux
+          path: |
+            release/CanAgent-*-linux-*.AppImage
+            release/CanAgent-*-linux-*.deb
+          if-no-files-found: error
+
+  build-macos:
+    name: Build macOS (Apple Silicon + Intel .dmg)
+    runs-on: macos-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v5
+        with:
+          node-version: "22"
+
+      - name: Install project dependencies
+        run: npm install --no-audit --no-fund
+
+      - name: Strict TypeScript typecheck & build
+        run: npm run typecheck && npm run build && npm run audit:licenses
+
+      - name: Install Electron, electron-builder & Intel macOS node-pty prebuild (CI packaging only)
+        run: |
+          PTY_VER=$(node -p "require('./node_modules/@lydell/node-pty/package.json').version")
+          npm install --no-save --no-audit --no-fund "electron@^35.0.0" "electron-builder@^26.0.0"
+          npm install --no-save --no-audit --no-fund --force "@lydell/node-pty-darwin-x64@${PTY_VER}" || true
+
+      - name: Package macOS arm64 & x64 .dmg
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: "false"
+        run: |
+          ELECTRON_VER=$(node -p "require('./node_modules/electron/package.json').version")
+          npx electron-builder --mac --arm64 --x64 --config electron-builder.yml --publish never "-c.electronVersion=${ELECTRON_VER}"
+
+      - name: Upload macOS artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: binaries-macos
+          path: release/CanAgent-*-mac-*.dmg
+          if-no-files-found: error
+
+  publish-release:
+    name: Publish All Binaries & SHA256SUMS.txt
+    needs: [build-windows, build-linux, build-macos]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Download all platform binaries
+        uses: actions/download-artifact@v4
+        with:
+          path: dist-release
+          merge-multiple: true
+
+      - name: Generate unified SHA256SUMS.txt
+        run: |
+          cd dist-release
+          ls -lh
+          sha256sum CanAgent-* | sort > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Attach all binaries and SHA256SUMS.txt to GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          $tag = "${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}"
-          Write-Host "Target Release tag: $tag"
-          $assets = @(
-            (Get-ChildItem -Path release -Filter "CanAgent-Setup-*.exe" | Select-Object -First 1).FullName,
-            (Get-ChildItem -Path release -Filter "CanAgent-Portable-*.exe" | Select-Object -First 1).FullName,
-            (Resolve-Path "release/SHA256SUMS.txt").Path
-          )
-          gh release view $tag *> $null
-          if ($LASTEXITCODE -eq 0) {
-            gh release upload $tag @assets --clobber
-          } else {
-            gh release create $tag @assets --title "CanAgent $tag" --generate-notes
-          }
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          TAG="${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}"
+          echo "Target Release tag: ${TAG}"
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" dist-release/* --clobber
+          else
+            gh release create "${TAG}" dist-release/* --title "CanAgent ${TAG}" --generate-notes
+          fi

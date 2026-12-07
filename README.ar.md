@@ -29,15 +29,14 @@
 
 ---
 
-## 📦 تحميل تطبيق سطح المكتب (Windows `.exe`)
+## 📦 تحميل تطبيق سطح المكتب (Windows · macOS · Linux)
 
-يمكنك تحميل نسخ الويندوز المبنية تلقائيًا وشفافًا من الكود عبر **GitHub Actions** من صفحة [الإصدارات (Releases)](https://github.com/CaptainEmam/CanAgent/releases):
+يمكنك تحميل النسخ الجاهزة لكل الأنظمة (مبنية تلقائيًا وشفافًا من الكود عبر **GitHub Actions**) من صفحة [الإصدارات (Releases)](https://github.com/CaptainEmam/CanAgent/releases):
 
-* **`CanAgent-Setup-<version>.exe`** — مثبّت ويندوز كامل مع اختصار على سطح المكتب.
-* **`CanAgent-Portable-<version>.exe`** — نسخة محمولة تعمل مباشرة بدون تثبيت.
-* **`SHA256SUMS.txt`** — للتحقق من سلامة الملف عبر `Get-FileHash`.
-
-> **ملاحظة:** لأن التطبيق مفتوح المصدر وغير موقّع تجاريًا بعد، قد يعرض Windows SmartScreen تنبيهًا عند أول تشغيل — اضغط **More info → Run anyway** (أو شغّله من الكود المصدري أدناه).
+* **Windows (x64):** `CanAgent-Setup-<ver>.exe` (مثبّت كامل) و`CanAgent-Portable-<ver>.exe` (محمولة بدون تثبيت) — عند تنبيه SmartScreen اضغط **More info → Run anyway**.
+* **macOS (Apple Silicon & Intel):** `CanAgent-<ver>-mac-arm64.dmg` و`CanAgent-<ver>-mac-x64.dmg` — عند تنبيه Gatekeeper شغّل `xattr -cr /Applications/CanAgent.app`.
+* **Linux (x64):** `CanAgent-<ver>-linux-x64.AppImage` و`CanAgent-<ver>-linux-amd64.deb`.
+* **التحقق من السلامة:** `SHA256SUMS.txt` لكل الملفات.
 
 ---
 
