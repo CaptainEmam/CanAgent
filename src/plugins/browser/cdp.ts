@@ -1002,9 +1002,14 @@ export class CdpBrowser {
         return info;
       } catch (err) {
         lastErr = err instanceof Error ? err : new Error(String(err));
-        const transient = /ERR_NAME_NOT_RESOLVED|ERR_CONNECTION_(TIMED_OUT|RESET|CLOSED)|ERR_TIMED_OUT|ERR_INTERNET_DISCONNECTED|ERR_EMPTY_RESPONSE/.test(lastErr.message);
+        const isColdAbort = /ERR_ABORTED/.test(lastErr.message);
+        const transient =
+          isColdAbort ||
+          /ERR_NAME_NOT_RESOLVED|ERR_CONNECTION_(TIMED_OUT|RESET|CLOSED)|ERR_TIMED_OUT|ERR_INTERNET_DISCONNECTED|ERR_EMPTY_RESPONSE/.test(
+            lastErr.message,
+          );
         if (attempt === 0 && transient) {
-          await sleep(1200);
+          await sleep(isColdAbort ? 400 : 1200);
           continue;
         }
         throw lastErr;
