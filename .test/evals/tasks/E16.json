@@ -1,0 +1,12 @@
+{
+  "id": "E16",
+  "category": "fix",
+  "stack": "web",
+  "seed": { "from": "seed/E16" },
+  "taskFile": "tasks/E16.md",
+  "timeoutMin": 15,
+  "verify": [
+    { "type": "copyIn", "from": "verify-scripts/oracle_fix_web.cjs", "to": "oracle_verify.cjs" },
+    { "type": "cmd", "name": "oracle-fix-web", "cmd": "node oracle_verify.cjs" }
+  ]
+}

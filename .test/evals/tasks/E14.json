@@ -1,0 +1,12 @@
+{
+  "id": "E14",
+  "category": "fix",
+  "stack": "node",
+  "seed": { "from": "seed/E14" },
+  "taskFile": "tasks/E14.md",
+  "timeoutMin": 15,
+  "verify": [
+    { "type": "hashUnchanged", "name": "tests-locked", "globs": ["test/**"] },
+    { "type": "cmd", "name": "node-test", "cmd": "node --test test/cart.test.js" }
+  ]
+}

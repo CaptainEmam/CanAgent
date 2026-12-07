@@ -1,0 +1,12 @@
+{
+  "id": "E12",
+  "category": "build",
+  "stack": "web",
+  "taskFile": "tasks/E12.md",
+  "timeoutMin": 20,
+  "verify": [
+    { "type": "fileExists", "paths": ["index.html"] },
+    { "type": "copyIn", "from": "verify-scripts/oracle_budget_web.cjs", "to": "oracle_verify.cjs" },
+    { "type": "cmd", "name": "oracle-budget-web", "cmd": "node oracle_verify.cjs" }
+  ]
+}

@@ -1,0 +1,23 @@
+:root {
+  --bg: #f8fafc;
+  --fg: #0f172a;
+  --card: #ffffff;
+}
+[data-theme="dark"] {
+  --bg: #0f172a;
+  --fg: #f8fafc;
+  --card: #1e293b;
+}
+body {
+  margin: 0;
+  font-family: system-ui, sans-serif;
+  background: var(--bg);
+  color: var(--fg);
+}
+.header { padding: 16px; display: flex; gap: 12px; align-items: center; }
+.search-wrap { position: relative; width: 320px; height: 40px; }
+/* BUG: unstyled giant SVG covering the search input */
+.search-icon { position: absolute; left: 0; top: 0; width: 420px; height: 220px; z-index: 10; }
+#searchInput, #search-input { position: absolute; left: 0; top: 0; width: 280px; height: 32px; z-index: 1; }
+.grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; padding: 16px; }
+.item-card { background: var(--card); border: 1px solid #cbd5e1; border-radius: 8px; padding: 12px; }

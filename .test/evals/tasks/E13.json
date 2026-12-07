@@ -1,0 +1,12 @@
+{
+  "id": "E13",
+  "category": "build",
+  "stack": "node",
+  "taskFile": "tasks/E13.md",
+  "timeoutMin": 20,
+  "verify": [
+    { "type": "fileExists", "paths": ["server.js"] },
+    { "type": "copyIn", "from": "verify-scripts/oracle_node_api.cjs", "to": "oracle_verify.cjs" },
+    { "type": "cmd", "name": "oracle-node-api", "cmd": "node oracle_verify.cjs" }
+  ]
+}

@@ -20,10 +20,11 @@ const net = require("node:net");
 const { spawn } = require("node:child_process");
 const LIB = require("./harness-lib.cjs");
 
-const ROOT = path.resolve(__dirname, "..", "..");           // OpenCode
+const ROOT = path.resolve(__dirname, "..", "..");
 const EVALS = __dirname;                                     // .test/evals
-const FREEZER = "C:\\Users\\Dev\\Desktop\\Can_project";
-const LLAMA = "http://127.0.0.1:8080";
+const DEFAULT_FREEZER = process.env.CANAGENT_EVAL_WORKSPACE || path.join(EVALS, ".workspace");
+let FREEZER = DEFAULT_FREEZER;
+const LLAMA = process.env.CANAGENT_EVAL_LLM || "http://127.0.0.1:8080";
 const IDLE_STOP_SEC = 600;                                   // no data events for 10 min → stop
 const VERIFY_TIMEOUT_SEC = 300;                              // per verify step
 const PAUSE_BETWEEN_MS = 3000;
@@ -31,11 +32,13 @@ const PAUSE_BETWEEN_MS = 3000;
 // ───────────────────────────── args ─────────────────────────────
 
 function parseArgs(argv) {
-  const out = { only: null, port: 4719, timeoutMin: null, threshold: 7, dry: false, keepServer: false, skipReset: false, list: false };
+  const out = { only: null, stack: null, workspace: null, port: 4719, timeoutMin: null, threshold: 7, dry: false, keepServer: false, skipReset: false, list: false };
   for (let i = 2; i < argv.length; i++) {
     const a = argv[i];
     if (a === "--list") out.list = true;
     else if (a === "--only") out.only = argv[++i].split(",").map((s) => s.trim()).filter(Boolean);
+    else if (a === "--stack") out.stack = argv[++i].trim().toLowerCase();
+    else if (a === "--workspace") out.workspace = path.resolve(argv[++i]);
     else if (a === "--port") out.port = Number(argv[++i]);
     else if (a === "--timeout-min") out.timeoutMin = Number(argv[++i]);
     else if (a === "--threshold") out.threshold = Number(argv[++i]);
@@ -69,7 +72,12 @@ function portFree(port) {
 
 function runCmd(cmd, cwd, timeoutSec) {
   return new Promise((resolve) => {
-    const child = spawn(cmd, { shell: true, cwd, windowsHide: true });
+    const repoModules = path.join(ROOT, "node_modules");
+    const env = {
+      ...process.env,
+      NODE_PATH: [repoModules, process.env.NODE_PATH].filter(Boolean).join(path.delimiter),
+    };
+    const child = spawn(cmd, { shell: true, cwd, env, windowsHide: true });
     let out = "", done = false;
     const timer = setTimeout(() => {
       if (done) return;
@@ -102,12 +110,22 @@ function copyTree(from, to) {
 
 // ───────────────────────────── preflight ─────────────────────────────
 
-async function preflight(args) {
+async function preflight(args, selectedDefs) {
   log("preflight: node " + process.version);
+  fs.mkdirSync(FREEZER, { recursive: true });
+  log("preflight: workspace " + FREEZER);
   if (!(await portFree(args.port))) throw new Error(`port ${args.port} is occupied — pick another with --port`);
-  const py = await runCmd("python -c \"import pytest,passlib.context as p; c=p.CryptContext(schemes=['bcrypt']); h=c.hash('x'); assert c.verify('x',h)\"", ROOT, 60);
-  if (py.code !== 0) throw new Error(`python/pytest/passlib probe failed (bcrypt<5 pin needed? pip install \"bcrypt<5\"):\n${py.output.slice(-400)}`);
-  log("preflight: python + pytest + passlib/bcrypt OK");
+  const needsPython = selectedDefs.some((d) => (d.stack || "python") === "python");
+  if (needsPython) {
+    const py = await runCmd("python -c \"import pytest,passlib.context as p; c=p.CryptContext(schemes=['bcrypt']); h=c.hash('x'); assert c.verify('x',h)\"", ROOT, 60);
+    if (py.code !== 0) throw new Error(`python/pytest/passlib probe failed (bcrypt<5 pin needed? pip install \"bcrypt<5\"):\n${py.output.slice(-400)}`);
+    log("preflight: python + pytest + passlib/bcrypt OK");
+  }
+  const needsWeb = selectedDefs.some((d) => d.stack === "web");
+  if (needsWeb) {
+    try { require.resolve("playwright"); log("preflight: playwright OK"); }
+    catch { throw new Error("playwright is required for web eval oracles (npm install playwright)"); }
+  }
   if (!args.dry) {
     try {
       const h = await fetch(`${LLAMA}/health`, { signal: AbortSignal.timeout(4000) });
@@ -158,7 +176,8 @@ function killHeldProcesses() {
 
 function resetFreezer(def, args) {
   if (args.skipReset) { log(`  (skip-reset) freezer untouched`); return; }
-  killHeldProcesses();
+  if ((def.stack || "python") === "python") killHeldProcesses();
+  fs.mkdirSync(FREEZER, { recursive: true });
   for (const rel of LIB.buildCleanList(def)) {
     fs.rmSync(path.join(FREEZER, rel), { recursive: true, force: true });
   }
@@ -222,6 +241,7 @@ async function chatOnce(base, message, state, stopWhen) {
 function handleEvent(ev, state) {
   state.lastEventAt = Date.now();
   if (state.evlog) state.evlog(`[ev] ${JSON.stringify(ev).slice(0, 400)}`);
+  LIB.observeHarnessEvent(ev, state.harnessMetrics);
   switch (ev.type) {
     case "round-start": state.rounds++; break;
     case "tool-start": state.toolCalls++; state.lastTool = ev.name; break;
@@ -249,7 +269,7 @@ function handleEvent(ev, state) {
 }
 
 function freshState(id, base, evlog) {
-  return { id, base, evlog, rounds: 0, toolCalls: 0, toolErrors: 0, warns: 0, approvals: 0, done: false, stopped: false, outcome: null, usage: null, fatal: null, idleStopped: false, lastEventAt: Date.now() };
+  return { id, base, evlog, rounds: 0, toolCalls: 0, toolErrors: 0, warns: 0, approvals: 0, harnessMetrics: LIB.emptyHarnessMetrics(), done: false, stopped: false, outcome: null, usage: null, fatal: null, idleStopped: false, lastEventAt: Date.now() };
 }
 
 // ───────────────────────────── verify ─────────────────────────────
@@ -356,6 +376,7 @@ async function runTask(def, args, base, resultsDir) {
   const result = {
     id: def.id,
     category: def.category,
+    stack: def.stack || "python",
     dry: !!args.dry,
     success: args.dry ? undefined : LIB.evaluateSuccess({ verifyOk, outcome: state.outcome, stopped: state.stopped }),
     verifyOk,
@@ -368,6 +389,7 @@ async function runTask(def, args, base, resultsDir) {
     toolErrors: state.toolErrors,
     warns: state.warns,
     approvals: state.approvals,
+    harnessMetrics: state.harnessMetrics,
     wallSec,
     usage: state.usage,
     phase1,
@@ -393,19 +415,22 @@ async function runTask(def, args, base, resultsDir) {
   if (invalid.length) { console.error("INVALID TASK DEFS:", JSON.stringify(invalid, null, 2)); process.exit(2); }
   defs.forEach((d) => { if (args.timeoutMin) d.timeoutMin = args.timeoutMin; });
 
+  if (args.workspace) FREEZER = args.workspace;
+
   if (args.list) {
-    console.log("ID   Category  Seed                     Verify");
+    console.log("ID   Stack   Category  Seed                     Verify");
     for (const d of defs) {
       const v = d.verify.map((s) => s.type + (s.name ? ":" + s.name : "")).join(" → ");
-      console.log(`${d.id}  ${d.category.padEnd(9)} ${(d.seed && d.seed.from) || "-"}`.padEnd(42) + v);
+      console.log(`${d.id}  ${(d.stack || "python").padEnd(6)}  ${d.category.padEnd(9)} ${(d.seed && d.seed.from) || "-"}`.padEnd(48) + v);
     }
     return;
   }
 
-  const selected = args.only ? defs.filter((d) => args.only.includes(d.id)) : defs;
+  let selected = args.only ? defs.filter((d) => args.only.includes(d.id)) : defs;
+  if (args.stack) selected = selected.filter((d) => (d.stack || "python") === args.stack);
   if (selected.length === 0) { console.error("no tasks selected"); process.exit(2); }
 
-  await preflight(args);
+  await preflight(args, selected);
   const { child, base } = await startServer(args);
   const resultsDir = path.join(EVALS, "results");
   fs.mkdirSync(resultsDir, { recursive: true });

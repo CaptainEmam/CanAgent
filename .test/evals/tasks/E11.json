@@ -1,0 +1,12 @@
+{
+  "id": "E11",
+  "category": "build",
+  "stack": "web",
+  "taskFile": "tasks/E11.md",
+  "timeoutMin": 25,
+  "verify": [
+    { "type": "fileExists", "paths": ["index.html"] },
+    { "type": "copyIn", "from": "verify-scripts/oracle_books_web.cjs", "to": "oracle_verify.cjs" },
+    { "type": "cmd", "name": "oracle-books-web", "cmd": "node oracle_verify.cjs" }
+  ]
+}

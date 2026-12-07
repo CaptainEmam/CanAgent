@@ -11,16 +11,20 @@ const path = require("node:path");
 // ───────────────────────────── task definitions ─────────────────────────────
 
 const CATEGORIES = ["build", "fix", "refactor", "extend", "tests", "resume"];
+const STACKS = ["python", "web", "node"];
 const VERIFY_TYPES = ["cmd", "copyIn", "hashUnchanged", "fileExists"];
 
 // The handover reset recipe: product artifacts only. AGENTS.md, .canagent
 // and .sessions are NEVER in this list (no raw deletion of agent memory).
 const DEFAULT_CLEAN = [
-  "app", "tests", "test.db", "__pycache__", ".pytest_cache",
+  "app", "tests", "test", "src", "js", "css", "public",
+  "test.db", "__pycache__", ".pytest_cache",
   "requirements.txt", "main.py", "models.py", "database.py",
   "schemas.py", "utils.py", "dependencies.py", "team_tracker_final",
+  "index.html", "styles.css", "style.css", "app.js", "server.js", "package.json",
   "boot_smoke.py", // harness verify artifact copied to the freezer root
   "oracle",        // leaked-hidden-oracle guard (must NEVER survive a reset)
+  "oracle_verify.cjs",
 ];
 
 function defaultCleanList() {
@@ -46,6 +50,7 @@ function validateTaskDef(def) {
   if (typeof def.id !== "string" || !/^E\d{2}(-[a-z0-9]+)*$/.test(def.id)) err("id must match E<number> (-suffix optional)");
   if (!CATEGORIES.includes(def.category)) err(`category must be one of ${CATEGORIES.join("|")}`);
   if (typeof def.taskFile !== "string" || !def.taskFile.endsWith(".md")) err("taskFile must be a .md path");
+  if (def.stack !== undefined && !STACKS.includes(def.stack)) err(`stack must be one of ${STACKS.join("|")}`);
   if (def.seed !== undefined) {
     if (typeof def.seed !== "object" || def.seed === null) err("seed must be an object");
     else {
@@ -190,6 +195,34 @@ function createSSEParser() {
   };
 }
 
+// ───────────────────────────── harness telemetry metrics ─────────────────────────────
+
+function emptyHarnessMetrics() {
+  return { falseLocks: 0, droppedActions: 0, truncations: 0, batchHolds: 0, domHealthErrors: 0, thinkingCuts: 0 };
+}
+
+/** Tally concrete harness pathologies from an SSE event stream so every eval
+ *  run measures harness health alongside Pass Rate, rounds, and wall time. */
+function observeHarnessEvent(ev, metrics) {
+  if (!ev || !metrics) return metrics;
+  const text = String(ev.msg || ev.error || ev.output || "");
+  if (ev.type === "warn" || ev.type === "tool-error") {
+    if (/FILE LOCKED|already written and VERIFIED|TASK COMPLETE \(supervisor\)/i.test(text)) metrics.falseLocks++;
+    if (/dropped tool call|intent-without-action|required tool_choice/i.test(text)) metrics.droppedActions++;
+    if (/tool output truncated|CUT OFF mid-string/i.test(text)) metrics.truncations++;
+    if (/batching law/i.test(text)) metrics.batchHolds++;
+    if (/\[DOM HEALTH\]\s*ISSUES DETECTED/i.test(text)) metrics.domHealthErrors++;
+    if (/generation cap cut/i.test(text)) metrics.thinkingCuts++;
+  }
+  return metrics;
+}
+
+function analyzeHarnessEvents(events) {
+  const m = emptyHarnessMetrics();
+  for (const ev of events || []) observeHarnessEvent(ev, m);
+  return m;
+}
+
 // ───────────────────────────── reporting ─────────────────────────────
 
 function renderReport(results, meta = {}) {
@@ -220,6 +253,18 @@ function renderReport(results, meta = {}) {
       lines.push(`- **${r.id}** — ${why.join(" • ") || "unknown"}`);
     }
   }
+  const withMetrics = results.filter((r) => r && r.harnessMetrics);
+  if (withMetrics.length) {
+    const sumM = emptyHarnessMetrics();
+    for (const r of withMetrics) {
+      for (const k of Object.keys(sumM)) sumM[k] += Number(r.harnessMetrics[k] || 0);
+    }
+    lines.push("");
+    lines.push("## Harness Health");
+    lines.push(
+      `- falseLocks=${sumM.falseLocks} • droppedActions=${sumM.droppedActions} • truncations=${sumM.truncations} • batchHolds=${sumM.batchHolds} • domHealthErrors=${sumM.domHealthErrors} • thinkingCuts=${sumM.thinkingCuts}`,
+    );
+  }
   lines.push("");
   return lines.join("\n");
 }
@@ -232,18 +277,19 @@ function toSummary(results, meta = {}) {
     model: meta.model ?? null,
     gate,
     results: sorted.map((r) => ({
-      id: r.id, category: r.category, success: r.success, outcome: r.outcome, stopped: r.stopped,
+      id: r.id, category: r.category, ...(r.stack ? { stack: r.stack } : {}), success: r.success, outcome: r.outcome, stopped: r.stopped,
       rounds: r.rounds, toolCalls: r.toolCalls, toolErrors: r.toolErrors, warns: r.warns,
-      wallSec: r.wallSec, usage: r.usage, verifyResults: r.verifyResults, seed: r.seed ?? null,
+      wallSec: r.wallSec, usage: r.usage, ...(r.harnessMetrics ? { harnessMetrics: r.harnessMetrics } : {}), verifyResults: r.verifyResults, seed: r.seed ?? null,
       eventsLog: r.eventsLog ?? null,
     })),
   };
 }
 
 module.exports = {
-  CATEGORIES, VERIFY_TYPES, DEFAULT_CLEAN, DEFAULT_HASH_IGNORE,
+  CATEGORIES, STACKS, VERIFY_TYPES, DEFAULT_CLEAN, DEFAULT_HASH_IGNORE,
   defaultCleanList, buildCleanList, validateTaskDef,
   evaluateSuccess, computeGate,
   globToRegex, hashTree, diffSnapshots, listFilesRecursive,
-  createSSEParser, renderReport, toSummary,
+  createSSEParser, emptyHarnessMetrics, observeHarnessEvent, analyzeHarnessEvents,
+  renderReport, toSummary,
 };

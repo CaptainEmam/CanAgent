@@ -1,0 +1,13 @@
+{
+  "id": "E15",
+  "category": "refactor",
+  "stack": "node",
+  "seed": { "from": "seed/E15" },
+  "taskFile": "tasks/E15.md",
+  "timeoutMin": 15,
+  "verify": [
+    { "type": "fileExists", "paths": ["src/repository.js", "src/service.js", "src/index.js"] },
+    { "type": "hashUnchanged", "name": "tests-locked", "globs": ["test/**"] },
+    { "type": "cmd", "name": "node-test", "cmd": "node --test test/store.test.js" }
+  ]
+}
