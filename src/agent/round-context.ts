@@ -91,7 +91,7 @@ export function renderSessionFiles(sessionFiles: Map<string, "created" | "edited
   );
 }
 
-const CONTRACT_CODE_EXTS = new Set([".py", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".go", ".rs"]);
+const CONTRACT_CODE_EXTS = new Set([".py", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".go", ".rs", ".html", ".htm", ".css"]);
 const CONTRACT_TEST_RE = /(?:^|\/)(?:tests?|__tests__|spec)\/|(?:^|\/)(?:test_[^/]+\.py|[^/]+_test\.py|[^/]+\.(?:test|spec)\.[^/]+)$/i;
 export const SESSION_CONTRACT_MAP_MAX_CHARS = 1200;
 
@@ -123,7 +123,7 @@ export function buildSessionContractMap(
     } catch {
       continue;
     }
-    const outline = extractCompactOutline(src);
+    const outline = extractCompactOutline(src, rel);
     if (!outline) continue;
     const clipped = outline.length > 260 ? outline.slice(0, 259) + "…" : outline;
     const entry = `- ${rel}: ${clipped}`;
@@ -170,8 +170,66 @@ export interface RoundBaseOpts {
  *  writing tests or sibling modules later in the session). Returns "" for files
  *  with no declarations so non-code/flat files keep the minimal stub. */
 export const WRITE_OUTLINE_MAX_CHARS = 480;
-export function extractCompactOutline(source: string): string {
+export function extractCompactOutline(source: string, filePath?: string): string {
   if (!source || source.length < 40) return "";
+  const ext = filePath ? path.extname(filePath).toLowerCase() : "";
+  const trimmedHead = source.slice(0, 200).trimStart();
+
+  // HTML contract outline: preserve DOM IDs & primary classes so sibling JS/CSS
+  // never hallucinate mismatched camelCase vs kebab-case IDs or BEM classes.
+  if (ext === ".html" || ext === ".htm" || /^<!doctype\s+html\b|^<html[\s>]/i.test(trimmedHead)) {
+    const ids: string[] = [];
+    const seenIds = new Set<string>();
+    for (const m of source.matchAll(/\bid\s*=\s*["']([^"'\s]+)["']/gi)) {
+      if (!seenIds.has(m[1])) {
+        seenIds.add(m[1]);
+        ids.push("#" + m[1]);
+        if (ids.length >= 20) break;
+      }
+    }
+    const classes: string[] = [];
+    const seenCls = new Set<string>();
+    for (const m of source.matchAll(/\bclass\s*=\s*["']([^"']+)["']/gi)) {
+      for (const c of m[1].split(/\s+/)) {
+        if (c && !seenCls.has(c)) {
+          seenCls.add(c);
+          classes.push("." + c);
+          if (classes.length >= 16) break;
+        }
+      }
+      if (classes.length >= 16) break;
+    }
+    const parts: string[] = [];
+    if (ids.length) parts.push(`ids: ${ids.join(", ")}`);
+    if (classes.length) parts.push(`classes: ${classes.join(", ")}`);
+    if (!parts.length) return "";
+    const joined = parts.join("; ");
+    return joined.length > WRITE_OUTLINE_MAX_CHARS ? joined.slice(0, WRITE_OUTLINE_MAX_CHARS - 1) + "…" : joined;
+  }
+
+  // CSS contract outline: preserve theme selectors & primary class selectors
+  if (ext === ".css") {
+    const stripped = source.replace(/\/\*[\s\S]*?\*\//g, "");
+    const sels: string[] = [];
+    const seenSel = new Set<string>();
+    for (const m of stripped.matchAll(/(\[data-theme=["'][^"']+["']\]|\.(?:dark-mode|light-mode|dark)\b)/g)) {
+      if (!seenSel.has(m[1])) {
+        seenSel.add(m[1]);
+        sels.push(m[1]);
+      }
+    }
+    for (const m of stripped.matchAll(/(?:^|[},;\s])(\.[A-Za-z_][A-Za-z0-9_-]*)(?=[\s{,:>+~\[])/gm)) {
+      if (!seenSel.has(m[1])) {
+        seenSel.add(m[1]);
+        sels.push(m[1]);
+        if (sels.length >= 24) break;
+      }
+    }
+    if (!sels.length) return "";
+    const joined = `selectors: ${sels.join(", ")}`;
+    return joined.length > WRITE_OUTLINE_MAX_CHARS ? joined.slice(0, WRITE_OUTLINE_MAX_CHARS - 1) + "…" : joined;
+  }
+
   const lines = source.split(/\r?\n/);
   const entries: string[] = [];
   let curClass: { name: string; methods: string[] } | null = null;
@@ -211,12 +269,24 @@ export function extractCompactOutline(source: string): string {
       entries.push(`def ${pyDef[1]}(${params.slice(0, 5).join(", ")})`);
       continue;
     }
-    // JS/TS top-level declarations
+    // JS/TS top-level declarations (including const arrays/objects/IIFEs & window exports)
     const jsDecl = /^(?:export\s+(?:default\s+)?)?(?:async\s+)?(?:class|function|interface|type)\s+([A-Za-z_$][A-Za-z0-9_$]*)/.exec(rawLine);
     if (jsDecl) {
       flushClass();
       const kind = /\b(class|function|interface|type)\b/.exec(rawLine)?.[1] ?? "fn";
       entries.push(`${kind} ${jsDecl[1]}`);
+      continue;
+    }
+    const jsConst = /^(?:export\s+)?(const|let|var)\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*=\s*(?:\[|\{|\(|function\b|async\b|new\b)/.exec(rawLine);
+    if (jsConst) {
+      flushClass();
+      entries.push(`${jsConst[1]} ${jsConst[2]}`);
+      continue;
+    }
+    const winExp = /^[ \t]*window\.([A-Za-z_$][A-Za-z0-9_$]*)\s*=/.exec(rawLine);
+    if (winExp) {
+      flushClass();
+      entries.push(`window.${winExp[1]}`);
       continue;
     }
     // Go / Rust top-level declarations
@@ -228,6 +298,17 @@ export function extractCompactOutline(source: string): string {
     }
   }
   flushClass();
+  // Capture IIFE module return keys (e.g. `const UI = (() => { ... return { renderBookCard, ... }; })();`)
+  if (entries.some((e) => /^const\s+[A-Z]/.test(e))) {
+    const retMatch = /\breturn\s*\{([^}]{1,600})\}\s*;?\s*\}\s*\)\s*\(\s*\)/.exec(source);
+    if (retMatch) {
+      const keys = [...retMatch[1].matchAll(/\b([A-Za-z_$][A-Za-z0-9_$]*)\s*(?::|,|$)/g)]
+        .map((m) => m[1])
+        .filter((k, idx, arr) => arr.indexOf(k) === idx)
+        .slice(0, 12);
+      if (keys.length) entries.push(`exports{${keys.join(", ")}}`);
+    }
+  }
   if (!entries.length) return "";
   let out = "";
   for (const e of entries) {
@@ -293,7 +374,7 @@ export function compressOldWriteCalls(msgs: ChatMessage[]): ChatMessage[] {
       const lines = raw.split(/\r?\n/).length;
       const kb = (raw.length / 1024).toFixed(1);
       const targetPath = typeof tc.args.path === "string" ? tc.args.path : "file";
-      const outline = extractCompactOutline(raw);
+      const outline = extractCompactOutline(raw, targetPath);
       const stub = `[omitted from older turn: saved ${lines}L (${kb} KB) to ${targetPath} — DO NOT copy this notice into write()]`;
       msgChanged = true;
       return {
@@ -450,13 +531,25 @@ export function compressOldContextBloat(msgs: ChatMessage[]): ChatMessage[] {
   return changed ? out : msgs;
 }
 
+/** Only trigger wire-time compression of old `write`/`read`/`bash` payloads
+ *  once raw history exceeds this fraction of `tokenBudget` (65%). Below this
+ *  threshold, keeping history verbatim preserves 100% KV-cache prefix stability
+ *  on llama.cpp AND eliminates cross-file amnesia / placeholder mimicry while
+ *  scaffolding multi-file apps. */
+export const WIRE_COMPRESS_TRIGGER_RATIO = 0.65;
+
 /** Build the per-round prompt window: emergency-window tier, fitToBudget
- *  compaction (with wire-time compression of old oversized `write` payloads,
- *  superseded `read` duplicates, and stale oversized `bash`/`pyrun` bloat),
- *  then KV-cache-safe dynamic anchor attachment. */
+ *  compaction (with budget-gated wire-time compression of old oversized `write`
+ *  payloads, superseded `read` duplicates, and stale oversized `bash`/`pyrun`
+ *  bloat), then KV-cache-safe dynamic anchor attachment. */
 export async function buildRoundBase(opts: RoundBaseOpts): Promise<ChatMessage[]> {
   const { history, emergencyWindow, turnToolCalls, sessionFiles, taskState, anchor, tokenBudget, fitToBudget } = opts;
-  const projectedHistory = compressOldContextBloat(compressOldWriteCalls(history));
+  const rawTokens = estimateMessagesTokens(history);
+  const shouldWireCompress =
+    emergencyWindow || (tokenBudget > 0 && rawTokens > Math.floor(tokenBudget * WIRE_COMPRESS_TRIGGER_RATIO));
+  const projectedHistory = shouldWireCompress
+    ? compressOldContextBloat(compressOldWriteCalls(history))
+    : history;
   const base = (() => {
     if (!emergencyWindow) return null;
     const sys = projectedHistory.filter((m) => m.role === "system");

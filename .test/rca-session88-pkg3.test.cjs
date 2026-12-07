@@ -145,10 +145,11 @@ function mkUi() {
             toolCalls: [{ id: "b1", name: "bash", args: { command: "python -m py_compile app.py" } }],
           };
         }
-        // Round 3: old write from round 1 should now be compressed on wire!
+        // Round 3: under healthy context headroom (<65% budget), round 1 write stays verbatim
+        // (preserving KV-cache prefix & cross-file visibility); wire compression engages above 65%.
         const writeMsg = msgs.find((m) => m.role === "assistant" && m.toolCalls?.some((t) => t.name === "write"));
-        const compressedOnWire = writeMsg && writeMsg.toolCalls.find((t) => t.name === "write").args.content.includes("omitted from older turn");
-        assert(Boolean(compressedOnWire), "pkg3 e2e: round 1 large write is compressed on wire by round 3");
+        const keptVerbatimUnderBudget = writeMsg && writeMsg.toolCalls.find((t) => t.name === "write").args.content === bigSrc;
+        assert(Boolean(keptVerbatimUnderBudget), "pkg3 e2e: round 1 write stays verbatim under 65% budget (KV-cache & cross-file fidelity)");
         return { content: "Compiled cleanly.", finishReason: "stop", toolCalls: [] };
       },
     };

@@ -34,9 +34,17 @@ export function estimateTokens(text: string): number {
 }
 
 /** Estimated tokens for a message list, +~4 tokens/message wire overhead
- *  (role framing, delimiters). This is what a budget check compares. */
-export function estimateMessagesTokens(msgs: ReadonlyArray<{ content: string }>): number {
+ *  (role framing, delimiters) plus native `toolCalls` payloads when present.
+ *  This is what a budget check compares. */
+export function estimateMessagesTokens(
+  msgs: ReadonlyArray<{ content: string; toolCalls?: unknown[] }>,
+): number {
   let total = 0;
-  for (const m of msgs) total += estimateTokens(m.content) + 4;
+  for (const m of msgs) {
+    total += estimateTokens(m.content) + 4;
+    if (m.toolCalls && m.toolCalls.length > 0) {
+      total += estimateTokens(JSON.stringify(m.toolCalls));
+    }
+  }
   return total;
 }

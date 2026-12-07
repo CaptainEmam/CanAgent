@@ -1031,6 +1031,9 @@ export class Agent {
   /** Mirror of the round-loop's lastRoundHadError — readable in execToolCall
    *  so error-driven edits to a verified file are NEVER blocked. */
   private lastRoundFailed = false;
+  /** Mirror of `uiE2EPending` so live Web/Desktop UI fixes are NEVER blocked by
+   *  FILE LOCKED or supervisor hard-stop while live UI verification is pending. */
+  private uiE2EPendingTurn = false;
 
   /** Process lifecycle registry: ports this run SPAWNED via bash (start ""
    *  /B recipe, uvicorn, http.server…) → the registering command (used at
@@ -2465,6 +2468,10 @@ export class Agent {
      *  UI rounds so healthy follow-up clicks/snapshots work, while 30-round
      *  post-verification form-filling churn still triggers READY_TO_DELIVER. */
     let postReadyUiRounds = 0;
+    /** Track immediately preceding browser round signature so repeated
+     *  identical browser interactions (e.g. clicking an occluded input) never
+     *  stay stuck with thinking suppressed (`think=0ch`). */
+    let lastBrowserActionSig = "";
     // COLLAPSE RECOVERY (item 3, bench 0 / A-2): per-turn ladder budget —
     // attempt 1 re-issues with a [system harness notice], attempt 2 re-issues
     // with thinking suppressed + temperature 0.5. Both consumed → the turn
@@ -2515,6 +2522,7 @@ export class Agent {
     this.consecutiveSingleEditPath = "";
     this.consecutiveSingleEditCount = 0;
     this.lastRoundFailed = false;
+    this.uiE2EPendingTurn = false;
     this.planGateBlocks = 0;
     this.planGateOpen = false;
     this.consecutivePlanNoOps = 0;
@@ -3455,6 +3463,7 @@ export class Agent {
       });
       const uiSatisfiedNow = this.uiGate.isSatisfied(detectedUi.surface, hasComputerTool, hasBrowserTool);
       const uiE2EPending = detectedUi.surface !== "none" && !uiSatisfiedNow;
+      this.uiE2EPendingTurn = uiE2EPending;
       // Phase 2: the round-level failure dialect lives in evidence.ts
       // A redundancy-blocked repeat of an ALREADY-SUCCEEDED command is NOT a
       // failing test — never clear `verifiedFiles` or mark `Verification failed`.
@@ -3501,9 +3510,15 @@ export class Agent {
         // older snapshot)
         this.verifiedFiles.clear();
       } else if (bashSucceeded) {
+        const isUiSyntaxOnly = (c: ParsedToolCall) =>
+          uiE2EPending &&
+          c.name === "bash" &&
+          typeof c.args.command === "string" &&
+          /\b(?:py_compile|node\s+(?:-c|--check))\b/i.test(c.args.command);
         const verifyRan = roundCalls.some(
           (c, i) =>
             isVerifyTool(c) &&
+            !isUiSyntaxOnly(c) &&
             roundOutputs[i] !== undefined &&
             !roundOutputs[i].startsWith("NO TEST FRAMEWORK DETECTED"),
         );
@@ -3565,13 +3580,21 @@ export class Agent {
         if (verifyRan && !failedVerify) {
           verifiedGreenThisRound = true;
           const uiEntryKey = detectedUi.entryFile ? detectedUi.entryFile.toLowerCase() : "";
+          const isUiProtectedFile = (rel: string): boolean => {
+            if (!uiE2EPending || !rel) return false;
+            if (uiEntryKey && (rel === uiEntryKey || rel.endsWith("/" + uiEntryKey))) return true;
+            if (detectedUi.surface === "web-ui" && !this.isTestFileKey(rel) && !this.isScriptFileKey(rel)) {
+              return /\.(?:html?|css|scss|less|js|mjs|cjs|jsx|ts|tsx|vue|svelte)$/i.test(rel);
+            }
+            return false;
+          };
           for (const f of this.filesWrittenTurn) {
-            // Two-Tier UI Gate (Session 2 RCA 2026-11-30): do NOT lock the UI
-            // entry file on Tier-1 unit tests alone while live UI E2E is still
-            // pending — if launching the real GUI/Web app uncovers a crash,
-            // editing must remain open without hitting FILE LOCKED.
+            // Two-Tier UI Gate (Session 2 RCA 2026-11-30 + Books Library RCA):
+            // do NOT lock UI app files on Tier-1 checks alone while live UI E2E
+            // is still pending — if launching the real GUI/Web app uncovers a
+            // crash or ID/CSS mismatch, editing must remain open without FILE LOCKED.
             const rel = this.relPlanKey(f);
-            if (uiE2EPending && uiEntryKey && (rel === uiEntryKey || rel.endsWith("/" + uiEntryKey))) {
+            if (isUiProtectedFile(rel)) {
               continue;
             }
             this.verifiedFiles.add(f);
@@ -3607,7 +3630,7 @@ export class Agent {
           for (const f of this.filesWrittenTurn) {
             const rel = this.relPlanKey(f);
             if (!rel) continue;
-            if (uiE2EPending && uiEntryKey && (rel === uiEntryKey || rel.endsWith("/" + uiEntryKey))) {
+            if (isUiProtectedFile(rel)) {
               continue;
             }
             if (this.isScriptFileKey(rel)) {
@@ -3641,7 +3664,7 @@ export class Agent {
             }
             for (const pe of planEntriesBroad) {
               if (pe.status !== "created" && pe.status !== "edited") continue;
-              if (uiE2EPending && uiEntryKey && (pe.key === uiEntryKey || pe.key.endsWith("/" + uiEntryKey))) {
+              if (isUiProtectedFile(pe.key)) {
                 continue;
               }
               if (this.isScriptFileKey(pe.key) && !wasExecutedAndPassed(pe.key)) continue;
@@ -3873,11 +3896,14 @@ export class Agent {
             !isDupSuccessOut(roundOutputs[i]) &&
             !roundOutputs[i].includes("REFLECTION GATE"),
         );
+        const hasBrowserWarningRed = roundOutputs.some(
+          (o) => typeof o === "string" && /^\s*WARNING:/im.test(o),
+        );
         const suppressRed = this.redPhaseThinkingCtrl.observeRound({
           redVerify: redVerifyThisRound,
           verifiedGreen: verifiedGreenThisRound && this.failedTestFilesTurn.size === 0,
           errorFingerprint: redErrorFp,
-          rethinkRequested: persistentFiredThisRound || ranDiagnosticProbe || dupOrEchoLoopStreak === 2,
+          rethinkRequested: persistentFiredThisRound || ranDiagnosticProbe || hasBrowserWarningRed || dupOrEchoLoopStreak === 2,
         });
         if (suppressRed && !this.collapseLadderArmed) {
           this.provider.suppressThinkingForNextRequest?.();
@@ -4373,14 +4399,40 @@ export class Agent {
             const hasDomHealthIssues = roundOutputs.some(
               (o) => typeof o === "string" && /\[DOM HEALTH\]\s*ISSUES DETECTED/i.test(o),
             );
+            const hasBrowserWarning = roundOutputs.some(
+              (o) => typeof o === "string" && /^\s*WARNING:/im.test(o),
+            );
+            const isMutatingBrowserRound =
+              isRoutineBrowserRound &&
+              roundCalls.some(
+                (c) =>
+                  c.name === "browser_click" ||
+                  c.name === "browser_type" ||
+                  c.name === "browser_scroll" ||
+                  c.name === "browser_key",
+              );
+            const browserActionSig = isMutatingBrowserRound
+              ? roundCalls.map((c) => `${c.name}:${JSON.stringify(c.args ?? {})}`).join("|")
+              : "";
+            const isRepeatedBrowserAction =
+              isMutatingBrowserRound && browserActionSig !== "" && browserActionSig === lastBrowserActionSig;
+            if (isMutatingBrowserRound) {
+              lastBrowserActionSig = browserActionSig;
+            } else if (!isRoutineBrowserRound) {
+              lastBrowserActionSig = "";
+            }
             if (
               (isRoutineBrowserRound || isRoutinePlanRound) &&
               !roundHasFailure &&
               !hasDomHealthIssues &&
+              !hasBrowserWarning &&
+              !isRepeatedBrowserAction &&
               !this.collapseLadderArmed
             ) {
               this.provider.suppressThinkingForNextRequest?.();
             }
+          } else {
+            lastBrowserActionSig = "";
           }
 
           // READ-SPIRAL GUARD (non-blocking advisory, 2026-11-25): nudges the
@@ -6016,7 +6068,10 @@ export class Agent {
 
       // PHANTOM-POLISH lock + bounded post-observation refinement (VerificationState):
       if ((call.name === "write" || call.name === "edit") && typeof call.args.path === "string") {
-        const lockDecision = this.verification.evaluateWriteLock(normPath(call.args.path), this.lastRoundFailed);
+        const lockDecision = this.verification.evaluateWriteLock(
+          normPath(call.args.path),
+          this.lastRoundFailed || this.uiE2EPendingTurn,
+        );
         if (lockDecision === "hard-stop") {
           this.lastToolRound = this.roundCounter;
           putResult(

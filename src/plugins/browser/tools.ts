@@ -220,7 +220,20 @@ export function makeBrowserTools(opts: BrowserToolOpts): Tool[] {
         await withPageSession(opts, (b, sessionId) => b.hoverAt(sessionId, r.x, r.y));
         return { output: `hovered [${n}] "${r.label.slice(0, 60)}" — run browser_snapshot to observe the result.` };
       }
-      await withPageSession(opts, (b, sessionId) => b.clickAt(sessionId, r.x, r.y));
+      const { result: clickRes } = await withPageSession(opts, async (b, sessionId) => {
+        const hitInfo = await b.eval<{ occluded: boolean; hitDesc: string; width: number; height: number }>(
+          sessionId,
+          `((x,y,expectedTag)=>{const raw=document.elementFromPoint(x,y);if(!raw)return {occluded:false,hitDesc:'',width:0,height:0};const exp=(expectedTag||'').toLowerCase();const isInter=exp==='input'||exp==='textarea'||exp==='select'||exp==='button'||exp==='a';if(!isInter)return {occluded:false,hitDesc:'',width:0,height:0};const rawTag=(raw.tagName||'').toLowerCase();const direct=rawTag===exp||(typeof raw.closest==='function'&&!!raw.closest(exp));const lbl=raw instanceof HTMLLabelElement?raw:(typeof raw.closest==='function'?raw.closest('label'):null);const viaLbl=!!(lbl&&lbl.control&&(lbl.control.tagName||'').toLowerCase()===exp);if(direct||viaLbl)return {occluded:false,hitDesc:'',width:0,height:0};const el=(typeof raw.closest==='function'&&raw.closest('svg'))||raw;const tag=(el.tagName||'unknown').toLowerCase();const id=el.id?'#'+el.id:'';const cr=typeof el.className==='string'?el.className:(el.className&&typeof el.className.baseVal==='string'?el.className.baseVal:'');const cls=cr.trim()?'.'+cr.trim().split(/\\s+/).slice(0,2).join('.'):'';const rc=el.getBoundingClientRect?el.getBoundingClientRect():{width:0,height:0};return {occluded:true,hitDesc:tag+id+cls,width:Math.round(rc.width),height:Math.round(rc.height)};})(${Math.round(r.x)},${Math.round(r.y)},${JSON.stringify(r.tag ?? "")})`,
+        );
+        if (hitInfo?.occluded) return hitInfo;
+        await b.clickAt(sessionId, r.x, r.y);
+        return { occluded: false, hitDesc: "", width: 0, height: 0 };
+      });
+      if (clickRes?.occluded) {
+        return {
+          output: `ERROR: click on [${n}] <${r.tag || "element"}> "${r.label.slice(0, 60)}" was intercepted by <${clickRes.hitDesc}> (${clickRes.width}x${clickRes.height}px) at (${Math.round(r.x)},${Math.round(r.y)}). An overlapping element (such as an unstyled SVG, fixed header, or modal overlay) is covering this target — inspect CSS/layout or take a browser_screenshot.`,
+        };
+      }
       return { output: `clicked [${n}] "${r.label.slice(0, 60)}" — run browser_snapshot to observe the result.` };
     },
   });
@@ -336,16 +349,25 @@ export function makeBrowserTools(opts: BrowserToolOpts): Tool[] {
           desc: string;
           sensitive: boolean;
           value: string;
+          hitDesc: string;
+          hitW: number;
+          hitH: number;
         }>(
           sessionId,
-          "(()=>{const el=document.activeElement;if(!el)return {editable:false,tag:'none',desc:'none',sensitive:false,value:''};const tag=(el.tagName||'').toLowerCase();const isEd=(el instanceof HTMLInputElement&&!/^(hidden|submit|button|reset|checkbox|radio|file)$/i.test(el.type||''))||el instanceof HTMLTextAreaElement||!!el.isContentEditable;const id=el.id?'#'+el.id:'';const nm=!id&&el.getAttribute?.('name')?'[name='+el.getAttribute('name')+']':'';const desc=tag+id+nm;const tp=(el.getAttribute?.('type')||'').toLowerCase();const meta=[el.getAttribute?.('name'),el.id,el.getAttribute?.('placeholder'),el.getAttribute?.('aria-label'),el.getAttribute?.('autocomplete')].filter(Boolean).join(' ');const sensitive=tp==='password'||tp==='hidden'||/password|passwd|secret|token|api[_-]?key|auth[_-]?key|\\botp\\b|\\b2fa\\b|\\btotp\\b|\\bcvv\\b|\\bcvc\\b|\\bssn\\b/i.test(meta);let val='';if(isEd&&!sensitive){val=(el instanceof HTMLInputElement||el instanceof HTMLTextAreaElement)?String(el.value??''):String(el.textContent??'').trim();}return {editable:isEd,tag,desc,sensitive,value:val.slice(0,120)};})()",
+          `((rx,ry)=>{const el=document.activeElement;const hitRaw=rx!==null&&ry!==null?document.elementFromPoint(rx,ry):null;const hitEl=hitRaw&&typeof hitRaw.closest==='function'?(hitRaw.closest('svg')||hitRaw):hitRaw;let hitDesc='',hitW=0,hitH=0;if(hitEl){const ht=(hitEl.tagName||'unknown').toLowerCase();const hid=hitEl.id?'#'+hitEl.id:'';const hcr=typeof hitEl.className==='string'?hitEl.className:(hitEl.className&&typeof hitEl.className.baseVal==='string'?hitEl.className.baseVal:'');const hcls=hcr.trim()?'.'+hcr.trim().split(/\\s+/).slice(0,2).join('.'):'';const hrc=hitEl.getBoundingClientRect?hitEl.getBoundingClientRect():{width:0,height:0};hitDesc=ht+hid+hcls;hitW=Math.round(hrc.width);hitH=Math.round(hrc.height);}if(!el)return {editable:false,tag:'none',desc:'none',sensitive:false,value:'',hitDesc,hitW,hitH};const tag=(el.tagName||'').toLowerCase();const isEd=(el instanceof HTMLInputElement&&!/^(hidden|submit|button|reset|checkbox|radio|file)$/i.test(el.type||''))||el instanceof HTMLTextAreaElement||!!el.isContentEditable;const id=el.id?'#'+el.id:'';const nm=!id&&el.getAttribute?.('name')?'[name='+el.getAttribute('name')+']':'';const desc=tag+id+nm;const tp=(el.getAttribute?.('type')||'').toLowerCase();const meta=[el.getAttribute?.('name'),el.id,el.getAttribute?.('placeholder'),el.getAttribute?.('aria-label'),el.getAttribute?.('autocomplete')].filter(Boolean).join(' ');const sensitive=tp==='password'||tp==='hidden'||/password|passwd|secret|token|api[_-]?key|auth[_-]?key|\\botp\\b|\\b2fa\\b|\\btotp\\b|\\bcvv\\b|\\bcvc\\b|\\bssn\\b/i.test(meta);let val='';if(isEd&&!sensitive){val=(el instanceof HTMLInputElement||el instanceof HTMLTextAreaElement)?String(el.value??''):String(el.textContent??'').trim();}return {editable:isEd,tag,desc,sensitive,value:val.slice(0,120),hitDesc,hitW,hitH};})(${hasRef ? Math.round(refs.get(n)!.x) : "null"},${hasRef ? Math.round(refs.get(n)!.y) : "null"})`,
         );
-        if (submit) await b.pressKey(sessionId, "Enter");
+        if (submit && info?.editable) await b.pressKey(sessionId, "Enter");
         return info;
       });
       if (typeInfo && !typeInfo.editable) {
+        if (hasRef && typeInfo.hitDesc) {
+          const r = refs.get(n)!;
+          return {
+            output: `ERROR: could not focus [${n}] to type — click at (${Math.round(r.x)},${Math.round(r.y)}) was intercepted by <${typeInfo.hitDesc}> (${typeInfo.hitW}x${typeInfo.hitH}px), leaving activeElement=<${typeInfo.tag}>. Check CSS sizing/z-index/overlays covering this input (e.g. an unstyled SVG or modal overlay) and inspect with browser_screenshot.`,
+          };
+        }
         return {
-          output: `WARNING: typed ${text.length} chars${submit ? " + Enter" : ""}, but activeElement was <${typeInfo.tag}> (not an editable input/textarea) — call browser_snapshot and pass the input's [ref=N].`,
+          output: `ERROR: could not type ${text.length} chars${submit ? " + Enter" : ""} — activeElement was <${typeInfo.tag}> (not an editable input/textarea). Call browser_snapshot and pass the input's [ref=N].`,
         };
       }
       if (typeInfo?.editable) {

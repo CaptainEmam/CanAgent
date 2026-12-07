@@ -266,8 +266,11 @@ export class UiVerificationGate {
             this.progress.logClean = true;
           }
         } else if ((c.name === "browser_click" || c.name === "browser_type" || c.name === "browser_assert") && this.progress.launched) {
-          const failed = /^(?:ERROR:|ASSERT FAIL:)/i.test(out.trim()) || /\[DOM HEALTH\]\s*ISSUES DETECTED/i.test(out);
+          const failed =
+            /^(?:ERROR:|ASSERT FAIL:|WARNING:)/i.test(out.trim()) ||
+            /\[DOM HEALTH\]\s*ISSUES DETECTED/i.test(out);
           if (failed) {
+            this.progress.interacted = false;
             this.progress.logClean = false;
           } else {
             this.progress.interacted = true;

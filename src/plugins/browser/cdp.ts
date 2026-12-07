@@ -182,6 +182,8 @@ export interface DomRef {
   x: number;
   y: number;
   label: string;
+  /** Lowercased HTML tag name (e.g. "input", "button", "a") for occlusion checks. */
+  tag?: string;
   /** href for link refs — powers the CLICK MENU that survives truncation. */
   href?: string;
 }
@@ -1258,6 +1260,7 @@ export class CdpBrowser {
           refs.set(refCounter, {
             x: Math.round(c.x), y: Math.round(c.y),
             label: label || t.toLowerCase(),
+            tag: t.toLowerCase(),
             href: t === "A" && a.href ? a.href : undefined,
           });
           lines.push(refLine);

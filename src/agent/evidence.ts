@@ -148,7 +148,7 @@ export function verificationOutputOk(output: string): boolean {
     "",
   );
   if (
-    /(?:===+\s*(?:FAILURES|ERRORS)\s*===+|\bFAILED\s*\(|\bFAILED\b|\bAssertionError\b|Traceback \(most recent call last\):|\b(?:ConnectionRefusedError|HTTPError|URLError)\b|\bStatus:\s*[45]\d\d\b|HTTP\/[\d.]+\s+[45]\d\d\b)/i.test(
+    /(?:===+\s*(?:FAILURES|ERRORS)\s*===+|\bFAILED\s*\(|\bFAILED\b|\bAssertionError\b|\bSyntaxError\s*:|Traceback \(most recent call last\):|\b(?:ConnectionRefusedError|HTTPError|URLError)\b|\bStatus:\s*[45]\d\d\b|HTTP\/[\d.]+\s+[45]\d\d\b)/i.test(
       scrubbed,
     )
   ) {
@@ -192,7 +192,8 @@ export function roundHasFailureSig(outputs: string[]): boolean {
     (/(^|\n)ERROR:/.test(o) && !isNonFailureRefusal(o)) ||
     /exit code: (?!0\b)/.test(o) ||
     /\bFAILED\b/.test(o) ||
-    /Traceback \(most recent call last\):/.test(o),
+    /Traceback \(most recent call last\):/.test(o) ||
+    /\[DOM HEALTH\]\s*ISSUES DETECTED/i.test(o),
   );
 }
 
@@ -209,7 +210,8 @@ export function currentRoundFailedSig(outputs: string[]): boolean {
     /\bFAILED\s*\(/.test(o) ||
     /\bFAILED\b/.test(o) ||
     /\bAssertionError\b/.test(o) ||
-    /Traceback \(most recent call last\):/.test(o),
+    /Traceback \(most recent call last\):/.test(o) ||
+    /\[DOM HEALTH\]\s*ISSUES DETECTED/i.test(o),
   );
 }
 
