@@ -335,7 +335,7 @@ export const DEFAULTS: Config = {
   objectiveGuard: false,
   semanticEdit: false,
   workspace: "",
-  lang: "ar",
+  lang: "en",
   theme: "dark",
   themeStyle: "monolith",
   timelineStyle: "rail",
