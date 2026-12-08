@@ -190,9 +190,16 @@ function getFreePort() {
 
       const p850 = path.join(ws, "eightfifty.js");
       fs.writeFileSync(p850, Array.from({ length: 850 }, (_, i) => `const v${i} = ${i};`).join("\n"), "utf8");
-      let err850 = "";
-      try { await readTool.run({ path: "eightfifty.js" }, ctx); } catch (e) { err850 = String(e.message || e); }
-      assert(err850.includes("REFUSED") && err850.includes("allow_full"), "3c: 850-line file triggers REFUSED with allow_full escape");
+      const r850 = await readTool.run({ path: "eightfifty.js" }, ctx);
+      assert(
+        r850.truncated === true &&
+          r850.output.includes("v0 = 0") &&
+          r850.output.includes("v219 = 219") &&
+          r850.output.includes("v849 = 849") &&
+          r850.output.includes("middle lines omitted") &&
+          r850.output.includes("allow_full"),
+        "3c: 850-line file returns head(220)+tail(80) preview instead of hard REFUSED",
+      );
     }
 
     /* ── 4) toolProfile: "smart" vs "all" schema slimming ── */

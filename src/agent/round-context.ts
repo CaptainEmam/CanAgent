@@ -532,11 +532,11 @@ export function compressOldContextBloat(msgs: ChatMessage[]): ChatMessage[] {
 }
 
 /** Only trigger wire-time compression of old `write`/`read`/`bash` payloads
- *  once raw history exceeds this fraction of `tokenBudget` (65%). Below this
- *  threshold, keeping history verbatim preserves 100% KV-cache prefix stability
- *  on llama.cpp AND eliminates cross-file amnesia / placeholder mimicry while
- *  scaffolding multi-file apps. */
-export const WIRE_COMPRESS_TRIGGER_RATIO = 0.65;
+ *  once raw history exceeds this fraction of `tokenBudget` (88%). Keeping the
+ *  trigger near compaction avoids the double KV-cache wipe (once at 65% and
+ *  again at 100%) on llama.cpp while still shrinking fat write payloads before
+ *  hard history compaction has to drop messages. */
+export const WIRE_COMPRESS_TRIGGER_RATIO = 0.88;
 
 /** Build the per-round prompt window: emergency-window tier, fitToBudget
  *  compaction (with budget-gated wire-time compression of old oversized `write`

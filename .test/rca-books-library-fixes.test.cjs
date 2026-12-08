@@ -368,12 +368,12 @@ const baseCfg = {
         sessionFiles: new Map(),
         taskState: null,
         anchor: "",
-        tokenBudget: 2_000, // raw ~1600 tokens > 65% of 2000 (1300)
+        tokenBudget: 1_600, // raw ~1600 tokens > 88% of 1600 (1408)
         fitToBudget: fit,
       });
       assert(
         overBudget[2].toolCalls[0].args.content.includes("omitted from older turn"),
-        "4g: buildRoundBase compresses old write cleanly once history exceeds 65% of tokenBudget",
+        `4g: buildRoundBase compresses old write cleanly once history exceeds ${Math.round(WIRE_COMPRESS_TRIGGER_RATIO * 100)}% of tokenBudget`,
       );
     }
 

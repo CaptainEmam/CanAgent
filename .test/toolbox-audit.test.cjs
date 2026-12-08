@@ -64,10 +64,10 @@ const wrap = (p) => async (fn) => {
     assert(medOk.output.includes("line 400"), "read f0) 400-line file reads whole without refusal (limit=800)");
     const bigFile = path.join(WS, "hundreds.py");
     fs.writeFileSync(bigFile, Array.from({ length: 820 }, (_, k) => `# line ${k + 1}`).join("\n"), "utf8");
-    const refused = await wrap()(async () => T.read.run({ path: "hundreds.py" }, ctx));
-    assert(!refused.ok && refused.e.message.includes("REFUSED") && refused.e.message.includes("ast_read FIRST"),
-      "read f) >800-line whole-file read REFUSED with the ast_read-first demand");
-    assert(refused.e.message.includes("allow_full"), "read f2) the refusal names the explicit allow_full escape");
+    const preview = await T.read.run({ path: "hundreds.py" }, ctx);
+    assert(preview.truncated === true && preview.output.includes("line 220") && preview.output.includes("line 820") && preview.output.includes("ast_read"),
+      "read f) >800-line whole-file read returns Head+Tail preview with ast_read hint");
+    assert(preview.output.includes("allow_full"), "read f2) the preview names the explicit allow_full escape");
     const allowed = await T.read.run({ path: "hundreds.py", allow_full: true }, ctx);
     assert(allowed.output.includes("line 820"), "read g) allow_full: true → the whole file reads");
     const windowed = await T.read.run({ path: "hundreds.py", offset: 810, limit: 5 }, ctx);

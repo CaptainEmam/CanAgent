@@ -782,31 +782,6 @@ const readTool: Tool = {
     let content = await fsp.readFile(abs, "utf8");
     // AST_READ GATE (mechanical, ADR-003 gap #2 — tool-description steering
     // failed 3× in live A/B: the model read 587-line files whole). Whole-file
-    // reads above 300 lines are REFUSED until the model gets the semantic
-    // TOC first (ast_read) or targets offset/limit — or explicitly passes
-    // allow_full. Same contract family as the plan/reflection gates:
-    // mechanical enforcement, not description steering.
-    const allowFull = args.allow_full === true || (typeof args.allow_full === "string" && args.allow_full.trim().toLowerCase() === "true");
-    if (!args.offset && args.limit === undefined && !allowFull) {
-      const lineCount = content.split("\n").length;
-      if (lineCount > READ_DIRECT_MAX_LINES) {
-        const chunkHint =
-          lineCount <= 1200
-            ? ` (e.g. offset=1, limit=400 then offset=401, limit=${lineCount - 400})`
-            : " (use wide windows: limit=200-400, NOT tiny 10-30 line slices)";
-        if (isAstSupportedPath(abs)) {
-          throw new ToolError(
-            `REFUSED: ${p} is ${lineCount} lines. You MUST call ast_read FIRST to get the TOC, ` +
-              `then read specific symbols or use offset/limit${chunkHint}. ` +
-              "To read the entire file anyway, pass allow_full: true.",
-          );
-        }
-        throw new ToolError(
-          `REFUSED: ${p} is ${lineCount} lines. Use grep FIRST to find the exact line numbers you need, then read ONE targeted offset/limit window${chunkHint} ` +
-            "(ast_read only supports Python/JS/TS). To read the entire file anyway, pass allow_full: true.",
-        );
-      }
-    }
     if (PROTECTED_CONFIG.test(abs)) {
       content = content.replace(/("apiKey"\s*:\s*")([^"\r\n]+)(")/gi, "$1[REDACTED]$3");
     }
@@ -817,6 +792,40 @@ const readTool: Tool = {
         /^(\s*(?:export\s+)?[A-Za-z_0-9]*(?:API_?KEY|SECRET|TOKEN|PASSWORD|PASSWD|PRIVATE_?KEY|CREDENTIAL|ACCESS_?KEY|AUTH_?KEY)[A-Za-z_0-9]*\s*=\s*)\S.*$/gim,
         "$1[REDACTED]",
       );
+    }
+    const allowFull = args.allow_full === true || (typeof args.allow_full === "string" && args.allow_full.trim().toLowerCase() === "true");
+    if (!args.offset && args.limit === undefined && !allowFull) {
+      const allLines = content.split("\n");
+      const lineCount = allLines.length;
+      if (lineCount > READ_DIRECT_MAX_LINES) {
+        // SpaceX Session RCA Fix: instead of a hard `ERROR: REFUSED` that burns
+        // a full round on 801+ line files (e.g. styles.css 915 lines), return a
+        // high-signal Head (220 lines) + Tail (80 lines) preview immediately so
+        // imports/structure AND the end of the file are visible in one round.
+        const HEAD_N = 220;
+        const TAIL_N = 80;
+        const head = allLines
+          .slice(0, HEAD_N)
+          .map((l, i) => `${String(i + 1).padStart(4)}: ${l}`)
+          .join("\n");
+        const tailStart = Math.max(HEAD_N, lineCount - TAIL_N);
+        const tail = allLines
+          .slice(tailStart)
+          .map((l, i) => `${String(tailStart + i + 1).padStart(4)}: ${l}`)
+          .join("\n");
+        const omitted = Math.max(0, tailStart - HEAD_N);
+        const navHint = isAstSupportedPath(abs)
+          ? "Use `ast_read`, `grep`, or `read` with `offset`/`limit` for middle sections (or `allow_full: true`)."
+          : "Use `grep` or `read` with `offset`/`limit` for middle sections (or `allow_full: true`).";
+        let out =
+          `${head}\n\n` +
+          `… [${omitted} middle lines omitted (lines ${HEAD_N + 1}-${tailStart}) — ${p} is ${lineCount} lines total. ${navHint}] …\n\n` +
+          `${tail}\n` +
+          `[file: ${lineCount} lines total] (preview: lines 1-${HEAD_N} and ${tailStart + 1}-${lineCount}; pass offset/limit or allow_full: true for full middle)`;
+        const injWarn = detectSuspiciousFileInstruction(p, content);
+        if (injWarn) out += "\n\n" + injWarn;
+        return { output: out, truncated: true };
+      }
     }
     const res = fmtRange(content, args.offset, args.limit);
     const injWarn = detectSuspiciousFileInstruction(p, content);
@@ -1349,11 +1358,16 @@ async function editImplUnlocked(abs: string, p: string, oldStr: string, newStr: 
       hits.push(content.slice(0, j).split("\n").length);
       scan = j + oldStr.length;
     }
+    const appendHint =
+      newStr.length > 1500 && newStr.length > oldStr.length * 4
+        ? ` If you are appending new sections to the end of ${p}, use write({ path: "${p}", content: "<new chunk>", append: true }) instead of edit.`
+        : "";
     throw new ToolError(
       `oldString occurs ${count} times in ${p} (first ${hits.length} at line${hits.length > 1 ? "s" : ""} ${hits.join(", ")}). ` +
         (count === 2
           ? "Disambiguate: include 1-2 MORE surrounding lines that are unique to the occurrence you want — or set replaceAll=true if ALL occurrences must change."
-          : "Add surrounding context to make it unique, or set replaceAll=true."),
+          : "Add surrounding context to make it unique, or set replaceAll=true.") +
+        appendHint,
     );
   }
   const updated = replaceAll
@@ -1725,7 +1739,7 @@ const editTool: Tool = {
       }
       throw new ToolError(
         exists
-          ? `EDIT REJECTED: "oldString" is missing — the edit tool replaces EXISTING text (or pass edits:[{oldString,newString},...]). To create/replace the whole file use the write tool with {"path":"${p}","content":"<full text>"}. Your file was NOT modified.`
+          ? `EDIT REJECTED: "oldString" is missing — the edit tool replaces EXISTING text (or pass edits:[{oldString,newString},...]). To append new content to the end of "${p}", use write({ path: "${p}", content: "<new chunk>", append: true }). To replace the whole file use write({ path: "${p}", content: "<full text>" }). Your file was NOT modified.`
           : `EDIT REJECTED: file ${p} does not exist and there is nothing to replace. To create it use the write tool with {"path":"${p}","content":"<full text>"}.`,
       );
     }

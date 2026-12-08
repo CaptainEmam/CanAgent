@@ -1688,8 +1688,28 @@ export async function runTurnLoop(
     const roundIsOverwriteOnly =
       roundOutputs.length > 0 && roundOutputs.every((o) => /^Overwrote\s/.test(o));
     const roundIsPureCreate =
-      roundOutputs.length > 0 && roundOutputs.every((o) => /^Created\s/.test(o));
-    const isChurnRound = !roundIsPureCreate && (roundHasFailure || roundHasSyntaxError || hadPriorFailure || roundIsOverwriteOnly);
+      roundOutputs.length > 0 && roundOutputs.every((o) => /^(?:Created|Appended to)\s/.test(o));
+    // SpaceX Session RCA Fix: clean, error-free progressive file expansion edits
+    // (+200+ chars net growth with zero failures and zero red tests) are initial
+    // scaffolding, NOT failing debug churn — never fire false ChurnBreaker /
+    // Reflection Gate on healthy multi-chunk file construction.
+    const roundIsCleanProgressiveBuild =
+      !roundHasFailure &&
+      !roundHasSyntaxError &&
+      !roundIsOverwriteOnly &&
+      host.failedTestFilesTurn.size === 0 &&
+      !redVerifyThisRound &&
+      roundCalls.length > 0 &&
+      roundCalls.every((c, i) => {
+        if (c.name !== "edit") return false;
+        const oldLen = typeof c.args.oldString === "string" ? c.args.oldString.length : 0;
+        const newLen = typeof c.args.newString === "string" ? c.args.newString.length : 0;
+        return /^Edited\s/.test(roundOutputs[i] ?? "") && newLen >= oldLen + 200;
+      });
+    const isChurnRound =
+      !roundIsPureCreate &&
+      !roundIsCleanProgressiveBuild &&
+      (roundHasFailure || roundHasSyntaxError || hadPriorFailure || roundIsOverwriteOnly);
     // Package 14 Phase C (Early Verification Nudge): when tests are red
     // (hadPriorFailure) and the model stacks 2 consecutive real edit rounds
     // without running a test in between, inject a lightweight verification tip.
@@ -1925,7 +1945,9 @@ export async function runTurnLoop(
       // Exclude redundancy-blocked repeats of already-succeeded calls so they
       // never flip `lastRoundHadError` / `hadPriorFailure` or feed `cmdLoop`
       // as if a passing test had failed (live CAL RCA 2026-11-26).
-      const effectiveRoundOutputs = roundOutputs.filter((o) => !isDupAlreadySucceededOutput(o));
+      const effectiveRoundOutputs = roundOutputs.filter(
+        (o) => !isDupAlreadySucceededOutput(o) && !(o && o.includes("was CUT OFF mid-string by the output token ceiling")),
+      );
       const currentRoundFailed = currentRoundFailedSig(effectiveRoundOutputs);
 
       // Phase 1d: the failure-state reconciliation moved VERBATIM to

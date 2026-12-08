@@ -740,9 +740,11 @@ export async function checkMutatedFilesStaticHealth(
   cwd: string,
   env: DiagnosticsEnv,
 ): Promise<string[]> {
-  const existing = [...absPaths].filter((p) => {
-    try { return fs.existsSync(p) && fs.statSync(p).isFile(); } catch { return false; }
-  });
+  const existing = [...absPaths]
+    .map((p) => (path.isAbsolute(p) ? p : path.resolve(cwd, p)))
+    .filter((p) => {
+      try { return fs.existsSync(p) && fs.statSync(p).isFile(); } catch { return false; }
+    });
   if (!existing.length) return [];
 
   const issues: string[] = [];
@@ -783,6 +785,97 @@ export async function checkMutatedFilesStaticHealth(
       const tsRes = await runTypeScriptCheck(tsConfig, cwd);
       if (tsRes && !tsRes.ok) {
         issues.push(...tsRes.errors.slice(0, 15));
+      }
+    }
+  }
+
+  // 4) HTML completeness & local CSS/JS asset wiring check (SpaceX Session RCA):
+  // Catch truncated HTML documents (missing closing </body> / </html>) and
+  // sibling client JS/CSS files created in the same turn that were never linked
+  // via <script src=...> or <link href=...> (zero subprocess cost, zero false
+  // positives on Node/backend scripts or HTML partial templates).
+  const htmlFiles = existing.filter((p) => /\.html?$/i.test(p)).slice(0, 15);
+  if (htmlFiles.length > 0) {
+    const fullHtmlDocs: Array<{ abs: string; rel: string; raw: string }> = [];
+    for (const hf of htmlFiles) {
+      let raw = "";
+      try { raw = fs.readFileSync(hf, "utf8"); } catch { continue; }
+      const rel = path.relative(cwd, hf).replace(/\\/g, "/");
+      const isFullDoc = /(?:<!doctype\s+html\b|<html\b)/i.test(raw);
+      if (!isFullDoc) continue;
+      fullHtmlDocs.push({ abs: hf, rel, raw });
+      const missingTags: string[] = [];
+      if (/<body\b/i.test(raw) && !/<\/body\s*>/i.test(raw)) missingTags.push("</body>");
+      if (!/<\/html\s*>/i.test(raw)) missingTags.push("</html>");
+      if (missingTags.length > 0) {
+        issues.push(
+          `${rel}: incomplete/truncated HTML document — missing closing ${missingTags.join(" and ")} tag(s)`,
+        );
+      }
+    }
+    if (fullHtmlDocs.length > 0) {
+      const allHtmlRaw = fullHtmlDocs.map((d) => d.raw).join("\n");
+      const allJsSources = new Map<string, string>();
+      for (const jf of jsFiles) {
+        try { allJsSources.set(jf, fs.readFileSync(jf, "utf8")); } catch { /* ignore */ }
+      }
+      const isNodeOrServerScript = (src: string, rel: string): boolean =>
+        /(?:^|\/)(?:tests?|__tests__|spec|scripts|server|backend|api)\/|(?:^|\/)(?:server|vite\.config|webpack\.config|jest\.config|eslint\.config|postcss\.config|tailwind\.config|rollup\.config|babel\.config)\./i.test(rel) ||
+        /\.(?:test|spec|config)\.[^/]+$/i.test(rel) ||
+        /(?:^|\/)_[^/]+$/.test(rel) ||
+        /\b(?:require\s*\(|module\.exports\b|exports\.\w+\s*=|process\.(?:env|argv|exit|cwd)|from\s+['"]node:|createServer\s*\()/m.test(src);
+
+      const cssFiles = existing.filter((p) => /\.css$/i.test(p)).slice(0, 15);
+      const clientAssets: Array<{ abs: string; rel: string; kind: "script" | "stylesheet" }> = [];
+      for (const jf of jsFiles) {
+        const rel = path.relative(cwd, jf).replace(/\\/g, "/");
+        const src = allJsSources.get(jf) ?? "";
+        if (isNodeOrServerScript(src, rel)) continue;
+        clientAssets.push({ abs: jf, rel, kind: "script" });
+      }
+      for (const cf of cssFiles) {
+        const rel = path.relative(cwd, cf).replace(/\\/g, "/");
+        if (/(?:^|\/)_[^/]+$/.test(rel)) continue;
+        clientAssets.push({ abs: cf, rel, kind: "stylesheet" });
+      }
+
+      for (const asset of clientAssets) {
+        const base = path.basename(asset.abs);
+        const escaped = base.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+        const linkedInHtml =
+          asset.kind === "script"
+            ? new RegExp(`<script\\b[^>]*\\bsrc\\s*=\\s*["'][^"']*${escaped}(?:[?#][^"']*)?["']`, "i").test(allHtmlRaw)
+            : new RegExp(`<link\\b[^>]*\\bhref\\s*=\\s*["'][^"']*${escaped}(?:[?#][^"']*)?["']`, "i").test(allHtmlRaw);
+        if (linkedInHtml) continue;
+        // Also allow assets imported by another client JS/CSS file (e.g. ES modules or @import)
+        let importedBySibling = false;
+        if (asset.kind === "script") {
+          const baseNoExt = base.replace(/\.[^.]+$/, "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+          const importRe = new RegExp(`(?:from|import)\\s*\\(?\\s*["'][^"']*(?:${escaped}|${baseNoExt})["']`);
+          for (const [otherPath, otherSrc] of allJsSources.entries()) {
+            if (otherPath !== asset.abs && importRe.test(otherSrc)) {
+              importedBySibling = true;
+              break;
+            }
+          }
+        } else {
+          const cssImportRe = new RegExp(`@import\\s+(?:url\\()?["'][^"']*${escaped}["']`, "i");
+          for (const cf of cssFiles) {
+            if (cf === asset.abs) continue;
+            try {
+              if (cssImportRe.test(fs.readFileSync(cf, "utf8"))) {
+                importedBySibling = true;
+                break;
+              }
+            } catch { /* ignore */ }
+          }
+        }
+        if (!importedBySibling) {
+          const tagHint = asset.kind === "script" ? `<script src="${asset.rel}"></script>` : `<link rel="stylesheet" href="${asset.rel}">`;
+          issues.push(
+            `${fullHtmlDocs[0].rel}: created asset "${asset.rel}" is NOT linked in HTML — add ${tagHint}`,
+          );
+        }
       }
     }
   }
