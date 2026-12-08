@@ -278,6 +278,7 @@
       this.live = opts.live !== false;
       this.cards = [];          // array of structured card models
       this.cardByToolId = new Map();
+      this.streamEditCards = new Map(); // key -> live streaming write/edit card (collapsed by default)
       this.thoughtCard = null;  // ONE sealed Reasoning card per phase
       this.pendingNarrative = ""; // quiet milestone text for Story mode
       this.liveStatus = "";       // live step status while next tool is streaming
@@ -411,7 +412,124 @@
       return true;
     }
 
-    /** Absorb internal reflection / diagnostic blocks (REFLECTION / HYPOTHESIS / ROOT CAUSE)
+    _patchStreamingEditCardInPlace(card) {
+      if (!card) return false;
+      const cardEl = this.el.querySelector(`[data-card-id="${card.id}"]`);
+      if (!cardEl) return false;
+      const addEl = cardEl.querySelector(".ct-b-diff-live .t-add");
+      const remEl = cardEl.querySelector(".ct-b-diff-live .t-rem");
+      if (addEl) addEl.textContent = `+${card.meta.added ?? 0}`;
+      if (remEl) remEl.textContent = `-${card.meta.removed ?? 0}`;
+      const titleEl = cardEl.querySelector(".ct-card-title, .ct-bc-title");
+      if (titleEl && titleEl.textContent !== card.title) titleEl.textContent = card.title;
+      const timeEl = cardEl.querySelector(".ct-time");
+      if (timeEl && card.durationMs) timeEl.textContent = formatSec(card.durationMs);
+      // Only touch the drawer DOM if the user manually clicked this card open
+      if (cardEl.classList.contains("open")) {
+        const body = cardEl.querySelector(".ct-card-body");
+        if (body) {
+          body.innerHTML = "";
+          body.appendChild(this._buildCardDetail(card));
+          const scroller = body.querySelector(".ct-stream-diff");
+          if (scroller) scroller.scrollTop = scroller.scrollHeight;
+        }
+      } else if (this.style === "bento" && this.cards[this.bentoIdx] === card) {
+        const spot = this.el.querySelector(".ct-spotlight");
+        if (spot) {
+          const oldDetail = spot.querySelector(".ct-detail-box");
+          const nextDetail = this._buildCardDetail(card);
+          if (oldDetail) spot.replaceChild(nextDetail, oldDetail);
+          else spot.appendChild(nextDetail);
+          const scroller = nextDetail.querySelector(".ct-stream-diff");
+          if (scroller) scroller.scrollTop = scroller.scrollHeight;
+        }
+      }
+      return true;
+    }
+
+    /** Receive a throttled live streaming diff preview for an in-flight `write`/`edit`
+     *  tool_call. Cards ALWAYS start collapsed with a live `+N -M` badge beside the
+     *  filename; the diff body renders ONLY when the user clicks to open it. */
+    updateStreamingEdit(ev) {
+      if (!ev || !ev.key || !ev.path) return;
+      this.liveStatus = "";
+      const p = String(ev.path).replace(/\\/g, "/").replace(/^\.\//, "");
+      const base = p.split("/").pop() || p;
+      const added = typeof ev.added === "number" ? ev.added : 0;
+      const removed = typeof ev.removed === "number" ? ev.removed : 0;
+      const bytes = typeof ev.bytes === "number" ? ev.bytes : 0;
+      const rows = Array.isArray(ev.previewRows) ? ev.previewRows : [];
+      const verb = ev.name === "write"
+        ? (ev.append ? t("إلحاق ", "Appending ") : t("إنشاء ", "Creating "))
+        : t("تعديل ", "Editing ");
+      const existing = this.streamEditCards.get(ev.key);
+
+      if (existing) {
+        existing.title = verb + base;
+        existing.meta.added = added;
+        existing.meta.removed = removed;
+        existing.meta.bytes = bytes;
+        existing.meta.append = !!ev.append;
+        existing.meta.previewRows = rows;
+        existing.badge = `+${added} -${removed}`;
+        existing.durationMs = Math.max(100, Date.now() - existing.startedAt);
+        if (!this.expanded) return;
+        if (!this._patchStreamingEditCardInPlace(existing)) this.scheduleRender();
+        return;
+      }
+
+      const now = Date.now();
+      const entry = {
+        id: "__stream_" + ev.key,
+        name: ev.name,
+        args: { path: p },
+        label: verb + base,
+        status: "running",
+        output: "",
+        error: "",
+        startedAt: now,
+        durationMs: 0,
+      };
+      const card = {
+        id: this.id + "_c_" + (this.cards.length + 1),
+        toolId: null,
+        kind: "edit",
+        iconKey: null,
+        title: verb + base,
+        subtitle: p,
+        badge: `+${added} -${removed}`,
+        badgeTone: "ok",
+        status: "running",
+        startedAt: now,
+        durationMs: 0,
+        entries: [entry],
+        meta: {
+          path: p,
+          added,
+          removed,
+          bytes,
+          name: ev.name,
+          append: !!ev.append,
+          streaming: true,
+          streamKey: ev.key,
+          previewRows: rows,
+          args: { path: p },
+          serverMeta: null,
+        },
+        narrativeBefore: this.pendingNarrative || "",
+      };
+      this.pendingNarrative = "";
+      const tIdx = this.thoughtCard ? this.cards.indexOf(this.thoughtCard) : -1;
+      if (tIdx >= 0) this.cards.splice(tIdx, 0, card);
+      else this.cards.push(card);
+
+      this.streamEditCards.set(ev.key, card);
+      this.bentoIdx = this.cards.indexOf(card);
+      this.startClock();
+      this.scheduleRender();
+    }
+
+    /** Record an internal diagnostic / failure-reflection note
      *  strictly into this phase's Reasoning card with dedup (NEVER leaks outside cards!). */
     recordDiagnostic(text) {
       const body = String(text || "").trim();
@@ -554,14 +672,81 @@
         return lastCard;
       }
 
+      // Adopt a matching live-streaming edit card in place (zero duplicate cards, preserves open/collapsed state)
+      if (kind === "edit" && !opts.restored && this.streamEditCards.size > 0) {
+        const normP = String(safeArgs.path || "").replace(/\\/g, "/").replace(/^\.\//, "").toLowerCase();
+        const normBase = normP.split("/").pop() || normP;
+        let matchedKey = null;
+        let matchedCard = null;
+        for (const [k, sc] of this.streamEditCards.entries()) {
+          if (sc.meta.name !== name) continue;
+          const sp = String(sc.meta.path || "").toLowerCase();
+          if (sp === normP || (normBase && sp.split("/").pop() === normBase)) {
+            matchedKey = k;
+            matchedCard = sc;
+            break;
+          }
+        }
+        if (matchedCard && matchedKey !== null) {
+          this.streamEditCards.delete(matchedKey);
+          const p = String(safeArgs.path || matchedCard.meta.path || "(unknown file)").replace(/\\/g, "/");
+          const base = p.split("/").pop() || p;
+          const added = name === "write"
+            ? countLinesLocal(safeArgs.content)
+            : Array.isArray(safeArgs.edits)
+              ? safeArgs.edits.reduce((s, e) => s + countLinesLocal(e?.newString), 0)
+              : countLinesLocal(safeArgs.newString);
+          const removed = name === "edit"
+            ? Array.isArray(safeArgs.edits)
+              ? safeArgs.edits.reduce((s, e) => s + countLinesLocal(e?.oldString), 0)
+              : countLinesLocal(safeArgs.oldString)
+            : 0;
+          matchedCard.toolId = id;
+          matchedCard.title = (name === "write"
+            ? (safeArgs.append ? t("إلحاق ", "Append ") : t("إنشاء ", "Create "))
+            : t("تعديل ", "Edit ")) + base;
+          matchedCard.subtitle = p;
+          matchedCard.meta.path = p;
+          matchedCard.meta.added = added;
+          matchedCard.meta.removed = removed;
+          matchedCard.meta.args = safeArgs;
+          matchedCard.badge = `+${added} -${removed}`;
+          const entry = matchedCard.entries[0] || {
+            id, name, args: safeArgs, label: matchedCard.title, status: "running",
+            output: "", error: "", startedAt: matchedCard.startedAt, durationMs: 0,
+          };
+          entry.id = id;
+          entry.name = name;
+          entry.args = safeArgs;
+          entry.label = matchedCard.title;
+          entry.status = "running";
+          matchedCard.entries = [entry];
+          this.cardByToolId.set(id, { card: matchedCard, entry });
+          this.bentoIdx = this.cards.indexOf(matchedCard);
+          this.startClock();
+          this.scheduleRender();
+          return matchedCard;
+        }
+      }
+
       // Build a brand-new separate card
       let title = "", subtitle = "", badge = "", meta = {}, iconKey = null;
       if (kind === "edit") {
         const p = String(safeArgs.path || "(unknown file)").replace(/\\/g, "/");
         const base = p.split("/").pop() || p;
-        const added = name === "write" ? countLinesLocal(safeArgs.content) : countLinesLocal(safeArgs.newString);
-        const removed = name === "edit" ? countLinesLocal(safeArgs.oldString) : 0;
-        title = (name === "write" ? t("إنشاء ", "Create ") : t("تعديل ", "Edit ")) + base;
+        const added = name === "write"
+          ? countLinesLocal(safeArgs.content)
+          : Array.isArray(safeArgs.edits)
+            ? safeArgs.edits.reduce((s, e) => s + countLinesLocal(e?.newString), 0)
+            : countLinesLocal(safeArgs.newString);
+        const removed = name === "edit"
+          ? Array.isArray(safeArgs.edits)
+            ? safeArgs.edits.reduce((s, e) => s + countLinesLocal(e?.oldString), 0)
+            : countLinesLocal(safeArgs.oldString)
+          : 0;
+        title = (name === "write"
+          ? (safeArgs.append ? t("إلحاق ", "Append ") : t("إنشاء ", "Create "))
+          : t("تعديل ", "Edit ")) + base;
         subtitle = p;
         badge = `+${added} -${removed}`;
         meta = { path: p, added, removed, name, args: safeArgs, serverMeta: null };
@@ -640,12 +825,18 @@
       if (!failed && out && (/exit code:\s*(?:-[1-9]\d*|[1-9]\d*)\b/i.test(out) || /\(FAILED\)/i.test(out))) failed = true;
       entry.status = stateOverride === "held" ? "warn" : failed ? "error" : "done";
 
-      if (card.kind === "edit" && meta) {
-        card.meta.serverMeta = meta;
-        if (typeof meta.add === "number" || typeof meta.del === "number") {
-          card.meta.added = meta.add ?? card.meta.added;
-          card.meta.removed = meta.del ?? card.meta.removed;
-          card.badge = `+${card.meta.added} -${card.meta.removed}`;
+      if (card.kind === "edit") {
+        if (card.meta) {
+          card.meta.streaming = false;
+          if (card.meta.streamKey) this.streamEditCards.delete(card.meta.streamKey);
+        }
+        if (meta) {
+          card.meta.serverMeta = meta;
+          if (typeof meta.add === "number" || typeof meta.del === "number") {
+            card.meta.added = meta.add ?? card.meta.added;
+            card.meta.removed = meta.del ?? card.meta.removed;
+            card.badge = `+${card.meta.added} -${card.meta.removed}`;
+          }
         }
       }
 
@@ -680,8 +871,34 @@
 
     errorTool(id, errorMsg) {
       const ref = this.cardByToolId.get(id);
-      if (!ref) return;
+      if (!ref) {
+        // If a streaming write/edit failed before tool-start (e.g. truncated by maxTokens),
+        // transition the latest unmatched streaming card cleanly to error state.
+        if (this.streamEditCards.size > 0) {
+          let lastKey = null;
+          let lastCard = null;
+          for (const [k, sc] of this.streamEditCards.entries()) { lastKey = k; lastCard = sc; }
+          if (lastCard && lastKey !== null) {
+            this.streamEditCards.delete(lastKey);
+            lastCard.meta.streaming = false;
+            lastCard.status = "error";
+            lastCard.badge = t("خطأ", "Error");
+            lastCard.badgeTone = "err";
+            lastCard.durationMs = Math.max(100, Date.now() - lastCard.startedAt);
+            if (lastCard.entries[0]) {
+              lastCard.entries[0].status = "error";
+              lastCard.entries[0].error = String(errorMsg || "error");
+            }
+            this.scheduleRender();
+          }
+        }
+        return;
+      }
       const { card, entry } = ref;
+      if (card.meta) {
+        card.meta.streaming = false;
+        if (card.meta.streamKey) this.streamEditCards.delete(card.meta.streamKey);
+      }
       entry.status = "error";
       entry.error = String(errorMsg || "error");
       entry.durationMs = Math.max(100, Date.now() - entry.startedAt);
@@ -700,8 +917,13 @@
      *  dropped event can never leave a stale `live` badge or freeze phase rotation. */
     settleStaleRunning() {
       let dirty = false;
+      this.streamEditCards.clear();
       for (const c of this.cards) {
         if (c.kind === "thought") continue;
+        if (c.meta && c.meta.streaming) {
+          c.meta.streaming = false;
+          dirty = true;
+        }
         let cardHadStale = false;
         if (Array.isArray(c.entries)) {
           for (const e of c.entries) {
@@ -733,7 +955,9 @@
       this.liveStatus = "";
       this.finishedAt = Date.now();
       this.stopClock();
+      this.streamEditCards.clear();
       for (const c of this.cards) {
+        if (c.meta && c.meta.streaming) c.meta.streaming = false;
         if (c.status === "running") c.status = "done";
         if (Array.isArray(c.entries)) {
           for (const e of c.entries) if (e.status === "running") e.status = "done";
@@ -771,7 +995,7 @@
       } else if (toolCards.length === 1) {
         headline = `${phasePrefix} · ${toolCards[0].title}`;
       } else if (toolCards.length > 1) {
-        const edits = toolCards.filter((c) => c.kind === "edit").map((c) => c.title.replace(/^(?:تعديل |إنشاء |Edit |Create )/, ""));
+        const edits = toolCards.filter((c) => c.kind === "edit").map((c) => c.title.replace(/^(?:تعديل |إنشاء |إلحاق |Edit |Editing |Create |Creating |Append |Appending )/, ""));
         const uniqEdits = [...new Set(edits)];
         const hasTests = toolCards.some((c) => c.kind === "terminal" || c.kind === "api");
         if (uniqEdits.length && hasTests) {
@@ -822,6 +1046,11 @@
 
     _renderBadgeHtml(c, fallbackText = "", compactRunning = false) {
       if (c.status === "running") {
+        if (c.kind === "edit" && c.meta?.streaming) {
+          const added = typeof c.meta.added === "number" ? c.meta.added : 0;
+          const removed = typeof c.meta.removed === "number" ? c.meta.removed : 0;
+          return `<span class="ct-badge ct-b-diff ct-b-diff-live" dir="ltr"><span class="ct-live-dot"></span><span class="t-add">+${added}</span><span class="t-rem">-${removed}</span></span>`;
+        }
         return compactRunning
           ? `<span class="ct-badge ct-b-run" dir="ltr">${escHtml(t("جاري…", "live"))}</span>`
           : `<span class="ct-badge ct-b-run">${SVG_ICONS.spin}<span>${escHtml(t("جاري…", "live"))}</span></span>`;
@@ -904,16 +1133,37 @@
       const box = document.createElement("div");
       box.className = "ct-detail-box";
 
-      if (c.kind === "edit" && typeof root.buildDiffDetail === "function") {
-        const diffEl = root.buildDiffDetail(
-          c.meta.name,
-          c.meta.args || {},
-          c.meta.serverMeta || null,
-          c.meta.path
-        );
-        diffEl.classList.add("ct-inline-diff");
-        box.appendChild(diffEl);
-        return box;
+      if (c.kind === "edit") {
+        if (c.meta?.streaming && !c.meta?.serverMeta) {
+          const rows = Array.isArray(c.meta.previewRows) ? c.meta.previewRows : [];
+          const pre = document.createElement("div");
+          pre.className = "ct-stream-diff mono";
+          pre.setAttribute("dir", "ltr");
+          if (!rows.length) {
+            pre.innerHTML = `<div class="ct-sd-empty">${escHtml(t("جارٍ استقبال التغييرات…", "Streaming changes…"))}</div>`;
+          } else {
+            pre.innerHTML = rows.map((r, idx) => {
+              const isLast = idx === rows.length - 1;
+              if (r.k === "sep") return `<div class="ct-sd-line ct-sd-sep">${escHtml(r.t)}</div>`;
+              const cls = r.k === "add" ? "ct-sd-add" : "ct-sd-del";
+              const sym = r.k === "add" ? "+" : "-";
+              return `<div class="ct-sd-line ${cls}"><span class="ct-sd-sym">${sym}</span><span>${escHtml(r.t)}${isLast ? '<span class="ct-sd-caret"></span>' : ""}</span></div>`;
+            }).join("");
+          }
+          box.appendChild(pre);
+          return box;
+        }
+        if (typeof root.buildDiffDetail === "function") {
+          const diffEl = root.buildDiffDetail(
+            c.meta.name,
+            c.meta.args || {},
+            c.meta.serverMeta || null,
+            c.meta.path
+          );
+          diffEl.classList.add("ct-inline-diff");
+          box.appendChild(diffEl);
+          return box;
+        }
       }
 
       if (c.kind === "thought") {
@@ -1118,6 +1368,7 @@
         const btn = document.createElement("button");
         btn.type = "button";
         btn.className = `ct-bento-card${idx === this.bentoIdx ? " selected" : ""}${c.status === "running" ? " is-running" : ""}`;
+        btn.dataset.cardId = c.id;
         btn.title = c.title || "";
         const cardDurMs = c.durationMs || c.totalMs || 0;
         const badgeHtml = this._renderBadgeHtml(c, (!this.live && cardDurMs < 100) ? "" : formatSec(cardDurMs), true);

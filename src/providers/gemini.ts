@@ -9,6 +9,7 @@
  *  - Clean `x-goog-api-key` header auth (key never placed in URL query strings) and
  *    filtered `/v1beta/models` catalog (generateContent chat models only, `models/` stripped). */
 "use strict";
+import type { ToolCallStreamDelta } from "../agent/tool-stream-diff";
 import type { Config } from "../config";
 import {
   ProviderError,
@@ -527,6 +528,7 @@ export class GeminiProvider implements LLMProvider {
     onThinkingDelta: ((delta: string) => void) | undefined,
     signal: AbortSignal | undefined,
     timeoutMs: number,
+    onToolCallDelta?: (slot: ToolCallStreamDelta) => void,
   ): Promise<ChatChoice> {
     const controller = new AbortController();
     const onExternalAbort = () => controller.abort();
@@ -571,12 +573,20 @@ export class GeminiProvider implements LLMProvider {
                   content += p.text;
                   onDelta(p.text);
                 } else if (p.functionCall?.name) {
+                  const fcIdx = toolCalls.length;
+                  const fcId = `gfc_${fcIdx}`;
+                  const fcArgs = (p.functionCall.args && typeof p.functionCall.args === "object" ? p.functionCall.args : {}) as Record<string, unknown>;
                   toolCalls.push({
-                    id: `gfc_${toolCalls.length}`,
+                    id: fcId,
                     name: p.functionCall.name,
-                    args: (p.functionCall.args && typeof p.functionCall.args === "object" ? p.functionCall.args : {}) as Record<string, unknown>,
+                    args: fcArgs,
                     ...(p.thoughtSignature ? { extraContent: { google: { thought_signature: p.thoughtSignature } } } : {}),
                   });
+                  if (onToolCallDelta && (p.functionCall.name === "write" || p.functionCall.name === "edit")) {
+                    try {
+                      onToolCallDelta({ index: fcIdx, id: fcId, name: p.functionCall.name, argsStr: JSON.stringify(fcArgs) });
+                    } catch { /* best-effort */ }
+                  }
                 }
               }
             } catch { /* ignore non-JSON SSE keep-alive */ }
@@ -632,9 +642,10 @@ export class GeminiProvider implements LLMProvider {
     onDelta: (delta: string) => void,
     onThinkingDelta: (delta: string) => void,
     signal?: AbortSignal,
+    onToolCallDelta?: (slot: ToolCallStreamDelta) => void,
   ): Promise<ChatChoice> {
     const timeout = Math.max(this.cfg.requestTimeoutMs, 600_000);
-    return this.runStream(messages, tools, onDelta, onThinkingDelta, signal, timeout);
+    return this.runStream(messages, tools, onDelta, onThinkingDelta, signal, timeout, onToolCallDelta);
   }
 
   async chatAuto(

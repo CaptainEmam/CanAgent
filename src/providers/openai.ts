@@ -1,3 +1,4 @@
+import type { ToolCallStreamDelta } from "../agent/tool-stream-diff";
 import type { Config } from "../config";
 import { decodeHarmonyText } from "../harmony";
 import { decodeGemmaText, isGemmaModel, parseGemmaArgsObject } from "../gemma";
@@ -1094,6 +1095,7 @@ export class OpenAIProvider implements LLMProvider {
     onDelta: (delta: string) => void,
     onThinkingDelta: (delta: string) => void,
     signal?: AbortSignal,
+    onToolCallDelta?: (slot: ToolCallStreamDelta) => void,
   ): Promise<ChatChoice> {
     const timeout = Math.max(this.cfg.requestTimeoutMs, 600_000);
     const controller = new AbortController();
@@ -1303,6 +1305,9 @@ export class OpenAIProvider implements LLMProvider {
                 }
                 acc.set(idx, slot);
                 lastToolSlotIdx = idx;
+                if (onToolCallDelta && (slot.name === "write" || slot.name === "edit") && tc.function?.arguments) {
+                  onToolCallDelta({ index: idx, id: slot.id, name: slot.name, argsStr: slot.argsStr });
+                }
               }
               if (ch?.finish_reason) finishReason = ch.finish_reason;
             } catch { /* malformed keep-alive line */ }

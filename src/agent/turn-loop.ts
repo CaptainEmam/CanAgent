@@ -100,6 +100,7 @@ import {
   isReviewerIncomplete,
 } from "./completion-policy";
 import { dualRolePlannerEnabled, dualRolePreDeliveryReviewEnabled } from "./roles";
+import { createToolStreamTracker } from "./tool-stream-diff";
 
 /** Typed host contract between Agent facade and runTurnLoop. */
 export interface TurnLoopHost extends ToolDispatchHost {
@@ -541,12 +542,18 @@ export async function runTurnLoop(
         // into the 🧠 thought card, and llama.cpp delivers tool_calls as
         // accumulated fragments. ANY failure falls back to the blocking
         // chatTools call (Kobold parses tool_calls only non-streaming).
+        const streamDiffCb = (host.ui as AgentUi).toolStreamPreview;
+        const streamTracker = streamDiffCb
+          ? createToolStreamTracker(`r${host.roundCounter}`, (p) => streamDiffCb.call(host.ui, p))
+          : null;
         try {
           choice = await host.provider.chatToolsStream(
             base, host.toolSchemas(), scan.onDelta,
             (d) => (host.ui as AgentUi).thinkingDelta?.(d),
             signal,
+            streamTracker ? streamTracker.onDelta : undefined,
           );
+          streamTracker?.flush();
         } catch (streamErr) {
           if (signal?.aborted) throw streamErr;
           // Deterministic HTTP 4xx rejections (context overflow, tools-not-supported,

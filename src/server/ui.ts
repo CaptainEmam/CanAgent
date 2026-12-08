@@ -1,4 +1,5 @@
 import type { AgentUi, ParsedToolCall } from "../agent/agent";
+import type { ToolStreamPreview, ToolStreamPreviewRow } from "../agent/tool-stream-diff";
 import { diffForEdit, diffForWrite, type DiffRow } from "../diff";
 import crypto from "node:crypto";
 import fs from "node:fs";
@@ -14,6 +15,17 @@ export type ServerEvent =
   | { type: "assistant-round"; text: string; thinking?: string; id?: string }
   | { type: "round-start"; id?: string }
   | { type: "thinking-delta"; text: string; id?: string }
+  | {
+      type: "tool-stream-diff";
+      key: string;
+      name: "write" | "edit";
+      path: string;
+      append?: boolean;
+      added: number;
+      removed: number;
+      bytes: number;
+      previewRows?: ToolStreamPreviewRow[];
+    }
   | { type: "assistant-message"; text: string }
   | { type: "tool-start"; name: string; args: Record<string, unknown>; id: string }
   | { type: "tool-status"; id: string; msg: string }
@@ -273,6 +285,21 @@ export class ServerUi implements AgentUi {
    *  card shows the model's analysis as it is produced (anti-silence). */
   thinkingDelta(text: string) {
     this.emit({ type: "thinking-delta", text, ...(this.roundId ? { id: this.roundId } : {}) });
+  }
+
+  /** Live streaming diff preview while the model streams `write`/`edit` tool arguments. */
+  toolStreamPreview(preview: ToolStreamPreview) {
+    this.emit({
+      type: "tool-stream-diff",
+      key: preview.key,
+      name: preview.name,
+      path: preview.path,
+      ...(preview.append ? { append: true } : {}),
+      added: preview.added,
+      removed: preview.removed,
+      bytes: preview.bytes,
+      ...(preview.previewRows.length ? { previewRows: preview.previewRows } : {}),
+    });
   }
 
   /** STRUCTURED REFLECTION: the churn verdict armed the analysis gate. */

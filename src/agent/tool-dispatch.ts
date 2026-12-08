@@ -58,6 +58,7 @@ import {
 import { lastRealUserText, normPath } from "./workspace-map";
 import { isLiveUiObservationCall, evaluateWriteGate } from "./completion-policy";
 import { dualRolePreDeliveryReviewEnabled } from "./roles";
+import type { ToolStreamPreview } from "./tool-stream-diff";
 
 export interface AgentUi {
   assistantStreamStart(): { onDelta(delta: string): void; end(): void };
@@ -74,6 +75,8 @@ export interface AgentUi {
   assistantRound?(text: string, thinking?: string): void;
   roundStart?(): void;
   thinkingDelta?(text: string): void;
+  /** Optional: live streaming diff preview for `write`/`edit` tool_calls as tokens arrive. */
+  toolStreamPreview?(preview: ToolStreamPreview): void;
   reflectionTriggered?(): void;
   taskPlanUpdated?(state: { objective: string; files: string; nextStep: string; openIssue: string } | null): void;
 }

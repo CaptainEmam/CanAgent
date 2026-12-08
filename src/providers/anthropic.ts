@@ -8,6 +8,7 @@
  *  - Native `x-api-key` + `anthropic-version: 2023-06-01` headers on `/v1/messages`
  *    and `/v1/models`, plus native cache-read usage accounting feeding SpendGuard. */
 "use strict";
+import type { ToolCallStreamDelta } from "../agent/tool-stream-diff";
 import type { Config } from "../config";
 import {
   ProviderError,
@@ -497,6 +498,7 @@ export class AnthropicProvider implements LLMProvider {
     onThinkingDelta: ((delta: string) => void) | undefined,
     signal: AbortSignal | undefined,
     timeoutMs: number,
+    onToolCallDelta?: (slot: ToolCallStreamDelta) => void,
   ): Promise<ChatChoice> {
     const controller = new AbortController();
     const onExternalAbort = () => controller.abort();
@@ -571,7 +573,12 @@ export class AnthropicProvider implements LLMProvider {
                   thinkingSignature += d.signature;
                 } else if (d.type === "input_json_delta" && typeof ev.index === "number" && typeof d.partial_json === "string") {
                   const slot = toolSlots.get(ev.index);
-                  if (slot) slot.jsonStr += d.partial_json;
+                  if (slot) {
+                    slot.jsonStr += d.partial_json;
+                    if (onToolCallDelta && (slot.name === "write" || slot.name === "edit")) {
+                      onToolCallDelta({ index: ev.index, id: slot.id, name: slot.name, argsStr: slot.jsonStr });
+                    }
+                  }
                 }
               } else if (ev.type === "message_delta") {
                 if (ev.delta?.stop_reason) finishReason = mapStopReason(ev.delta.stop_reason);
@@ -645,9 +652,10 @@ export class AnthropicProvider implements LLMProvider {
     onDelta: (delta: string) => void,
     onThinkingDelta: (delta: string) => void,
     signal?: AbortSignal,
+    onToolCallDelta?: (slot: ToolCallStreamDelta) => void,
   ): Promise<ChatChoice> {
     const timeout = Math.max(this.cfg.requestTimeoutMs, 600_000);
-    return this.runStream(messages, tools, onDelta, onThinkingDelta, signal, timeout);
+    return this.runStream(messages, tools, onDelta, onThinkingDelta, signal, timeout, onToolCallDelta);
   }
 
   async chatAuto(

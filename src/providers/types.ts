@@ -2,6 +2,7 @@
  * native AnthropicProvider / GeminiProvider adapters in Phases 2 & 3). */
 "use strict";
 import type { ChatChoice, ChatMessage } from "./openai";
+import type { ToolCallStreamDelta } from "../agent/tool-stream-diff";
 
 export interface LLMProvider {
   chat(messages: ChatMessage[], signal?: AbortSignal): Promise<ChatChoice>;
@@ -24,6 +25,7 @@ export interface LLMProvider {
     onDelta: (delta: string) => void,
     onThinkingDelta: (delta: string) => void,
     signal?: AbortSignal,
+    onToolCallDelta?: (slot: ToolCallStreamDelta) => void,
   ): Promise<ChatChoice>;
   listModels(): Promise<string[]>;
   suppressThinkingForNextRequest(): void;

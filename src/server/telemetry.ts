@@ -35,7 +35,7 @@ export interface TurnEndSummary {
 }
 
 const TELEMETRY_DIR = path.join(".sessions", ".telemetry");
-const SKIP_TYPES = new Set(["start", "final", "assistant-delta", "thinking-delta", "assistant-message"]);
+const SKIP_TYPES = new Set(["start", "final", "assistant-delta", "thinking-delta", "tool-stream-diff", "assistant-message"]);
 const ARGS_MAX = 800; // tool-start args cap (a write's file content can be huge)
 const TASK_MAX = 2000;
 

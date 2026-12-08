@@ -867,6 +867,37 @@ html[data-lang="en"] .ct-deck { direction: ltr; }
 .ct-b-diff { background: var(--surface-1); border: 1px solid var(--border); gap: 5px; }
 .ct-b-diff .t-add { color: var(--success); }
 .ct-b-diff .t-rem { color: var(--danger); }
+@keyframes ctLivePulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.35; transform: scale(0.78); }
+}
+.ct-b-diff-live {
+  border-color: color-mix(in srgb, var(--success) 42%, var(--border));
+  background: color-mix(in srgb, var(--success) 9%, var(--surface-1));
+}
+.ct-live-dot {
+  width: 6px; height: 6px; border-radius: 999px; flex-shrink: 0;
+  background: var(--success); display: inline-block;
+  animation: ctLivePulse 1.05s ease-in-out infinite;
+}
+.ct-stream-diff {
+  background: var(--code-bg); border: 1px solid var(--border); border-radius: var(--r-sm);
+  max-height: 260px; overflow: auto; padding: 4px 0; font-size: 11.5px; line-height: 1.48;
+}
+.ct-sd-empty { padding: 8px 10px; color: var(--text-dim); }
+.ct-sd-line { display: flex; align-items: flex-start; padding: 0 9px; white-space: pre; }
+.ct-sd-add { background: var(--diff-add); color: var(--text); }
+.ct-sd-del { background: var(--diff-del); color: var(--text); }
+.ct-sd-sep { background: var(--diff-head); color: var(--text-dim); padding: 2px 9px; border-top: 1px solid var(--border); border-bottom: 1px solid var(--border); }
+.ct-sd-sym { width: 13px; flex-shrink: 0; font-weight: 700; user-select: none; }
+.ct-sd-add .ct-sd-sym { color: var(--success); }
+.ct-sd-del .ct-sd-sym { color: var(--danger); }
+@keyframes ctCaretBlink { 0%, 49% { opacity: 1; } 50%, 100% { opacity: 0; } }
+.ct-sd-caret {
+  display: inline-block; width: 6px; height: 12px; vertical-align: -2px;
+  background: var(--success); margin-left: 2px; border-radius: 1px;
+  animation: ctCaretBlink 0.75s step-end infinite;
+}
 
 .ct-card-body { display: none; border-top: 1px solid var(--border); padding: 10px 12px; background: var(--surface-1); }
 .ct-card.open > .ct-card-body { display: block; }
@@ -2222,7 +2253,7 @@ html[dir="rtl"] .toast .t-bar { transform-origin: right center; }
   .cmode-btn { padding: 0 7px; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .ca-spin, .ct-sweep::after, .ct-card { animation: none; }
+  .ca-spin, .ct-sweep::after, .ct-card, .ct-live-dot, .ct-sd-caret { animation: none; }
 }
 
 /* ── Top-Right Live Task Plan Pill & Popover + Plan-to-Build Handoff Bar ── */

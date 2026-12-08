@@ -1948,11 +1948,25 @@ function buildDiffDetail(name, args, meta, pathHint) {
     delN = meta.del ?? rows.filter((r) => r.k === "del").length;
     created = !!meta.created;
   } else if (name === "edit") {
-    const o = String(args.oldString ?? ""), nn = String(args.newString ?? "");
-    const delLines = o.split("\n").slice(-400);
-    rows = delLines.map((t) => ({ k: "del", o: "−", t, raw: t }))
-      .concat(nn.split("\n").slice(0, 400).map((t, i) => ({ k: "add", n: delLines.length + i, t, raw: t })));
-    addN = countLines(nn); delN = countLines(o);
+    if (Array.isArray(args.edits) && args.edits.length) {
+      rows = [];
+      addN = 0; delN = 0;
+      args.edits.forEach((ed, idx) => {
+        if (idx > 0) rows.push({ k: "sep", t: `··· hunk ${idx + 1} ···`, raw: "" });
+        const o = String(ed?.oldString ?? ""), nn = String(ed?.newString ?? "");
+        const delLines = o ? o.split("\n").slice(-200) : [];
+        const addLines = nn ? nn.split("\n").slice(0, 200) : [];
+        for (const t of delLines) rows.push({ k: "del", o: "−", t, raw: t });
+        addLines.forEach((t, i) => rows.push({ k: "add", n: delLines.length + i + 1, t, raw: t }));
+        addN += countLines(nn); delN += countLines(o);
+      });
+    } else {
+      const o = String(args.oldString ?? ""), nn = String(args.newString ?? "");
+      const delLines = o.split("\n").slice(-400);
+      rows = delLines.map((t) => ({ k: "del", o: "−", t, raw: t }))
+        .concat(nn.split("\n").slice(0, 400).map((t, i) => ({ k: "add", n: delLines.length + i, t, raw: t })));
+      addN = countLines(nn); delN = countLines(o);
+    }
   } else if (name === "write") {
     const c = String(args.content ?? "");
     const lines = c.split("\n");
@@ -4051,6 +4065,15 @@ function handleEvent(ev) {
         }
         const timeEl = thinkEl.querySelector(".think-time");
         if (timeEl) timeEl.textContent = Math.round((Date.now() - thinkStart) / 1000) + "s";
+      }
+      break;
+    }
+    case "tool-stream-diff": {
+      if (thinkEl || (window.CanTimeline && window.CanTimeline.isThinking())) stopThinking();
+      if (window.CanTimeline) {
+        window.CanTimeline.maybeRotatePhase(chat, ev.name);
+        const deck = window.CanTimeline.ensureDeck(chat, { live: true });
+        if (typeof deck.updateStreamingEdit === "function") deck.updateStreamingEdit(ev);
       }
       break;
     }
