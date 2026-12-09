@@ -240,6 +240,12 @@ const I18N = {
     saved: "تم الحفظ ✓", savedNoRestart: "الإعدادات طبّقت فورًا بدون إعادة تشغيل",
     secAppearance: "المظهر واللغة", fLang: "اللغة", fTheme: "الإضاءة والمظهر",
     fTelemetry: "التسجيل المحلي (تيليمتري)", telOff: "معطّل", telOn: "مُفعّل",
+    fDataDir: "مجلد بيانات التطبيق (AppData)",
+    fDataDirDesc: "يخزّن مفتاح التثبيت (install.key) وبروفايل المتصفح المعزول — يُنسخ المفتاح بأمان تلقائيًا عند التغيير.",
+    browseDir: "استعراض…", applyDir: "تطبيق", resetDefault: "افتراضي",
+    dataDirActive: "المسار النشط:", dataDirMigrated: "تم حفظ المسار ونسخ install.key بأمان (بروفايل المتصفح يُطبّق عند إعادة تشغيل المتصفح).",
+    dataDirSaved: "تم تحديث مجلد البيانات بنجاح.",
+    dataDirEnvWarn: "ملاحظة: متغير البيئة يطغى حاليًا على هذا الإعداد:",
     permMcp: "أدوات البلوجنات الخارجية (MCP)",
     themeDark: "ليلي", themeLight: "نهاري", renameSession: "تسمية الجلسة",
     secConnection: "الاتصال", secGen: "التوليد والسياق", secPermissions: "الصلاحيات", secWorkspace: "مجلد العمل",
@@ -438,6 +444,12 @@ const I18N = {
     saved: "Saved ✓", savedNoRestart: "Applied instantly — no restart needed",
     secAppearance: "Appearance & Language", fLang: "Language", fTheme: "Theme",
     fTelemetry: "Local telemetry", telOff: "Off", telOn: "On",
+    fDataDir: "App Data Directory (AppData)",
+    fDataDirDesc: "Stores the per-install signing key (install.key) and stealth browser profile — existing install.key is copied safely on change.",
+    browseDir: "Browse…", applyDir: "Apply", resetDefault: "Reset",
+    dataDirActive: "Active path:", dataDirMigrated: "Saved and safely copied install.key (browser profile applies on next browser launch).",
+    dataDirSaved: "Data directory updated.",
+    dataDirEnvWarn: "Note: currently overridden by environment variable:",
     permMcp: "External plugin tools (MCP)",
     themeDark: "Dark", themeLight: "Light", renameSession: "Rename session",
     secConnection: "Connection", secGen: "Generation & context", secPermissions: "Permissions", secWorkspace: "Workspace",
@@ -758,6 +770,7 @@ async function refreshState() {
       hasApiKey: st.hasApiKey === true,
       hasFallbackApiKey: st.hasFallbackApiKey === true,
       serverCtxTokens: typeof st.serverCtxTokens === "number" ? st.serverCtxTokens : null,
+      dataDirInfo: st.dataDirInfo || null,
     };
     // F5: environment overrides silently beat the config file — surface ONCE
     // per unique notice (a warn line in the activity feed).
@@ -6453,7 +6466,9 @@ function openSettings() {
         hasFallbackApiKey: st.hasFallbackApiKey === true,
         apiKeySealed: st.apiKeySealed === true,
         serverCtxTokens: typeof st.serverCtxTokens === "number" ? st.serverCtxTokens : null,
+        dataDirInfo: st.dataDirInfo || null,
       };
+      syncDataDirUI(st.dataDirInfo || null);
       const cu = $("cfg-context-unit");
       if (cu) cu.textContent = S.stateFlags.serverCtxTokens ? `tokens · auto ${S.stateFlags.serverCtxTokens.toLocaleString("en")}` : "tokens";
       const ak = $("cfg-apiKey");
@@ -6477,6 +6492,7 @@ function openSettings() {
       : "";
   }
   $("cfg-model").value = c.model;
+  syncDataDirUI(S.stateFlags?.dataDirInfo || { configured: c.dataDir || "", effective: "", source: "default", defaultDir: "" });
   // MODEL LIST CACHE (2026-11-05): prefill the settings "Model name" datalist
   // from the last /api/models snapshot the moment settings opens — the list
   // is never stale/empty while waiting for a fresh fetch (which refreshModels
@@ -6924,6 +6940,7 @@ async function saveSettings() {
       hasApiKey: saved.hasApiKey === true,
       hasFallbackApiKey: saved.hasFallbackApiKey === true,
       apiKeySealed: saved.apiKeySealed === true,
+      dataDirInfo: saved.dataDirInfo || S.stateFlags?.dataDirInfo || null,
     };
     // LIVE MODELS (2026-11-05 user report): the dropdown used to refresh only
     // after leaving/re-entering settings — refresh the moment the endpoint or
@@ -6967,14 +6984,90 @@ function bindSettingsLiveSave() {
   if (!content || content.dataset.livesave) return;
   content.dataset.livesave = "1";
   content.addEventListener("change", (e) => {
+    if (e.target && e.target.id === "cfg-data-dir") return;
     if (e.target.closest("#settings-content")) scheduleSettingsSave(400);
   });
   content.addEventListener("input", (e) => {
+    if (e.target && e.target.id === "cfg-data-dir") return;
     if (e.target.matches("input,textarea")) scheduleSettingsSave(1200);
   });
   content.addEventListener("click", (e) => {
     if (e.target.closest(".perm-seg button, #cfg-reasoning button")) scheduleSettingsSave(400);
   });
+}
+
+function syncDataDirUI(info, customMsg, tone) {
+  const inp = $("cfg-data-dir");
+  const hint = $("cfg-data-dir-hint");
+  const browseBtn = $("btn-browse-data-dir");
+  const applyBtn = $("btn-apply-data-dir");
+  const resetBtn = $("btn-reset-data-dir");
+  if (!inp) return;
+  const dict = I18N[S.lang] || I18N.en;
+  if (info) {
+    if (document.activeElement !== inp) inp.value = info.configured || "";
+    inp.placeholder = info.defaultDir || info.effective || "";
+  }
+  if (browseBtn) browseBtn.classList.toggle("hidden", !(window.canagent && typeof window.canagent.pickFolder === "function"));
+  if (hint) {
+    hint.className = "data-dir-hint mono" + (tone ? " is-" + tone : "");
+    if (customMsg) {
+      hint.textContent = customMsg;
+    } else if (info && info.effective) {
+      const envOver = info.source && info.source.startsWith("env:") && info.source !== "env:LOCALAPPDATA";
+      hint.textContent = envOver
+        ? `${dict.dataDirActive} ${info.effective} (${dict.dataDirEnvWarn} ${info.source.slice(4)})`
+        : `${dict.dataDirActive} ${info.effective}`;
+      if (envOver) hint.classList.add("is-warn");
+    } else {
+      hint.textContent = "";
+    }
+  }
+  if (!inp.dataset.bound) {
+    inp.dataset.bound = "1";
+    const applyValue = async (nextDir) => {
+      const d = I18N[S.lang] || I18N.en;
+      try {
+        const r = await baseFetch("/api/config", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ dataDir: nextDir }),
+        });
+        const res = await r.json().catch(() => ({}));
+        if (!r.ok || res.ok === false) {
+          syncDataDirUI(S.stateFlags?.dataDirInfo || null, String(res.error || "Failed to update data directory"), "err");
+          return;
+        }
+        if (res.config) S.config = res.config;
+        if (res.dataDirInfo) {
+          S.stateFlags = { ...(S.stateFlags || {}), dataDirInfo: res.dataDirInfo };
+          inp.value = res.dataDirInfo.configured || "";
+        }
+        const msg = res.dataDirEnvShadowed
+          ? `${d.dataDirSaved} ${d.dataDirEnvWarn} ${res.dataDirInfo?.source?.slice(4) || "ENV"}`
+          : (res.dataDirMigrated ? d.dataDirMigrated : `${d.dataDirSaved} (${res.dataDirInfo?.effective || ""})`);
+        syncDataDirUI(res.dataDirInfo || null, msg, res.dataDirEnvShadowed ? "warn" : "ok");
+        flashSaveOk();
+      } catch (err) {
+        syncDataDirUI(S.stateFlags?.dataDirInfo || null, String(err?.message || err), "err");
+      }
+    };
+    inp.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") { e.preventDefault(); void applyValue(inp.value.trim()); }
+    });
+    if (applyBtn) applyBtn.onclick = () => { void applyValue(inp.value.trim()); };
+    if (resetBtn) resetBtn.onclick = () => { inp.value = ""; void applyValue(""); };
+    if (browseBtn) {
+      browseBtn.onclick = async () => {
+        if (!window.canagent?.pickFolder) return;
+        const picked = await window.canagent.pickFolder();
+        if (picked) {
+          inp.value = picked;
+          void applyValue(picked);
+        }
+      };
+    }
+  }
 }
 
 /* ─── MODEL PICKER (5.4 UX) — one synced dropdown for settings + pill ──

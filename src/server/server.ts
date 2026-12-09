@@ -14,6 +14,8 @@ import zlib from "node:zlib";
 import { URL } from "node:url";
 
 import { loadConfig, saveConfigPartial, configPath, projectRoot, describeEnvOverrides, storedApiKeyIsSealed, validateBaseURLChange, endpointPort, type Config } from "../config";
+import { applyDataDirChange, defaultPlatformDataDir, resolveInstallDataDir } from "../util/installkey";
+import { resetSecretBoxCache } from "../util/secretbox";
 import { Agent } from "../agent/agent";
 import { ServerUi } from "./ui";
 import { getCwd, setWorkspace } from "../runtime";
@@ -299,8 +301,15 @@ function isValidHttpBaseUrl(raw: string): boolean {
   }
 }
 
-function patchConfig(patch: Record<string, unknown>): { ok: boolean; error?: string } {
+function patchConfig(patch: Record<string, unknown>): {
+  ok: boolean;
+  error?: string;
+  dataDirMigrated?: boolean;
+  dataDirEnvShadowed?: boolean;
+} {
   const next: Record<string, unknown> = { ...cfg };
+  let dataDirMigrated = false;
+  let dataDirEnvShadowed = false;
 
   if (typeof patch.model === "string") next.model = patch.model;
   if (typeof patch.baseURL === "string") {
@@ -474,13 +483,36 @@ function patchConfig(patch: Record<string, unknown>): { ok: boolean; error?: str
     patch.subagents = merged;
   }
 
+  // Custom AppData / per-install data directory (install.key + stealth browser-profile)
+  if (typeof patch.dataDir === "string" || patch.dataDir === null) {
+    const rawDataDir = patch.dataDir === null ? "" : patch.dataDir.trim();
+    const curDataDir = String(cfg.dataDir ?? "").trim();
+    if (rawDataDir !== curDataDir) {
+      const moved = applyDataDirChange(rawDataDir, { workspaceDir: getCwd() });
+      if (!moved.ok) return { ok: false, error: moved.error };
+      resetSecretBoxCache();
+      next.dataDir = moved.savedDir;
+      patch.dataDir = moved.savedDir;
+      dataDirMigrated = moved.keyMigrated;
+      dataDirEnvShadowed = moved.envShadowed;
+      // If the target folder already had a different install.key, re-seal any
+      // in-memory plaintext API keys so they remain readable under the active key.
+      if (moved.keyChanged) {
+        if (typeof next.apiKey === "string" && next.apiKey !== "") patch.apiKey = next.apiKey;
+        if (next.roles && typeof next.roles === "object") patch.roles = next.roles;
+      }
+    } else {
+      delete patch.dataDir;
+    }
+  }
+
   const endpointChanged = cfg.baseURL !== next.baseURL || cfg.model !== next.model;
   cfg = next as unknown as Config;
   saveConfigPartial(patch as Partial<Config>);
   agent.setConfig(cfg);
   if (endpointChanged) agent.probeServerContext(true);
   if (pluginsChanged) void agent.reloadPlugins().catch(() => { /* next run() re-ensures */ });
-  return { ok: true };
+  return { ok: true, dataDirMigrated, dataDirEnvShadowed };
 }
 
 /* ─── static files ─────────────────────────────────────────────── */
@@ -806,11 +838,18 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
       // final-audit 4 P1: roles redacted wholesale — RoleRef.apiKey
       // (advisor/explorer) is a credential too, and neither endpoint used it.
       const { apiKey: _k, fallback: _f, roles: _roles, ...publicCfg } = cfg;
+      const dd = resolveInstallDataDir();
       return json(res, 200, {
         cwd: getCwd(),
         cwdChosen: Boolean(cwdArg || cfg.workspace),
         mode: agentMode,
         config: publicCfg,
+        dataDirInfo: {
+          configured: String(cfg.dataDir ?? ""),
+          effective: dd.dir,
+          source: dd.source,
+          defaultDir: defaultPlatformDataDir(),
+        },
         hasApiKey: Boolean(String(cfg.apiKey ?? "").trim()),
         hasFallbackApiKey: Boolean(String((cfg.fallback as { apiKey?: string } | undefined)?.apiKey ?? "").trim()),
         busy,
@@ -1364,8 +1403,17 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
       // final-audit 4 P1: roles redacted wholesale — RoleRef.apiKey
       // (advisor/explorer) is a credential too, and neither endpoint used it.
       const { apiKey: _k, fallback: _f, roles: _roles, ...publicCfg } = cfg;
+      const dd = resolveInstallDataDir();
       return json(res, 200, {
         ok: result.ok, error: result.error, config: publicCfg,
+        dataDirInfo: {
+          configured: String(cfg.dataDir ?? ""),
+          effective: dd.dir,
+          source: dd.source,
+          defaultDir: defaultPlatformDataDir(),
+        },
+        dataDirMigrated: result.dataDirMigrated === true,
+        dataDirEnvShadowed: result.dataDirEnvShadowed === true,
         // redaction flags AFTER the merge (2026-11-05): the settings UI reads
         // these right after saving — a stored key must immediately show as
         // "••• stored" instead of looking wiped

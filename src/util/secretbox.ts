@@ -59,6 +59,12 @@ export function openSecret(sealed: string): string | null {
   }
 }
 
+/** Clear the cached HKDF encryption key (used after dataDir/install.key changes
+ *  and in unit tests alongside installkey._resetForTests). */
+export function resetSecretBoxCache(): void {
+  encKey = null;
+}
+
 /** Test seam alongside installkey._resetForTests. */
 export function _resetForTests(): void {
   encKey = null;

@@ -533,6 +533,20 @@
               <button type="button" data-v="on" data-i18n="telOn">مُفعّل</button>
             </div>
           </div>
+
+          <div class="pref-block data-dir-block">
+            <div class="pref-block-head">
+              <span class="perm-name" data-i18n="fDataDir">مجلد بيانات التطبيق (AppData)</span>
+              <span class="pref-desc" data-i18n="fDataDirDesc">يخزّن مفتاح التثبيت (install.key) وبروفايل المتصفح المعزول — يُنسخ المفتاح بأمان تلقائيًا عند التغيير.</span>
+            </div>
+            <div class="data-dir-row" dir="ltr">
+              <input id="cfg-data-dir" class="inp mono" type="text" spellcheck="false" autocomplete="off" />
+              <button type="button" id="btn-browse-data-dir" class="btn-subtle hidden" data-i18n="browseDir">استعراض…</button>
+              <button type="button" id="btn-apply-data-dir" class="btn-subtle" data-i18n="applyDir">تطبيق</button>
+              <button type="button" id="btn-reset-data-dir" class="btn-subtle" data-i18n="resetDefault">افتراضي</button>
+            </div>
+            <div id="cfg-data-dir-hint" class="data-dir-hint mono" dir="ltr"></div>
+          </div>
         </section>
 
         <!-- 2. Timeline & Cards (NEW) -->

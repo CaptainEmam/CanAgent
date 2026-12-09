@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
-import { isSealedSecret, openSecret, sealSecret } from "./util/secretbox";
+import { setConfiguredDataDir } from "./util/installkey";
+import { isSealedSecret, openSecret, resetSecretBoxCache, sealSecret } from "./util/secretbox";
 
 export interface Permissions {
   /** "ask" = prompt in the TUI, "allow" = auto-approve, "deny" = block */
@@ -131,6 +132,9 @@ export interface AgentConfig {
   autoSession: boolean;
   /** Persisted workspace folder chosen in the desktop app ("" = not chosen yet). */
   workspace: string;
+  /** Optional custom per-install AppData directory (install.key + stealth browser-profile).
+   *  Empty/absent = OS default (or env override via CANAGENT_DATA_DIR / LOCALAPPDATA). */
+  dataDir?: string;
   /** Optional server-side session token/USD budget guard (opt-in, off by default). */
   budget?: BudgetConfig;
 }
@@ -301,6 +305,9 @@ export interface Config {
   autoSession: boolean;
   /** Persisted workspace folder chosen in the desktop app ("" = not chosen yet). */
   workspace: string;
+  /** Optional custom per-install AppData directory (install.key + stealth browser-profile).
+   *  Empty/absent = OS default (or env override via CANAGENT_DATA_DIR / LOCALAPPDATA). */
+  dataDir?: string;
   /** Persisted UI display language ("ar" | "en"). */
   lang?: "ar" | "en";
   /** Persisted UI color mode ("dark" | "light" | "system"). */
@@ -465,6 +472,11 @@ export function loadConfig(): Config {
     // deep-merge opt-in subagents config (default "explorer" = zero local overhead)
     subagents: { ...(DEFAULTS.subagents ?? {}), ...(raw.subagents ?? {}) },
   };
+
+  // Apply custom per-install AppData directory (if configured) BEFORE unsealing
+  // stored secrets so openSecret() reads install.key from the configured location.
+  setConfiguredDataDir(typeof cfg.dataDir === "string" ? cfg.dataDir : null);
+  resetSecretBoxCache();
 
   // F9: the stored key may be SEALED at rest ("enc1:..." — AES-256-GCM under
   // the per-install key). Resolve it for runtime use; a key sealed on a
