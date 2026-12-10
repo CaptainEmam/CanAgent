@@ -10,6 +10,7 @@
 
 import fs from "node:fs";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { ToolError } from "../../types";
 
 /* LAZY + VENDORED ENGINES. Two laws meet here:
@@ -40,21 +41,39 @@ function pdfLib(): any {
     }
   }
 }
+// Bypass TypeScript's CJS downleveling of `import()` so Node 22 loads ESM `.mjs` natively.
+const nativeImport = new Function("spec", "return import(spec);") as (spec: string) => Promise<any>;
+
 let pdfjsCache: any = null;
-function pdfjs(): any {
+async function pdfjs(): Promise<any> {
   if (pdfjsCache) return pdfjsCache;
+  const vendorMjs = path.join(VENDOR_ROOT, "pdfjs-dist", "legacy", "build", "pdf.mjs");
+  const vendorCjs = path.join(VENDOR_ROOT, "pdfjs-dist", "legacy", "build", "pdf.js");
+  // 1. Prefer modern ESM pdfjs-dist (>=4.x/5.x) from node_modules or vendor
+  try {
+    if (fs.existsSync(vendorMjs)) {
+      pdfjsCache = await nativeImport(pathToFileURL(vendorMjs).href);
+      return pdfjsCache;
+    }
+  } catch { /* fall through */ }
+  try {
+    pdfjsCache = await nativeImport("pdfjs-dist/legacy/build/pdf.mjs");
+    return pdfjsCache;
+  } catch { /* fall through */ }
+  // 2. Fallback to legacy CJS pdfjs-dist (3.x) if present
+  try {
+    if (fs.existsSync(vendorCjs)) {
+      // eslint-disable-next-line @typescript-eslint/no-var-requires
+      pdfjsCache = require(vendorCjs);
+      return pdfjsCache;
+    }
+  } catch { /* fall through */ }
   try {
     // eslint-disable-next-line @typescript-eslint/no-var-requires
-    pdfjsCache = require(path.join(VENDOR_ROOT, "pdfjs-dist", "legacy", "build", "pdf.js"));
+    pdfjsCache = require("pdfjs-dist/legacy/build/pdf.js");
     return pdfjsCache;
   } catch {
-    try {
-      // eslint-disable-next-line @typescript-eslint/no-var-requires
-      pdfjsCache = require("pdfjs-dist/legacy/build/pdf.js");
-      return pdfjsCache;
-    } catch {
-      throw new ToolError("pdf engines are not available — vendor missing (.tools/pdf-engines) and node_modules wiped; restore with: npm install pdf-lib pdfjs-dist");
-    }
+    throw new ToolError("pdf engines are not available — vendor missing (.tools/pdf-engines) and node_modules wiped; restore with: npm install pdf-lib pdfjs-dist");
   }
 }
 
@@ -213,10 +232,20 @@ export async function extractText(workspace: string, p: string, from?: number, t
   // fonts ship with the installed package (node_modules present)
   let standardFontDataUrl: string | undefined;
   try {
-    const fontsDir = path.join(VENDOR_ROOT, "pdfjs-dist", "standard_fonts");
-    if (fs.existsSync(fontsDir)) standardFontDataUrl = fontsDir + path.sep;
+    const candidates = [
+      path.join(path.dirname(require.resolve("pdfjs-dist/package.json")), "standard_fonts"),
+      path.join(VENDOR_ROOT, "pdfjs-dist", "standard_fonts"),
+    ];
+    for (const fontsDir of candidates) {
+      if (fs.existsSync(fontsDir)) {
+        const href = pathToFileURL(fontsDir).href;
+        standardFontDataUrl = href.endsWith("/") ? href : href + "/";
+        break;
+      }
+    }
   } catch { /* fonts not found — warnings stay, extraction still works */ }
-  const doc = await pdfjs().getDocument({ data, isEvalSupported: false, useSystemFonts: false, standardFontDataUrl }).promise;
+  const mod = await pdfjs();
+  const doc = await mod.getDocument({ data, isEvalSupported: false, useSystemFonts: false, standardFontDataUrl, verbosity: 0 }).promise;
   const total = doc.numPages;
   const start = Math.max(1, Math.min(total, from ?? 1));
   const end = Math.max(start, Math.min(total, to ?? total));

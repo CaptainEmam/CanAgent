@@ -35,6 +35,7 @@ const ALLOWED_SINGLE = new Set([
   "Zlib",
   "WTFPL",
   "Python-2.0",
+  "PSF-2.0",
 ]);
 
 /** Explicit audited elections / legacy metadata overrides (pinned by package name). */
